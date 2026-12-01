@@ -1,6 +1,23 @@
 const fs = require("fs");
-const studentsCsv = fs.readFileSync("C:/Users/Shail/.gemini/antigravity-ide/brain/81abcc27-4f79-4822-9b6e-9d6026c48890/.user_uploaded/media_1791148820127.csv", "utf8").trim();
-const enrollmentsCsv = fs.readFileSync("C:/Users/Shail/.gemini/antigravity-ide/brain/81abcc27-4f79-4822-9b6e-9d6026c48890/.user_uploaded/media_1791148820134.csv", "utf8").trim();
+const path = require("path");
+
+const studentsCsvPath = process.argv[2];
+const enrollmentsCsvPath = process.argv[3];
+const outputPath = process.argv[4] || path.join("php_backend", "import_students_enrollments.php");
+
+if (!studentsCsvPath || !enrollmentsCsvPath) {
+    console.error("Usage: node build_import.js <students.csv> <enrollments.csv> [output.php]");
+    process.exit(1);
+}
+
+const missingFiles = [studentsCsvPath, enrollmentsCsvPath].filter((file) => !fs.existsSync(file));
+if (missingFiles.length > 0) {
+    console.error(`Missing CSV file(s): ${missingFiles.join(", ")}`);
+    process.exit(1);
+}
+
+const studentsCsv = fs.readFileSync(studentsCsvPath, "utf8").trim();
+const enrollmentsCsv = fs.readFileSync(enrollmentsCsvPath, "utf8").trim();
 
 const phpCode = `<?php
 error_reporting(E_ALL);
@@ -63,5 +80,6 @@ try {
 }
 `;
 
-fs.writeFileSync("php_backend/import_students_enrollments.php", phpCode);
-console.log("Written!");
+fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+fs.writeFileSync(outputPath, phpCode);
+console.log(`Written ${outputPath}`);

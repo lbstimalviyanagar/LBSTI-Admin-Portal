@@ -89,12 +89,14 @@ export default function CourseContentPage({ user, onToast }) {
 
   // Modals state
   const [showCourseModal, setShowCourseModal] = useState(false);
-  const [courseFormData, setCourseFormData] = useState({ id: null, name: '', code: '', category: 'General', duration: '3 Months', description: '', is_active: 1 });
+  const [courseFormData, setCourseFormData] = useState({ id: null, name: '', code: '', category: 'General', duration: '3 Months', timing: '', schedule: '', description: '', is_active: 1 });
   const [courseUploadFile, setCourseUploadFile] = useState(null);
   const [savingCourse, setSavingCourse] = useState(false);
 
   const [showModuleModal, setShowModuleModal] = useState(false);
   const [moduleFormData, setModuleFormData] = useState({ id: null, module_no: 1, title: '', topic: '', content: '', order_index: 1 });
+  const [moduleUploadFiles, setModuleUploadFiles] = useState([]);
+  const [savingModule, setSavingModule] = useState(false);
 
   const [showSyllabusModal, setShowSyllabusModal] = useState(false);
   const [syllabusFormData, setSyllabusFormData] = useState({ id: null, title: 'Standard Syllabus', version: '1.0', document_url: '', description: '' });
@@ -355,24 +357,54 @@ export default function CourseContentPage({ user, onToast }) {
       if (onToast) onToast('Select a course before adding a module', true);
       return;
     }
+    setSavingModule(true);
     try {
+      const orderNum = Number(moduleFormData.order_index || moduleFormData.module_no || 1);
       const payload = {
         ...moduleFormData,
         course_id: courseId,
-        order_index: Number(moduleFormData.order_index || 1),
-        module_no: Number(moduleFormData.module_no || 1)
+        module_title: moduleFormData.title.trim(),
+        topic_title: (moduleFormData.topic || '').trim(),
+        description: (moduleFormData.content || '').trim(),
+        content_order: orderNum,
+        order_index: orderNum,
+        module_no: orderNum
       };
+      let savedMod;
       if (moduleFormData.id) {
-        await api.updateCourseContent(moduleFormData.id, payload);
-        if (onToast) onToast('Module updated');
+        savedMod = await api.updateCourseContent(moduleFormData.id, payload);
       } else {
-        await api.createCourseContent(payload);
-        if (onToast) onToast('Module added');
+        savedMod = await api.createCourseContent(payload);
       }
+
+      const targetModuleId = savedMod?.id || moduleFormData.id;
+      let uploadedCount = 0;
+      if (moduleUploadFiles.length > 0 && targetModuleId) {
+        for (const file of moduleUploadFiles) {
+          const fd = new FormData();
+          fd.append('course_id', String(courseId));
+          fd.append('module_id', String(targetModuleId));
+          fd.append('title', `${moduleFormData.title.trim()} - ${file.name}`);
+          fd.append('file', file);
+          await api.uploadCourseResource(fd);
+          uploadedCount++;
+        }
+      }
+
+      if (onToast) {
+        onToast(
+          moduleFormData.id
+            ? (uploadedCount ? `Module updated & ${uploadedCount} material(s) uploaded` : 'Module updated')
+            : (uploadedCount ? `Module added & ${uploadedCount} material(s) uploaded` : 'Module added')
+        );
+      }
+      setModuleUploadFiles([]);
       setShowModuleModal(false);
       loadCourseData(selectedCourseId);
     } catch (err) {
       if (onToast) onToast(err.message || 'Failed to save module', true);
+    } finally {
+      setSavingModule(false);
     }
   };
 
@@ -486,7 +518,7 @@ export default function CourseContentPage({ user, onToast }) {
             className="btn primary"
             type="button"
             onClick={() => {
-              setCourseFormData({ id: null, name: '', code: '', category: 'IT & Software', duration: '3 Months', description: '', is_active: 1 });
+              setCourseFormData({ id: null, name: '', code: '', category: 'IT & Software', duration: '3 Months', timing: '', schedule: '', description: '', is_active: 1 });
               setCourseUploadFile(null);
               setShowCourseModal(true);
             }}
@@ -582,6 +614,25 @@ export default function CourseContentPage({ user, onToast }) {
                       <span>{c.duration || 'Duration flexible'}</span>
                       <span style={{ textTransform: 'capitalize' }}>{c.category || 'General'}</span>
                     </div>
+                    {(c.timing || c.schedule) && (
+                      <div style={{ fontSize: '0.76rem', color: '#0369a1', marginTop: '0.15rem' }}>
+                        {c.timing ? `🕒 ${c.timing}` : ''}{c.timing && c.schedule ? ' · ' : ''}{c.schedule ? `📅 ${c.schedule}` : ''}
+                      </div>
+                    )}
+                    {c.description && (
+                      <p style={{
+                        margin: '0.2rem 0 0',
+                        fontSize: '0.77rem',
+                        color: '#475569',
+                        lineHeight: 1.35,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden'
+                      }}>
+                        {c.description}
+                      </p>
+                    )}
                   </div>
                 );
               })
@@ -611,8 +662,10 @@ export default function CourseContentPage({ user, onToast }) {
                   <p style={{ margin: '0.4rem 0 0', color: '#475569', fontSize: '0.9rem' }}>
                     {selectedCourse.description || 'No specific course description provided.'}
                   </p>
-                  <div style={{ marginTop: '0.5rem', display: 'flex', gap: '1rem', fontSize: '0.85rem', color: '#64748b' }}>
+                  <div style={{ marginTop: '0.5rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', fontSize: '0.85rem', color: '#64748b' }}>
                     <span>⏱ <b>Duration:</b> {selectedCourse.duration || 'Flexible'}</span>
+                    {selectedCourse.timing && <span>🕒 <b>Timing:</b> {selectedCourse.timing}</span>}
+                    {selectedCourse.schedule && <span>📅 <b>Schedule:</b> {selectedCourse.schedule}</span>}
                     <span>📚 <b>Modules:</b> {contentList.length}</span>
                     <span>📑 <b>Syllabus docs:</b> {syllabusList.length}</span>
                     <span>📝 <b>Study notes:</b> {notesList.length}</span>
@@ -710,6 +763,7 @@ export default function CourseContentPage({ user, onToast }) {
                   onClick={() => {
                     const nextNo = (contentList.length || 0) + 1;
                     setModuleFormData({ id: null, module_no: nextNo, title: '', topic: '', content: '', order_index: nextNo });
+                    setModuleUploadFiles([]);
                     setShowModuleModal(true);
                   }}
                 >
@@ -733,6 +787,7 @@ export default function CourseContentPage({ user, onToast }) {
                     type="button"
                     onClick={() => {
                       setModuleFormData({ id: null, module_no: 1, title: 'Module 1: Fundamentals', topic: 'Core Concepts', content: '', order_index: 1 });
+                      setModuleUploadFiles([]);
                       setShowModuleModal(true);
                     }}
                   >
@@ -741,7 +796,13 @@ export default function CourseContentPage({ user, onToast }) {
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                  {contentList.map((m, idx) => (
+                  {contentList.map((m, idx) => {
+                    const modTitle = m.module_title || m.title || `Module ${idx + 1}`;
+                    const modTopic = m.topic_title || m.topic || '';
+                    const modContent = m.description || m.content || '';
+                    const modNo = m.content_order || m.module_no || (idx + 1);
+                    const modFiles = courseResources.filter(r => String(r.module_id) === String(m.id));
+                    return (
                     <div
                       key={m.id || idx}
                       style={{
@@ -756,7 +817,7 @@ export default function CourseContentPage({ user, onToast }) {
                       }}
                     >
                       <div style={{ flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.35rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
                           <span style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -769,18 +830,49 @@ export default function CourseContentPage({ user, onToast }) {
                             fontSize: '0.75rem',
                             fontWeight: 700
                           }}>
-                            {m.module_no || (idx + 1)}
+                            {modNo}
                           </span>
-                          <b style={{ fontSize: '1rem', color: '#0f172a' }}>{m.title}</b>
-                          {m.topic && (
+                          <b style={{ fontSize: '1rem', color: '#0f172a' }}>{modTitle}</b>
+                          {modTopic && (
                             <span style={{ fontSize: '0.8rem', padding: '2px 8px', background: '#e2e8f0', borderRadius: '4px', color: '#334155' }}>
-                              {m.topic}
+                              {modTopic}
                             </span>
                           )}
                         </div>
-                        {m.content && (
+                        {modContent && (
                           <div style={{ fontSize: '0.88rem', color: '#334155', whiteSpace: 'pre-wrap', marginTop: '0.4rem', lineHeight: '1.45' }}>
-                            {m.content}
+                            {modContent}
+                          </div>
+                        )}
+                        {modFiles.length > 0 && (
+                          <div style={{ marginTop: '0.65rem', display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            {modFiles.map(file => (
+                              <span
+                                key={file.id}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.4rem',
+                                  padding: '0.25rem 0.6rem',
+                                  background: '#ffffff',
+                                  border: '1px solid #cbd5e1',
+                                  borderRadius: '6px',
+                                  fontSize: '0.78rem',
+                                  color: '#1e293b'
+                                }}
+                              >
+                                <span>📎 {file.file_name}</span>
+                                <button
+                                  type="button"
+                                  className="btn link sm"
+                                  style={{ padding: '0 4px', fontSize: '0.75rem' }}
+                                  onClick={() => handleDownloadCourseResource(file, true)}
+                                  title="Download material"
+                                >
+                                  Download
+                                </button>
+                              </span>
+                            ))}
                           </div>
                         )}
                       </div>
@@ -791,7 +883,15 @@ export default function CourseContentPage({ user, onToast }) {
                           type="button"
                           style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem' }}
                           onClick={() => {
-                            setModuleFormData({ ...m });
+                            setModuleFormData({
+                              id: m.id,
+                              module_no: modNo,
+                              order_index: modNo,
+                              title: modTitle,
+                              topic: modTopic,
+                              content: modContent
+                            });
+                            setModuleUploadFiles([]);
                             setShowModuleModal(true);
                           }}
                           title="Edit module"
@@ -802,14 +902,15 @@ export default function CourseContentPage({ user, onToast }) {
                           className="btn"
                           type="button"
                           style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem', color: '#b91c1c' }}
-                          onClick={() => handleDeleteModule(m.id, m.title)}
+                          onClick={() => handleDeleteModule(m.id, modTitle)}
                           title="Delete module"
                         >
                           <span className="ic"><Icon name="trash" size={13} /></span>
                         </button>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               )}
             </div>
@@ -1319,6 +1420,28 @@ export default function CourseContentPage({ user, onToast }) {
                     />
                   </div>
                 </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem' }}>
+                  <div>
+                    <label className="label">Course Timing</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={courseFormData.timing || ''}
+                      onChange={(e) => setCourseFormData({ ...courseFormData, timing: e.target.value })}
+                      placeholder="e.g. 10:00 AM - 12:00 PM"
+                    />
+                  </div>
+                  <div>
+                    <label className="label">Schedule / Days</label>
+                    <input
+                      type="text"
+                      className="input"
+                      value={courseFormData.schedule || ''}
+                      onChange={(e) => setCourseFormData({ ...courseFormData, schedule: e.target.value })}
+                      placeholder="e.g. Mon - Fri / Weekends"
+                    />
+                  </div>
+                </div>
                 <div>
                   <label className="label">Category</label>
                   <select
@@ -1422,10 +1545,29 @@ export default function CourseContentPage({ user, onToast }) {
                     placeholder="List the specific topics, exercises, and outcomes for this module."
                   />
                 </div>
+                <div>
+                  <label className="label" htmlFor="module-material-upload">Attach Course Materials (PDF, PPT, DOC, etc.)</label>
+                  <input
+                    id="module-material-upload"
+                    type="file"
+                    multiple
+                    className="input"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.zip,.mp4"
+                    onChange={(e) => setModuleUploadFiles(Array.from(e.target.files || []))}
+                  />
+                  {moduleUploadFiles.length > 0 && (
+                    <div style={{ marginTop: '0.35rem', fontSize: '0.8rem', color: '#0369a1' }}>
+                      {moduleUploadFiles.length} file(s) selected: {moduleUploadFiles.map(f => f.name).join(', ')}
+                    </div>
+                  )}
+                  <small style={{ color: '#64748b', fontSize: '0.78rem', display: 'block', marginTop: '0.25rem' }}>
+                    Supports PDF, PPT/PPTX, DOC/DOCX, XLS/XLSX, images, TXT, CSV, ZIP, MP4 · Max 20 MB per file
+                  </small>
+                </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setShowModuleModal(false)}>Cancel</button>
-                <button type="submit" className="btn primary">Save Module</button>
+                <button type="button" className="btn" onClick={() => { setModuleUploadFiles([]); setShowModuleModal(false); }} disabled={savingModule}>Cancel</button>
+                <button type="submit" className="btn primary" disabled={savingModule}>{savingModule ? 'Saving...' : 'Save Module'}</button>
               </div>
             </form>
           </div>

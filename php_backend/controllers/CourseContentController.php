@@ -7,6 +7,8 @@ function ensureCourseContentTables($pdo) {
             `name` VARCHAR(190) NOT NULL,
             `code` VARCHAR(50) DEFAULT NULL,
             `duration` VARCHAR(100) DEFAULT NULL,
+            `timing` VARCHAR(150) DEFAULT NULL,
+            `schedule` VARCHAR(255) DEFAULT NULL,
             `category` VARCHAR(100) DEFAULT 'General',
             `description` TEXT DEFAULT NULL,
             `is_active` TINYINT(1) DEFAULT 1,
@@ -69,6 +71,18 @@ function ensureCourseContentTables($pdo) {
             KEY `idx_notes_course` (`course_id`),
             CONSTRAINT `fk_notes_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+
+        // Backward-compatible schema migrations for courses
+        try {
+            $colTiming = $pdo->query("SHOW COLUMNS FROM `courses` LIKE 'timing'");
+            if (!$colTiming || $colTiming->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE `courses` ADD COLUMN `timing` VARCHAR(150) DEFAULT NULL AFTER `duration`");
+            }
+            $colSchedule = $pdo->query("SHOW COLUMNS FROM `courses` LIKE 'schedule'");
+            if (!$colSchedule || $colSchedule->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE `courses` ADD COLUMN `schedule` VARCHAR(255) DEFAULT NULL AFTER `timing`");
+            }
+        } catch (Exception $eCol) {}
 
         // Seed courses from existing courses if empty
         $count = $pdo->query("SELECT COUNT(*) FROM courses")->fetchColumn();
@@ -203,12 +217,14 @@ function createCourse($pdo, $body, $user = null) {
 
     $code = trim($body['code'] ?? '') ?: strtoupper(substr(preg_replace('/[^a-zA-Z0-9]/', '', $name), 0, 8));
     $duration = trim($body['duration'] ?? '1 Month');
+    $timing = trim($body['timing'] ?? '');
+    $schedule = trim($body['schedule'] ?? '');
     $category = trim($body['category'] ?? 'General');
     $description = trim($body['description'] ?? '');
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO courses (name, code, duration, category, description, is_active) VALUES (?, ?, ?, ?, ?, 1)");
-        $stmt->execute([$name, $code, $duration, $category, $description]);
+        $stmt = $pdo->prepare("INSERT INTO courses (name, code, duration, timing, schedule, category, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)");
+        $stmt->execute([$name, $code, $duration, $timing ?: null, $schedule ?: null, $category, $description]);
         $id = $pdo->lastInsertId();
 
         $fetchStmt = $pdo->prepare("SELECT * FROM courses WHERE id = ?");
@@ -229,12 +245,23 @@ function updateCourse($pdo, $id, $body) {
         return;
     }
 
+    $existingStmt = $pdo->prepare("SELECT * FROM courses WHERE id = ?");
+    $existingStmt->execute([$id]);
+    $existingCourse = $existingStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$existingCourse) {
+        http_response_code(404);
+        echo json_encode(["message" => "Course not found."]);
+        return;
+    }
+
     $fields = [];
     $params = [];
+    $newName = null;
 
     if (isset($body['name'])) {
+        $newName = trim($body['name']);
         $fields[] = "name = ?";
-        $params[] = trim($body['name']);
+        $params[] = $newName;
     }
     if (isset($body['code'])) {
         $fields[] = "code = ?";
@@ -243,6 +270,14 @@ function updateCourse($pdo, $id, $body) {
     if (isset($body['duration'])) {
         $fields[] = "duration = ?";
         $params[] = trim($body['duration']);
+    }
+    if (isset($body['timing'])) {
+        $fields[] = "timing = ?";
+        $params[] = trim($body['timing']) ?: null;
+    }
+    if (isset($body['schedule'])) {
+        $fields[] = "schedule = ?";
+        $params[] = trim($body['schedule']) ?: null;
     }
     if (isset($body['category'])) {
         $fields[] = "category = ?";
@@ -268,6 +303,14 @@ function updateCourse($pdo, $id, $body) {
         $sql = "UPDATE courses SET " . implode(", ", $fields) . " WHERE id = ?";
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
+
+        // Propagate course rename to all enrolled students, enquiries, and batches
+        if ($newName !== null && $newName !== '' && $newName !== $existingCourse['name']) {
+            $oldName = $existingCourse['name'];
+            try { $pdo->prepare("UPDATE enrollments SET course = ? WHERE course = ?")->execute([$newName, $oldName]); } catch (Exception $e1) {}
+            try { $pdo->prepare("UPDATE enquiries SET course = ? WHERE course = ?")->execute([$newName, $oldName]); } catch (Exception $e2) {}
+            try { $pdo->prepare("UPDATE institute_batches SET course_name = ? WHERE course_name = ?")->execute([$newName, $oldName]); } catch (Exception $e3) {}
+        }
 
         $fetchStmt = $pdo->prepare("SELECT * FROM courses WHERE id = ?");
         $fetchStmt->execute([$id]);
@@ -339,7 +382,7 @@ function getCourseContent($pdo) {
 function createCourseContent($pdo, $body, $user = null) {
     ensureCourseContentTables($pdo);
     $courseId = (int)($body['course_id'] ?? $body['courseId'] ?? 0);
-    $moduleTitle = trim($body['module_title'] ?? $body['moduleTitle'] ?? '');
+    $moduleTitle = trim($body['module_title'] ?? $body['moduleTitle'] ?? $body['title'] ?? '');
 
     if (!$courseId || !$moduleTitle) {
         http_response_code(400);
@@ -347,9 +390,9 @@ function createCourseContent($pdo, $body, $user = null) {
         return;
     }
 
-    $topicTitle = trim($body['topic_title'] ?? $body['topicTitle'] ?? '');
-    $order = (int)($body['content_order'] ?? $body['contentOrder'] ?? 0);
-    $desc = trim($body['description'] ?? '');
+    $topicTitle = trim($body['topic_title'] ?? $body['topicTitle'] ?? $body['topic'] ?? '');
+    $order = (int)($body['content_order'] ?? $body['contentOrder'] ?? $body['order_index'] ?? $body['module_no'] ?? 0);
+    $desc = trim($body['description'] ?? $body['content'] ?? '');
     $obj = trim($body['learning_objectives'] ?? $body['learningObjectives'] ?? '');
     $createdBy = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
 
@@ -378,21 +421,21 @@ function updateCourseContent($pdo, $id, $body) {
 
     $fields = [];
     $params = [];
-    if (isset($body['module_title']) || isset($body['moduleTitle'])) {
+    if (isset($body['module_title']) || isset($body['moduleTitle']) || isset($body['title'])) {
         $fields[] = "module_title = ?";
-        $params[] = trim($body['module_title'] ?? $body['moduleTitle']);
+        $params[] = trim($body['module_title'] ?? $body['moduleTitle'] ?? $body['title']);
     }
-    if (isset($body['topic_title']) || isset($body['topicTitle'])) {
+    if (isset($body['topic_title']) || isset($body['topicTitle']) || isset($body['topic'])) {
         $fields[] = "topic_title = ?";
-        $params[] = trim($body['topic_title'] ?? $body['topicTitle']);
+        $params[] = trim($body['topic_title'] ?? $body['topicTitle'] ?? $body['topic']);
     }
-    if (isset($body['content_order']) || isset($body['contentOrder'])) {
+    if (isset($body['content_order']) || isset($body['contentOrder']) || isset($body['order_index']) || isset($body['module_no'])) {
         $fields[] = "content_order = ?";
-        $params[] = (int)($body['content_order'] ?? $body['contentOrder']);
+        $params[] = (int)($body['content_order'] ?? $body['contentOrder'] ?? $body['order_index'] ?? $body['module_no']);
     }
-    if (isset($body['description'])) {
+    if (isset($body['description']) || isset($body['content'])) {
         $fields[] = "description = ?";
-        $params[] = trim($body['description']);
+        $params[] = trim($body['description'] ?? $body['content']);
     }
     if (isset($body['learning_objectives']) || isset($body['learningObjectives'])) {
         $fields[] = "learning_objectives = ?";
@@ -701,6 +744,7 @@ function ensureCourseResourceTable($pdo) {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `course_resources` (
             `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             `course_id` BIGINT UNSIGNED NOT NULL,
+            `module_id` BIGINT UNSIGNED DEFAULT NULL,
             `batch_id` BIGINT UNSIGNED DEFAULT NULL,
             `title` VARCHAR(255) NOT NULL,
             `file_name` VARCHAR(255) NOT NULL,
@@ -711,9 +755,16 @@ function ensureCourseResourceTable($pdo) {
             `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (`id`),
             KEY `idx_course_resources_course` (`course_id`, `created_at`),
+            KEY `idx_course_resources_module` (`module_id`),
             KEY `idx_course_resources_batch` (`batch_id`),
             CONSTRAINT `fk_course_resources_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+        try {
+            $colMod = $pdo->query("SHOW COLUMNS FROM `course_resources` LIKE 'module_id'");
+            if (!$colMod || $colMod->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE `course_resources` ADD COLUMN `module_id` BIGINT UNSIGNED DEFAULT NULL AFTER `course_id`");
+            }
+        } catch (Exception $eMod) {}
     } catch (Exception $e) {
         error_log("Course resource table setup failed: " . $e->getMessage());
         throw $e;
@@ -731,12 +782,14 @@ function getCourseResources($pdo) {
     }
     try {
         $stmt = $pdo->prepare("
-            SELECT cr.id, cr.course_id, cr.batch_id, cr.title, cr.file_name, cr.file_type,
+            SELECT cr.id, cr.course_id, cr.module_id, cr.batch_id, cr.title, cr.file_name, cr.file_type,
                    cr.file_size, cr.created_by, cr.created_at, c.name AS course_name,
-                   b.batch_name, b.course_name AS batch_course_name
+                   b.batch_name, b.course_name AS batch_course_name,
+                   cc.module_title
             FROM course_resources cr
             JOIN courses c ON c.id = cr.course_id
             LEFT JOIN institute_batches b ON b.id = cr.batch_id
+            LEFT JOIN course_content cc ON cc.id = cr.module_id
             WHERE cr.course_id = ?
             ORDER BY cr.created_at DESC, cr.id DESC
         ");
@@ -751,13 +804,15 @@ function getCourseResources($pdo) {
 function uploadCourseResource($pdo, $user) {
     ensureCourseContentTables($pdo);
     ensureCourseResourceTable($pdo);
-    if (strtolower($user['role'] ?? '') !== 'admin') {
+    $roleLower = strtolower($user['role'] ?? '');
+    if (!in_array($roleLower, ['admin', 'teacher'], true)) {
         http_response_code(403);
-        echo json_encode(["message" => "Only administrators can upload course materials."]);
+        echo json_encode(["message" => "Only administrators and teachers can upload course materials."]);
         return;
     }
 
     $courseId = (int)($_POST['course_id'] ?? 0);
+    $moduleId = isset($_POST['module_id']) && $_POST['module_id'] !== '' ? (int)$_POST['module_id'] : null;
     $batchId = isset($_POST['batch_id']) && $_POST['batch_id'] !== '' ? (int)$_POST['batch_id'] : null;
     $title = trim($_POST['title'] ?? '');
     $file = $_FILES['file'] ?? null;
@@ -824,18 +879,19 @@ function uploadCourseResource($pdo, $user) {
         $createdBy = trim($user['name'] ?? $user['username'] ?? 'Admin');
         $stmt = $pdo->prepare("
             INSERT INTO course_resources
-                (course_id, batch_id, title, file_name, file_type, file_size, file_data, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (course_id, module_id, batch_id, title, file_name, file_type, file_size, file_data, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
-        $stmt->execute([$courseId, $batchId, $title, $fileName, $mimeType, (int)$file['size'], $fileData, $createdBy]);
+        $stmt->execute([$courseId, $moduleId, $batchId, $title, $fileName, $mimeType, (int)$file['size'], $fileData, $createdBy]);
         $id = (int)$pdo->lastInsertId();
         $fetch = $pdo->prepare("
-            SELECT cr.id, cr.course_id, cr.batch_id, cr.title, cr.file_name, cr.file_type,
+            SELECT cr.id, cr.course_id, cr.module_id, cr.batch_id, cr.title, cr.file_name, cr.file_type,
                    cr.file_size, cr.created_by, cr.created_at, c.name AS course_name,
-                   b.batch_name
+                   b.batch_name, cc.module_title
             FROM course_resources cr
             JOIN courses c ON c.id = cr.course_id
             LEFT JOIN institute_batches b ON b.id = cr.batch_id
+            LEFT JOIN course_content cc ON cc.id = cr.module_id
             WHERE cr.id = ?
         ");
         $fetch->execute([$id]);
@@ -883,9 +939,10 @@ function getCourseResourceFile($pdo, $id) {
 
 function deleteCourseResource($pdo, $user, $id) {
     ensureCourseResourceTable($pdo);
-    if (strtolower($user['role'] ?? '') !== 'admin') {
+    $roleLower = strtolower($user['role'] ?? '');
+    if (!in_array($roleLower, ['admin', 'teacher'], true)) {
         http_response_code(403);
-        echo json_encode(["message" => "Only administrators can delete course materials."]);
+        echo json_encode(["message" => "Only administrators and teachers can delete course materials."]);
         return;
     }
     $id = (int)$id;

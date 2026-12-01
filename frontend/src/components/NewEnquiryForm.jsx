@@ -9,7 +9,6 @@ import {
   STATUSES,
   COUNSELORS,
   isoDay,
-  translateText,
   getSuggestedFollowUpDate
 } from '../utils/helpers';
 import api from '../services/api';
@@ -78,11 +77,6 @@ export default function NewEnquiryForm({
   const [voiceLang, setVoiceLang] = useState('en-IN');
   const [voiceState, setVoiceState] = useState('');
   const recognitionRef = useRef(null);
-
-  // Translation state
-  const [translating, setTranslating] = useState(false);
-  const [translation, setTranslation] = useState(null);
-  const [translationError, setTranslationError] = useState('');
 
   const nameInputRef = useRef(null);
 
@@ -167,36 +161,6 @@ export default function NewEnquiryForm({
     }
   };
 
-  // Translation handler
-  const handleTranslate = async () => {
-    if (!formData.notes || !formData.notes.trim()) {
-      setTranslationError('Please enter or dictate remarks first.');
-      return;
-    }
-
-    setTranslating(true);
-    setTranslationError('');
-    setTranslation(null);
-
-    try {
-      const result = await translateText(formData.notes, 'en');
-      setTranslation(result);
-    } catch (err) {
-      setTranslationError(err.message || 'Translation failed.');
-    } finally {
-      setTranslating(false);
-    }
-  };
-
-  const handleInsertTranslation = () => {
-    if (!translation) return;
-    setFormData(prev => ({
-      ...prev,
-      notes: (prev.notes ? prev.notes.trim() + '\n\n' : '') + `Translation (EN): ${translation}`
-    }));
-    setTranslation(null);
-  };
-
   const validate = () => {
     const errs = {};
     if (!formData.name.trim() || formData.name.trim().length < 2) {
@@ -268,8 +232,6 @@ export default function NewEnquiryForm({
     setDuplicateContact(null);
     setAllowRepeatContact(false);
     setErrors({});
-    setTranslation(null);
-    setTranslationError('');
     setVoiceState('');
   };
 
@@ -530,32 +492,7 @@ export default function NewEnquiryForm({
                 <option value="en-US">English (US)</option>
               </select>
               <span className="voice-state">{voiceState}</span>
-              <button
-                className="btn link sm"
-                type="button"
-                onClick={handleTranslate}
-                disabled={translating}
-              >
-                <span className="ic"><Icon name="translate" size={15} /></span>
-                {translating ? 'Translating…' : 'Translate'}
-              </button>
             </div>
-
-            {translation && (
-              <div className="translate-box">
-                <div className="tr-label">Translation (English)</div>
-                <p>{translation}</p>
-                <div className="tr-actions">
-                  <button className="btn sm" type="button" onClick={handleInsertTranslation}>
-                    Insert into notes
-                  </button>
-                  <button className="btn link sm" type="button" onClick={() => setTranslation(null)}>
-                    Dismiss
-                  </button>
-                </div>
-              </div>
-            )}
-            {translationError && <div className="err" style={{ marginTop: '6px' }}>{translationError}</div>}
           </div>
 
           {/* Form Actions */}
