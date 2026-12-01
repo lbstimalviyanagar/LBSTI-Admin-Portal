@@ -273,12 +273,20 @@ function recordStudentAttendance($pdo, $body, $user = null) {
     $stmt = $pdo->prepare($sql);
     $studentStmt = $pdo->prepare("SELECT id, student_id, name, status FROM students WHERE student_id = ?");
     $batchStmt = $pdo->prepare("SELECT id, batch_name, batch_time, course_name, topic, students FROM institute_batches WHERE id = ?");
-    $existingRecordStmt = $pdo->prepare("SELECT id FROM student_attendance WHERE student_id = ? AND date = ? AND batch_id = ? LIMIT 1");
+    $existingRecordStmt = $pdo->prepare("SELECT id FROM student_attendance WHERE student_id = ? AND date = ? AND batch_id <=> ? LIMIT 1");
+    $updateUnbatchedStmt = $pdo->prepare("
+        UPDATE student_attendance
+        SET batch_name = ?, student_name = ?, course = ?, batch_time = ?, status = ?, remarks = ?, recorded_by = ?, updated_at = NOW()
+        WHERE id = ?
+    ");
 
     foreach ($records as $r) {
         $sId = trim($r['student_id'] ?? $r['studentId'] ?? '');
         $date = trim($r['date'] ?? date('Y-m-d'));
-        $batchId = filter_var($r['batch_id'] ?? $r['batchId'] ?? null, FILTER_VALIDATE_INT);
+        $rawBatchId = $r['batch_id'] ?? $r['batchId'] ?? null;
+        $batchId = ($rawBatchId === null || trim((string)$rawBatchId) === '')
+            ? null
+            : filter_var($rawBatchId, FILTER_VALIDATE_INT);
         $status = ucfirst(strtolower(trim($r['status'] ?? 'Present')));
         if (!in_array($status, ['Present', 'Absent', 'Leave'], true)) {
             $errors[] = "Invalid attendance status for {$sId}.";
@@ -286,8 +294,8 @@ function recordStudentAttendance($pdo, $body, $user = null) {
         }
         $remarks = trim($r['remarks'] ?? '');
 
-        if (!$sId || !$date || !$batchId) {
-            $errors[] = "Student ID, batch ID, and date are required for an attendance record.";
+        if (!$sId || !$date || $batchId === false || ($batchId !== null && $batchId < 1)) {
+            $errors[] = "Student ID and date are required; batch ID must be valid when provided.";
             continue;
         }
 
@@ -303,40 +311,66 @@ function recordStudentAttendance($pdo, $body, $user = null) {
                 continue;
             }
 
-            $batchStmt->execute([$batchId]);
-            $batch = $batchStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$batch) {
-                $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
-                continue;
-            }
-
             $dateValue = DateTime::createFromFormat('!Y-m-d', $date);
             if (!$dateValue || $dateValue->format('Y-m-d') !== $date) {
                 $errors[] = "Invalid attendance date for student {$sId}.";
                 continue;
             }
 
-            if (!attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student)) {
-                $existingRecordStmt->execute([$student["student_id"], $date, $batch["id"]]);
-                if (!$existingRecordStmt->fetchColumn()) {
+            $batch = null;
+            if ($batchId !== null) {
+                $batchStmt->execute([$batchId]);
+                $batch = $batchStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$batch) {
                     $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
                     continue;
                 }
+                if (!attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student)) {
+                    $existingRecordStmt->execute([$student["student_id"], $date, $batch["id"]]);
+                    if (!$existingRecordStmt->fetchColumn()) {
+                        $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
+                        continue;
+                    }
+                }
             }
 
-            $batchName = trim($batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]));
-            $stmt->execute([
+            $batchName = $batch
+                ? trim($batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]))
+                : trim($r['batch_name'] ?? '');
+            $course = $batch ? ($batch["course_name"] ?: null) : (trim($r['course'] ?? $r['course_name'] ?? '') ?: null);
+            $batchTime = $batch ? ($batch["batch_time"] ?: null) : (trim($r['batch_time'] ?? '') ?: null);
+            $values = [
                 $student["student_id"],
-                $batch["id"],
-                $batchName,
+                $batch["id"] ?? null,
+                $batchName ?: null,
                 $student["name"],
-                $batch["course_name"] ?: null,
-                $batch["batch_time"] ?: null,
+                $course,
+                $batchTime,
                 $date,
                 $status,
                 $remarks ?: null,
                 $recordedBy
-            ]);
+            ];
+            if ($batchId === null) {
+                $existingRecordStmt->execute([$student["student_id"], $date, null]);
+                $existingRecordId = $existingRecordStmt->fetchColumn();
+                if ($existingRecordId) {
+                    $updateUnbatchedStmt->execute([
+                        $batchName ?: null,
+                        $student["name"],
+                        $course,
+                        $batchTime,
+                        $status,
+                        $remarks ?: null,
+                        $recordedBy,
+                        $existingRecordId
+                    ]);
+                } else {
+                    $stmt->execute($values);
+                }
+            } else {
+                $stmt->execute($values);
+            }
             $saved++;
         } catch (PDOException $e) {
             $errors[] = "Error for {$sId}: " . $e->getMessage();

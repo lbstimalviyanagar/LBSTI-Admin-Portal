@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
-import { fmtDay, initials } from '../utils/helpers';
+import { BATCHES, fmtDay, initials, parseDate } from '../utils/helpers';
 
 // Helper to get today's date in IST (YYYY-MM-DD)
 const getTodayIST = () => {
@@ -17,17 +17,18 @@ const getTodayIST = () => {
   }
 };
 
-const normalizeRosterValue = (value) => String(value || '').trim().toLowerCase();
-const getAttendanceRowKey = (studentId, batchId) => `${studentId}::batch:${batchId}`;
-const getLegacyAttendanceRowKey = (studentId, batchTime) => `${studentId}::time:${normalizeRosterValue(batchTime)}`;
+const normalizeAttendanceValue = (value) => String(value || '').trim().toLowerCase();
+const getAttendanceRowKey = (studentId, batchId, batchTime) => batchId
+  ? `${studentId}::batch:${batchId}`
+  : `${studentId}::time:${normalizeAttendanceValue(batchTime)}`;
 
 export default function StudentAttendancePage({ user, onToast }) {
   const [activeTab, setActiveTab] = useState('record'); // 'record' | 'history' | 'summary'
 
   // Global student data
   const [students, setStudents] = useState([]);
-  const [batches, setBatches] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
+  const [batches, setBatches] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Filters for recording
@@ -36,7 +37,7 @@ export default function StudentAttendancePage({ user, onToast }) {
   const [courseFilter, setCourseFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Daily attendance state is keyed by student and batch.
+  // Daily attendance state: map studentId -> { status: 'Present'|'Absent'|'Leave', remarks: '' }
   const [attendanceMap, setAttendanceMap] = useState({});
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [loadingDayRecords, setLoadingDayRecords] = useState(false);
@@ -50,32 +51,28 @@ export default function StudentAttendancePage({ user, onToast }) {
   // Summary tab state
   const [summaryMonth, setSummaryMonth] = useState(() => getTodayIST().slice(0, 7)); // YYYY-MM
   const [summaryData, setSummaryData] = useState([]);
-  const [summaryStats, setSummaryStats] = useState(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
-  // Fetch students and their assigned batch rosters.
+  // Fetch initial student & enrollment data
   const loadInitialData = useCallback(async () => {
     setLoading(true);
     try {
       try {
         const roster = await api.getStudentAttendanceRoster();
         setStudents(Array.isArray(roster?.students) ? roster.students : []);
-        setBatches(Array.isArray(roster?.batches) ? roster.batches : []);
         setEnrollments(Array.isArray(roster?.enrollments) ? roster.enrollments : []);
+        setBatches(Array.isArray(roster?.batches) ? roster.batches : []);
       } catch (rosterError) {
-        console.error('Unable to load attendance batch roster:', rosterError);
-        const [studentRows, enrollmentRows] = await Promise.all([
-          api.getStudents(),
-          api.getEnrollments()
-        ]);
-        setStudents(Array.isArray(studentRows) ? studentRows : []);
+        console.error('Unable to load attendance roster:', rosterError);
+        const [stuRes, enrRes] = await Promise.all([api.getStudents(), api.getEnrollments()]);
+        setStudents(Array.isArray(stuRes) ? stuRes : (stuRes?.data || []));
+        setEnrollments(Array.isArray(enrRes) ? enrRes : (enrRes?.data || []));
         setBatches([]);
-        setEnrollments(Array.isArray(enrollmentRows) ? enrollmentRows : []);
-        if (onToast) onToast('Batch roster unavailable; showing student and enrollment data. Assign batches to record new attendance.', true);
+        if (onToast) onToast('Batch roster unavailable; showing the original student and course list.', true);
       }
     } catch (err) {
       console.error(err);
-      if (onToast) onToast(err.message || 'Failed to load the student attendance roster.', true);
+      if (onToast) onToast(err.message || 'Failed to load students data.', true);
     } finally {
       setLoading(false);
     }
@@ -100,18 +97,16 @@ export default function StudentAttendancePage({ user, onToast }) {
           String(item.id) === storedStudentId
         );
         const studentId = String(student?.student_id || student?.studentId || storedStudentId);
-        const key = r.batch_id
-          ? getAttendanceRowKey(studentId, r.batch_id)
-          : getLegacyAttendanceRowKey(studentId, r.batch_time);
+        const key = getAttendanceRowKey(studentId, r.batch_id, r.batch_time);
         newMap[key] = {
           status: r.status,
           remarks: r.remarks || '',
           id: r.id,
+          studentId,
           batchId: r.batch_id,
-          batchName: r.batch_name || '',
           batchTime: r.batch_time || '',
           course: r.course || r.course_name || '',
-          studentId
+          batchName: r.batch_name || ''
         };
       });
       setAttendanceMap(newMap);
@@ -129,116 +124,46 @@ export default function StudentAttendancePage({ user, onToast }) {
     }
   }, [attendanceDate, loadDateAttendance]);
 
-  // Prefer assigned batch rosters, but keep unassigned students and saved records visible.
+  // Keep the original all-student list and enrich it with saved enrollment and batch data.
   const studentList = useMemo(() => {
-    const activeStudents = students.filter(s => normalizeRosterValue(s.status || 'Active') !== 'inactive');
     const nameCounts = new Map();
     students.forEach(student => {
-      const name = normalizeRosterValue(student.name);
+      const name = normalizeAttendanceValue(student.name || student.studentName || student.fullName);
       if (name) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
     });
 
-    const assignedRows = batches.flatMap(batch => {
-      const rosterTokens = String(batch.students || '')
-        .split(/[\r\n,]+/)
-        .map(normalizeRosterValue)
-        .filter(Boolean);
-      if (!rosterTokens.length || !batch.id) return [];
-
-      return activeStudents
-        .filter(student => {
-          const studentId = String(student.student_id || student.studentId || '').trim();
-          const name = normalizeRosterValue(student.name);
-          return rosterTokens.some(token =>
-            token === normalizeRosterValue(studentId) ||
-            token === String(student.id) ||
-            (nameCounts.get(name) === 1 && token === name)
-          );
-        })
-        .map(student => {
-          const studentId = String(student.student_id || student.studentId || '').trim();
-          const batchId = String(batch.id);
-          return {
-            id: getAttendanceRowKey(studentId, batchId),
-            attendanceKey: getAttendanceRowKey(studentId, batchId),
-            legacyAttendanceKey: getLegacyAttendanceRowKey(studentId, batch.batch_time),
-            databaseId: student.id,
-            studentId,
-            name: student.name || 'Student',
-            phone: student.phone || '',
-            course: batch.course_name || '–',
-            batchId,
-            batchName: batch.batch_name || batch.topic || batch.course_name || `Batch ${batchId}`,
-            batchTime: batch.batch_time || 'Unscheduled',
-            status: student.status || 'Active',
-            canRecord: true
-          };
-        });
-    });
-    const fallbackRows = activeStudents
-      .flatMap(student => {
-        const studentId = String(student.student_id || student.studentId || '').trim();
-        if (!studentId) return [];
-        const studentRows = assignedRows.filter(row => row.studentId === studentId);
-        const savedRecords = Object.values(attendanceMap).filter(record => record.studentId === studentId);
-        const unmatchedRecords = savedRecords.filter(record => !studentRows.some(row => (
-          record.batchId
-            ? String(row.batchId) === String(record.batchId)
-            : row.legacyAttendanceKey === getLegacyAttendanceRowKey(studentId, record.batchTime)
-        )));
-        const enrollment = enrollments.find(item =>
-          String(item.student_id || item.studentId || '').trim() === studentId &&
-          normalizeRosterValue(item.status || 'Active') === 'active'
+    return students.map(s => {
+      const studentId = String(s.student_id || s.studentId || s.id);
+      const enr = enrollments.find(e =>
+        String(e.studentId || e.student_id || '') === studentId &&
+        normalizeAttendanceValue(e.status || 'Active') === 'active'
+      ) || enrollments.find(e => String(e.studentId || e.student_id || '') === studentId);
+      const studentName = s.name || s.studentName || s.fullName || 'Student';
+      const normalizedName = normalizeAttendanceValue(studentName);
+      const rosterBatch = batches.find(batch => {
+        const roster = String(batch.students || '').split(/[\r\n,]+/).map(normalizeAttendanceValue);
+        const courseMatches = !enr?.course || normalizeAttendanceValue(batch.course_name) === normalizeAttendanceValue(enr.course);
+        return courseMatches && (
+          roster.includes(normalizeAttendanceValue(studentId)) ||
+          roster.includes(String(s.id)) ||
+          (nameCounts.get(normalizedName) === 1 && roster.includes(normalizedName))
         );
-        const course = enrollment?.course || '–';
-
-        if (unmatchedRecords.length) {
-          return unmatchedRecords.map((record, index) => {
-            const batchId = record.batchId ? String(record.batchId) : '';
-            const batch = batches.find(item => String(item.id) === batchId);
-            const batchTime = record.batchTime || batch?.batch_time || 'Unassigned';
-            const attendanceKey = batchId
-              ? getAttendanceRowKey(studentId, batchId)
-              : getLegacyAttendanceRowKey(studentId, batchTime);
-            return {
-              id: attendanceKey || `${studentId}::legacy:${index}`,
-              attendanceKey,
-              legacyAttendanceKey: getLegacyAttendanceRowKey(studentId, batchTime),
-              databaseId: student.id,
-              studentId,
-              name: student.name || 'Student',
-              phone: student.phone || '',
-              course: record.course || batch?.course_name || course,
-              batchId,
-              batchName: record.batchName || batch?.batch_name || batch?.topic || 'Previous batch assignment',
-              batchTime,
-              status: student.status || 'Active',
-              canRecord: Boolean(batchId && batch)
-            };
-          });
-        }
-
-        if (studentRows.length) return [];
-
-        return [{
-          id: `${studentId}::unassigned`,
-          attendanceKey: `${studentId}::unassigned`,
-          legacyAttendanceKey: getLegacyAttendanceRowKey(studentId, 'Unassigned'),
-          databaseId: student.id,
-          studentId,
-          name: student.name || 'Student',
-          phone: student.phone || '',
-          course,
-          batchId: '',
-          batchName: 'Batch not assigned',
-          batchTime: 'Unassigned',
-          status: student.status || 'Active',
-          canRecord: false
-        }];
       });
-
-    return [...assignedRows, ...fallbackRows];
-  }, [students, batches, enrollments, attendanceMap]);
+      const savedRecord = Object.values(attendanceMap).find(record => record.studentId === studentId);
+      return {
+        id: s.id || s.studentId,
+        studentId,
+        name: studentName,
+        phone: s.phone || s.contactNumber || s.contact_number || '',
+        course: enr?.course || enr?.course_name || s.course || savedRecord?.course || 'General',
+        batchTime: rosterBatch?.batch_time || enr?.batchTime || enr?.batch_time || s.batchTime || s.batch_time || savedRecord?.batchTime || 'General Batch',
+        batchId: rosterBatch?.id || savedRecord?.batchId || '',
+        batchName: rosterBatch?.batch_name || rosterBatch?.topic || savedRecord?.batchName || '',
+        attendanceKey: getAttendanceRowKey(studentId, rosterBatch?.id || savedRecord?.batchId, rosterBatch?.batch_time || savedRecord?.batchTime || enr?.batch_time || s.batch_time || 'General Batch'),
+        status: s.status || 'Active'
+      };
+    });
+  }, [students, enrollments, batches, attendanceMap]);
 
   // Courses list
   const courses = useMemo(() => {
@@ -250,35 +175,17 @@ export default function StudentAttendancePage({ user, onToast }) {
   }, [studentList]);
 
   const batchOptions = useMemo(() => {
-    const options = new Map();
-    studentList.forEach(student => {
-      if (!student.batchId) return;
-      options.set(String(student.batchId), {
-        id: String(student.batchId),
-        label: `${student.batchName} · ${student.batchTime}`
-      });
-    });
-    return Array.from(options.values()).sort((a, b) => a.label.localeCompare(b.label));
+    return ['All', ...Array.from(new Set([
+      ...BATCHES,
+      ...studentList.map(student => student.batchTime).filter(Boolean)
+    ]))];
   }, [studentList]);
-
-  const historyStudents = useMemo(() => students.map(student => {
-    const studentId = String(student.student_id || student.studentId || '').trim();
-    const attendanceRow = studentList.find(row => row.studentId === studentId);
-    return {
-      id: studentId,
-      studentId,
-      name: student.name || 'Student',
-      phone: student.phone || '',
-      course: attendanceRow?.course || '–',
-      batchTime: attendanceRow?.batchTime || '–'
-    };
-  }), [students, studentList]);
 
   // Filtered students for recording table
   const filteredStudents = useMemo(() => {
     return studentList.filter(s => {
       if (courseFilter !== 'All' && s.course !== courseFilter) return false;
-      if (batchFilter !== 'All' && String(s.batchId) !== batchFilter) return false;
+      if (batchFilter !== 'All' && s.batchTime !== batchFilter) return false;
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const name = (s.name || '').toLowerCase();
@@ -298,7 +205,7 @@ export default function StudentAttendancePage({ user, onToast }) {
     let unmarked = 0;
 
     filteredStudents.forEach(s => {
-      const record = attendanceMap[s.attendanceKey] || attendanceMap[s.legacyAttendanceKey];
+      const record = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)];
       if (!record || !record.status) {
         unmarked++;
       } else if (record.status === 'Present') {
@@ -317,25 +224,22 @@ export default function StudentAttendancePage({ user, onToast }) {
   }, [filteredStudents, attendanceMap]);
 
   // Set status for single student
-  const setStudentStatus = (attendanceKey, status, legacyKey) => {
-    setAttendanceMap(prev => {
-      const current = prev[String(attendanceKey)] || prev[String(legacyKey)] || {};
-      return {
-        ...prev,
-        [String(attendanceKey)]: {
-          ...current,
-          status: current.status === status ? '' : status
-        }
-      };
-    });
-  };
-
-  // Set remarks for single student
-  const setStudentRemarks = (attendanceKey, remarks, legacyKey) => {
+  const setStudentStatus = (attendanceKey, status) => {
     setAttendanceMap(prev => ({
       ...prev,
       [String(attendanceKey)]: {
-        ...(prev[String(attendanceKey)] || prev[String(legacyKey)] || {}),
+        ...(prev[String(attendanceKey)] || {}),
+        status: prev[String(attendanceKey)]?.status === status ? '' : status
+      }
+    }));
+  };
+
+  // Set remarks for single student
+  const setStudentRemarks = (attendanceKey, remarks) => {
+    setAttendanceMap(prev => ({
+      ...prev,
+      [String(attendanceKey)]: {
+        ...(prev[String(attendanceKey)] || {}),
         remarks
       }
     }));
@@ -344,24 +248,23 @@ export default function StudentAttendancePage({ user, onToast }) {
   // Mark all filtered students as Present
   const handleMarkAllPresent = () => {
     const updated = { ...attendanceMap };
-    const recordableStudents = filteredStudents.filter(s => s.canRecord);
-    recordableStudents.forEach(s => {
+    filteredStudents.forEach(s => {
       updated[s.attendanceKey] = {
-        ...(updated[s.attendanceKey] || updated[s.legacyAttendanceKey] || {}),
+        ...(updated[s.attendanceKey] || {}),
         status: 'Present'
       };
     });
     setAttendanceMap(updated);
-    if (onToast) onToast(`Marked ${recordableStudents.length} students as Present`);
+    if (onToast) onToast(`Marked ${filteredStudents.length} students as Present`);
   };
 
   // Clear all marked attendance for filtered students
   const handleClearAll = () => {
     const updated = { ...attendanceMap };
     filteredStudents.forEach(s => {
-      if (updated[s.attendanceKey] || updated[s.legacyAttendanceKey]) {
+      if (updated[s.attendanceKey]) {
         updated[s.attendanceKey] = {
-          ...(updated[s.attendanceKey] || updated[s.legacyAttendanceKey] || {}),
+          ...(updated[s.attendanceKey] || {}),
           status: ''
         };
       }
@@ -373,18 +276,13 @@ export default function StudentAttendancePage({ user, onToast }) {
   const handleSaveAttendance = async () => {
     // Collect records to save
     const recordsToSave = [];
-    const unassignedRecords = [];
     filteredStudents.forEach(s => {
-      const rec = attendanceMap[s.attendanceKey] || attendanceMap[s.legacyAttendanceKey];
+      const rec = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)];
       if (rec && rec.status) {
-        if (!s.canRecord) {
-          unassignedRecords.push(s);
-          return;
-        }
         recordsToSave.push({
           student_id: s.studentId,
-          batch_id: s.batchId,
-          batch_name: s.batchName,
+          batch_id: s.batchId || null,
+          batch_name: s.batchName || '',
           student_name: s.name,
           course: s.course,
           batch_time: s.batchTime,
@@ -396,25 +294,14 @@ export default function StudentAttendancePage({ user, onToast }) {
     });
 
     if (recordsToSave.length === 0) {
-      const message = unassignedRecords.length
-        ? 'Existing records are visible, but these students need a valid batch assignment before attendance can be saved.'
-        : 'Please mark attendance for at least one student before saving.';
-      if (onToast) onToast(message, true);
+      if (onToast) onToast('Please mark attendance for at least one student before saving', true);
       return;
     }
 
     setSavingAttendance(true);
     try {
-      const result = await api.recordStudentAttendance(recordsToSave);
-      const errors = Array.isArray(result?.errors) ? result.errors : [];
-      if (onToast) {
-        const skipped = unassignedRecords.length;
-        if (errors.length || skipped) {
-          const details = [...errors.slice(0, 2)];
-          if (skipped) details.push(`${skipped} student(s) without a valid batch were skipped.`);
-          onToast(`${result?.message || 'Attendance saved.'} ${details.join(' ')}`, true);
-        } else onToast(`Attendance saved for ${result?.savedCount ?? recordsToSave.length} students (${attendanceDate})`);
-      }
+      await api.recordStudentAttendance(recordsToSave);
+      if (onToast) onToast(`Attendance saved for ${recordsToSave.length} students (${attendanceDate})`);
       await loadDateAttendance(attendanceDate);
     } catch (err) {
       console.error(err);
@@ -430,20 +317,14 @@ export default function StudentAttendancePage({ user, onToast }) {
     setActiveTab('history');
     setHistoryLoading(true);
     try {
-      const res = await api.getStudentAttendanceHistory(student.studentId);
+      const res = await api.getStudentAttendanceHistory(student.studentId || student.id);
       const history = res?.history || (Array.isArray(res) ? res : []);
-      const stats = res?.stats || (res ? {
-        total: Number(res.totalSessions || 0),
-        present: Number(res.presentCount || 0),
-        absent: Number(res.absentCount || 0),
-        leave: Number(res.leaveCount || 0),
-        percentage: Number(res.percentage || 0)
-      } : null);
+      const stats = res?.stats || null;
       setStudentHistory(history);
       setStudentHistoryStats(stats);
     } catch (err) {
       console.error(err);
-      if (onToast) onToast(err.message || 'Failed to load student history.', true);
+      if (onToast) onToast('Failed to load student history', true);
     } finally {
       setHistoryLoading(false);
     }
@@ -454,15 +335,13 @@ export default function StudentAttendancePage({ user, onToast }) {
     setSummaryLoading(true);
     try {
       const res = await api.getStudentAttendanceSummary({ month: summaryMonth });
-      setSummaryData(Array.isArray(res?.students) ? res.students : []);
-      setSummaryStats(res?.stats || null);
+      setSummaryData(Array.isArray(res?.students) ? res.students : (Array.isArray(res) ? res : (res?.data || [])));
     } catch (err) {
       console.error(err);
-      if (onToast) onToast(err.message || 'Failed to load attendance summary.', true);
     } finally {
       setSummaryLoading(false);
     }
-  }, [summaryMonth, onToast]);
+  }, [summaryMonth]);
 
   useEffect(() => {
     if (activeTab === 'summary') {
@@ -472,17 +351,16 @@ export default function StudentAttendancePage({ user, onToast }) {
 
   // Export to CSV
   const handleExportCSV = () => {
-    const headers = ['Student ID', 'Student Name', 'Course', 'Batch', 'Batch Time', 'Phone', 'Date', 'Status', 'Remarks'];
+    const headers = ['Student ID', 'Student Name', 'Course', 'Batch Time', 'Phone', 'Date', 'Status', 'Remarks'];
     const rows = filteredStudents.map(s => {
-      const rec = attendanceMap[s.attendanceKey] || attendanceMap[s.legacyAttendanceKey] || {};
+      const rec = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)] || {};
       return [
-        `"${String(s.studentId || '').replace(/"/g, '""')}"`,
-        `"${String(s.name || '').replace(/"/g, '""')}"`,
-        `"${String(s.course || '').replace(/"/g, '""')}"`,
-        `"${String(s.batchName || '').replace(/"/g, '""')}"`,
-        `"${String(s.batchTime || '').replace(/"/g, '""')}"`,
-        `"${String(s.phone || '').replace(/"/g, '""')}"`,
-        `"${String(attendanceDate).replace(/"/g, '""')}"`,
+        `"${s.studentId || s.id}"`,
+        `"${s.name}"`,
+        `"${s.course}"`,
+        `"${s.batchTime}"`,
+        `"${s.phone}"`,
+        `"${attendanceDate}"`,
         `"${rec.status || 'Not Marked'}"`,
         `"${(rec.remarks || '').replace(/"/g, '""')}"`
       ].join(',');
@@ -566,18 +444,6 @@ export default function StudentAttendancePage({ user, onToast }) {
       {/* TAB 1: Daily Attendance Sheet */}
       {activeTab === 'record' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
-            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem' }}>
-              <span style={{ display: 'block', color: '#64748b', fontSize: '0.85rem' }}>Total Student Attendance</span>
-              <strong style={{ display: 'block', marginTop: '0.35rem', color: '#0f172a', fontSize: '1.7rem' }}>{dayStats.total}</strong>
-              <span style={{ color: '#64748b', fontSize: '0.8rem' }}>{dayStats.totalMarked} marked for {attendanceDate}</span>
-            </div>
-            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem' }}>
-              <span style={{ display: 'block', color: '#64748b', fontSize: '0.85rem' }}>Overall Attendance Percentage</span>
-              <strong style={{ display: 'block', marginTop: '0.35rem', color: '#047857', fontSize: '1.7rem' }}>{dayStats.rate}%</strong>
-              <span style={{ color: '#64748b', fontSize: '0.8rem' }}>{dayStats.present} present of {dayStats.totalMarked} marked</span>
-            </div>
-          </div>
           
           {/* Top Control & Filter Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
@@ -608,16 +474,16 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
 
               <div>
-                <label className="label">Batch</label>
+                <label className="label">Batch Time</label>
                 <select
                   className="select"
                   value={batchFilter}
                   onChange={(e) => setBatchFilter(e.target.value)}
                   style={{ width: '100%' }}
                 >
-                  <option value="All">All Batches</option>
-                  {batchOptions.map(batch => (
-                    <option key={batch.id} value={batch.id}>{batch.label}</option>
+                  <option value="All">All Batch Slots</option>
+                  {batchOptions.filter(b => b !== 'All').map(b => (
+                    <option key={b} value={b}>{b}</option>
                   ))}
                 </select>
               </div>
@@ -709,12 +575,12 @@ export default function StudentAttendancePage({ user, onToast }) {
                   </thead>
                   <tbody>
                     {filteredStudents.map((s, idx) => {
-                      const rec = attendanceMap[s.attendanceKey] || attendanceMap[s.legacyAttendanceKey] || {};
+                      const rec = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)] || {};
                       const currentStatus = rec.status || '';
 
                       return (
                         <tr
-                          key={s.attendanceKey || idx}
+                          key={s.id || idx}
                           style={{
                             borderBottom: '1px solid #f1f5f9',
                             backgroundColor: currentStatus === 'Present' ? '#f0fdf4' : currentStatus === 'Absent' ? '#fef2f2' : currentStatus === 'Leave' ? '#fffbeb' : '#ffffff'
@@ -744,7 +610,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                               </div>
                               <div>
                                 <b style={{ fontSize: '0.92rem', color: '#0f172a', display: 'block' }}>{s.name}</b>
-                                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>ID: {s.studentId}</span>
+                                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>ID: {s.studentId || s.id}</span>
                               </div>
                             </div>
                           </td>
@@ -752,12 +618,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                           {/* Course & Batch */}
                           <td data-label="Course & Batch" style={{ padding: '0.85rem 1rem', fontSize: '0.88rem' }}>
                             <span style={{ fontWeight: 600, color: '#1e293b', display: 'block' }}>{s.course}</span>
-                            <span style={{ fontSize: '0.8rem', color: '#64748b' }}>{s.batchName} · {s.batchTime}</span>
-                            {!s.canRecord && (
-                              <span style={{ display: 'block', marginTop: '0.2rem', color: '#b45309', fontSize: '0.76rem' }}>
-                                Assign a batch to record attendance
-                              </span>
-                            )}
+                            <span style={{ fontSize: '0.8rem', color: '#64748b' }}>{s.batchTime}</span>
                           </td>
 
                           {/* Contact */}
@@ -776,15 +637,12 @@ export default function StudentAttendancePage({ user, onToast }) {
                             <div data-card-action-grid style={{ display: 'inline-flex', borderRadius: '6px', overflow: 'hidden', border: '1px solid #cbd5e1' }}>
                               <button
                                 type="button"
-                                disabled={!s.canRecord}
-                                onClick={() => setStudentStatus(s.attendanceKey, 'Present', s.legacyAttendanceKey)}
-                                title={s.canRecord ? 'Mark Present' : 'Assign this student to a batch first'}
+                                onClick={() => setStudentStatus(s.attendanceKey, 'Present')}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
-                                  opacity: s.canRecord ? 1 : 0.55,
+                                  cursor: 'pointer',
                                   border: 'none',
                                   borderRight: '1px solid #cbd5e1',
                                   backgroundColor: currentStatus === 'Present' ? '#16a34a' : '#ffffff',
@@ -796,15 +654,12 @@ export default function StudentAttendancePage({ user, onToast }) {
                               </button>
                               <button
                                 type="button"
-                                disabled={!s.canRecord}
-                                onClick={() => setStudentStatus(s.attendanceKey, 'Absent', s.legacyAttendanceKey)}
-                                title={s.canRecord ? 'Mark Absent' : 'Assign this student to a batch first'}
+                                onClick={() => setStudentStatus(s.attendanceKey, 'Absent')}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
-                                  opacity: s.canRecord ? 1 : 0.55,
+                                  cursor: 'pointer',
                                   border: 'none',
                                   borderRight: '1px solid #cbd5e1',
                                   backgroundColor: currentStatus === 'Absent' ? '#dc2626' : '#ffffff',
@@ -816,15 +671,12 @@ export default function StudentAttendancePage({ user, onToast }) {
                               </button>
                               <button
                                 type="button"
-                                disabled={!s.canRecord}
-                                onClick={() => setStudentStatus(s.attendanceKey, 'Leave', s.legacyAttendanceKey)}
-                                title={s.canRecord ? 'Mark Leave' : 'Assign this student to a batch first'}
+                                onClick={() => setStudentStatus(s.attendanceKey, 'Leave')}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
-                                  opacity: s.canRecord ? 1 : 0.55,
+                                  cursor: 'pointer',
                                   border: 'none',
                                   backgroundColor: currentStatus === 'Leave' ? '#d97706' : '#ffffff',
                                   color: currentStatus === 'Leave' ? '#ffffff' : '#d97706',
@@ -841,10 +693,9 @@ export default function StudentAttendancePage({ user, onToast }) {
                             <input
                               type="text"
                               className="input"
-                              disabled={!s.canRecord}
                               placeholder="Reason / notes..."
                               value={rec.remarks || ''}
-                              onChange={(e) => setStudentRemarks(s.attendanceKey, e.target.value, s.legacyAttendanceKey)}
+                              onChange={(e) => setStudentRemarks(s.attendanceKey, e.target.value)}
                               style={{ width: '100%', fontSize: '0.82rem', padding: '0.3rem 0.6rem' }}
                             />
                           </td>
@@ -890,16 +741,16 @@ export default function StudentAttendancePage({ user, onToast }) {
               <div style={{ minWidth: '260px' }}>
                 <select
                   className="select"
-                  value={selectedStudentForHistory?.studentId || ''}
+                  value={selectedStudentForHistory?.id || ''}
                   onChange={(e) => {
-                    const found = historyStudents.find(s => s.studentId === e.target.value);
+                    const found = studentList.find(s => String(s.id) === String(e.target.value));
                     if (found) handleViewStudentHistory(found);
                   }}
                   style={{ width: '100%', fontSize: '0.9rem' }}
                 >
                   <option value="">-- Choose a Student --</option>
-                  {historyStudents.map(s => (
-                    <option key={s.studentId} value={s.studentId}>{s.name} ({s.studentId})</option>
+                  {studentList.map(s => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.course})</option>
                   ))}
                 </select>
               </div>
@@ -964,7 +815,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                       <thead>
                         <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', textAlign: 'left', fontSize: '0.85rem', color: '#475569' }}>
                           <th style={{ padding: '0.85rem 1rem' }}>Date</th>
-                          <th style={{ padding: '0.85rem 1rem' }}>Batch</th>
+                          <th style={{ padding: '0.85rem 1rem' }}>Batch Time</th>
                           <th style={{ padding: '0.85rem 1rem' }}>Status</th>
                           <th style={{ padding: '0.85rem 1rem' }}>Remarks</th>
                           <th style={{ padding: '0.85rem 1rem' }}>Logged At</th>
@@ -980,8 +831,8 @@ export default function StudentAttendancePage({ user, onToast }) {
                               <td data-label="Date" data-card-primary style={{ padding: '0.85rem 1rem', fontWeight: 600, color: '#0f172a' }}>
                                 {fmtDay(item.date)}
                               </td>
-                              <td data-label="Batch" style={{ padding: '0.85rem 1rem', color: '#475569', fontSize: '0.88rem' }}>
-                                {item.batch_name || item.batch_time || '–'}
+                              <td data-label="Batch Time" style={{ padding: '0.85rem 1rem', color: '#475569', fontSize: '0.88rem' }}>
+                                {item.batch_time || '–'}
                               </td>
                               <td data-label="Status" style={{ padding: '0.85rem 1rem' }}>
                                 <span style={{
@@ -1046,23 +897,6 @@ export default function StudentAttendancePage({ user, onToast }) {
             </div>
           </div>
 
-          {summaryStats && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '1rem' }}>
-              <div className="card section" style={{ margin: 0, padding: '1rem 1.15rem' }}>
-                <span style={{ display: 'block', color: '#64748b', fontSize: '0.82rem' }}>Attendance Records</span>
-                <strong style={{ display: 'block', marginTop: '0.3rem', fontSize: '1.4rem' }}>{summaryStats.totalSessions}</strong>
-              </div>
-              <div className="card section" style={{ margin: 0, padding: '1rem 1.15rem' }}>
-                <span style={{ display: 'block', color: '#64748b', fontSize: '0.82rem' }}>Overall Attendance</span>
-                <strong style={{ display: 'block', marginTop: '0.3rem', color: '#047857', fontSize: '1.4rem' }}>{summaryStats.percentage}%</strong>
-              </div>
-              <div className="card section" style={{ margin: 0, padding: '1rem 1.15rem' }}>
-                <span style={{ display: 'block', color: '#64748b', fontSize: '0.82rem' }}>Students Attended</span>
-                <strong style={{ display: 'block', marginTop: '0.3rem', fontSize: '1.4rem' }}>{summaryStats.distinctStudents}</strong>
-              </div>
-            </div>
-          )}
-
           {/* Summary Data Table */}
           <div className="card section" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
             {summaryLoading ? (
@@ -1095,14 +929,13 @@ export default function StudentAttendancePage({ user, onToast }) {
                       const rateColor = pct >= 75 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626';
 
                       return (
-                        <tr key={`${row.student_id}-${row.batch_id || 'legacy'}-${idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <tr key={row.student_id || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                           <td data-label="Student Name" data-card-primary style={{ padding: '0.85rem 1rem' }}>
                             <b style={{ color: '#0f172a' }}>{row.student_name}</b>
                             <span style={{ fontSize: '0.78rem', color: '#64748b', display: 'block' }}>ID: {row.student_id}</span>
                           </td>
                           <td data-label="Course" style={{ padding: '0.85rem 1rem', color: '#334155', fontSize: '0.88rem' }}>
-                            {row.course || '–'}
-                            {row.batch_name ? <span style={{ display: 'block', color: '#64748b', fontSize: '0.78rem' }}>{row.batch_name}</span> : null}
+                            {row.course || row.course_name || '–'}
                           </td>
                           <td data-label="Total Classes" style={{ padding: '0.85rem 1rem', textAlign: 'center', fontWeight: 600 }}>
                             {row.total_classes}
@@ -1133,7 +966,10 @@ export default function StudentAttendancePage({ user, onToast }) {
                               type="button"
                               className="btn"
                               onClick={() => {
-                                const s = historyStudents.find(st => st.studentId === String(row.student_id));
+                                const s = studentList.find(st =>
+                                  String(st.studentId) === String(row.student_id) ||
+                                  String(st.id) === String(row.student_id)
+                                );
                                 if (s) handleViewStudentHistory(s);
                               }}
                               style={{ padding: '0.3rem 0.55rem', fontSize: '0.78rem' }}
