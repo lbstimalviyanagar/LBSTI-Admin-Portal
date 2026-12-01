@@ -347,6 +347,18 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     }
   };
 
+  const handleToggleStudentStatus = async (student) => {
+    const currentStatus = String(student.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active";
+    const nextStatus = currentStatus === "Active" ? "Inactive" : "Active";
+    try {
+      await api.updateStudent(student.id, { status: nextStatus });
+      addToast(`Student ${student.name} ${nextStatus.toLowerCase()}.`);
+      onRefresh();
+    } catch (err) {
+      addToast(err.message || `Failed to ${nextStatus.toLowerCase()} student.`, true);
+    }
+  };
+
   const handleDeleteStudent = async (id) => {
     if (!window.confirm("Delete this student? This will also delete their enrollments.")) return;
     try {
@@ -409,7 +421,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
         if (rows.length < 2) throw new Error("File empty or missing headers");
         const headers = rows[0].map(h => h.trim().toLowerCase());
         
-        const data = rows.slice(1).filter(r => r.length > 1 && r[0].trim()).map(r => {
+        const data = rows.slice(1).filter(r => r.some(value => value.trim())).map(r => {
           const obj = {};
           headers.forEach((h, i) => {
             if (h === "student id" || h === "student_id") obj.studentId = r[i]?.trim();
@@ -427,14 +439,18 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
           return obj;
         });
 
-        const validRows = data.filter(d => (type === "students" ? d.studentId && d.name : d.enrollmentId && d.studentId));
+        const validRows = data.filter(d => (type === "students" ? d.name : d.enrollmentId && d.studentId));
         if (validRows.length === 0) {
           addToast("No valid rows found in CSV. Make sure you have correct headers.", true);
           return;
         }
         if (type === "students") {
-          await api.bulkImportStudents(validRows);
-          addToast(`Imported students successfully.`);
+          const result = await api.bulkImportStudents(validRows);
+          const errors = Array.isArray(result?.errors) ? result.errors : [];
+          addToast(
+            `${result?.message || `Imported ${validRows.length} students; IDs are generated when missing.`}${errors.length ? ` ${errors.length} row(s) failed.` : ""}`,
+            errors.length > 0
+          );
         } else {
           await api.bulkImportEnrollments(validRows);
           addToast(`Imported enrollments successfully.`);
@@ -956,13 +972,14 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                   <th scope="col">Course Name</th>
                   <th scope="col">Faculty</th>
                   <SortableTh colKey="remarks" label="Remarks" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedStudents.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="9" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                    <td colSpan="10" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       {studentSearchQuery ? (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                           <span>No students found matching "{studentSearchQuery}".</span>
@@ -990,7 +1007,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                     return (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
-                          <td colSpan="9" className="mobile-edit-row">
+                          <td colSpan="10" className="mobile-edit-row">
                             <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                               <input className="input" value={editingStudent.studentId} onChange={e => setEditingStudent({ ...editingStudent, studentId: e.target.value })} placeholder="Student ID" />
                               <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
@@ -1012,9 +1029,25 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                             <td data-label="Course Name">{courses.length ? courses.join(", ") : "–"}</td>
                             <td data-label="Faculty">{faculty.length ? faculty.join(", ") : "–"}</td>
                             <td data-label="Remarks">{st.remarks || "–"}</td>
+                            <td data-label="Status">
+                              <span className="pill" style={{
+                                color: String(st.status || "Active").toLowerCase() === "inactive" ? "#b91c1c" : "#15803d",
+                                background: String(st.status || "Active").toLowerCase() === "inactive" ? "#fee2e2" : "#dcfce7"
+                              }}>
+                                {String(st.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active"}
+                              </span>
+                            </td>
                             <td data-label="Actions" data-card-actions>
-                              <div style={{ display: "flex", gap: "6px" }}>
+                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                 <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
+                                <button
+                                  className={`btn sm ${String(st.status || "Active").toLowerCase() === "inactive" ? "primary" : ""}`}
+                                  type="button"
+                                  onClick={() => handleToggleStudentStatus(st)}
+                                  aria-label={`${String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"} ${st.name}`}
+                                >
+                                  {String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"}
+                                </button>
                                 <button className="btn sm danger" onClick={() => handleDeleteStudent(st.id)}>Del</button>
                               </div>
                             </td>

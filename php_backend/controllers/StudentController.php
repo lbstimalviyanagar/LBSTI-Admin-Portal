@@ -8,6 +8,7 @@ function normalizeStudent($row) {
         "phone" => $row["phone"],
         "email" => $row["email"],
         "remarks" => $row["remarks"],
+        "status" => $row["status"] ?? "Active",
         "balance" => isset($row["balance"]) ? (float)$row["balance"] : 0,
         "totalFees" => isset($row["total_fees"]) ? (float)$row["total_fees"] : 0,
         "createdAt" => $row["created_at"],
@@ -16,6 +17,7 @@ function normalizeStudent($row) {
 }
 
 function getStudents($pdo) {
+    ensureStudentsAndEnrollmentsTables($pdo);
     $stmt = $pdo->query("SELECT * FROM students ORDER BY created_at DESC");
     $data = [];
     while ($row = $stmt->fetch()) {
@@ -34,6 +36,7 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
           phone VARCHAR(50),
           email VARCHAR(255),
           remarks TEXT,
+          status VARCHAR(20) NOT NULL DEFAULT 'Active',
           created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
           updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
         ) ENGINE=InnoDB;");
@@ -52,6 +55,7 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
 
     // Migrations for existing tables
     $studentCols = [
+        "status"     => "VARCHAR(20) NOT NULL DEFAULT 'Active'",
         "balance"    => "DECIMAL(12,2) DEFAULT 0",
         "total_fees" => "DECIMAL(12,2) DEFAULT 0"
     ];
@@ -235,10 +239,21 @@ function createStudent($pdo, $body) {
 }
 
 function updateStudent($pdo, $id, $body) {
+    ensureStudentsAndEnrollmentsTables($pdo);
     $updates = [];
     $params = [];
     $now = date("Y-m-d H:i:s");
     
+    if (isset($body["status"])) {
+        $status = ucfirst(strtolower(trim((string)$body["status"])));
+        if (!in_array($status, ["Active", "Inactive"], true)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Student status must be Active or Inactive."]);
+            return;
+        }
+        $body["status"] = $status;
+    }
+
     $fields = [
         "studentId" => "student_id",
         "name" => "name",
@@ -246,6 +261,7 @@ function updateStudent($pdo, $id, $body) {
         "phone" => "phone",
         "email" => "email",
         "remarks" => "remarks",
+        "status" => "status",
         "balance" => "balance",
         "totalFees" => "total_fees"
     ];
@@ -277,21 +293,33 @@ function deleteStudent($pdo, $id) {
 }
 
 function bulkCreateStudents($pdo, $body) {
+    ensureStudentsAndEnrollmentsTables($pdo);
     $students = $body["students"] ?? [];
     if (!is_array($students) || empty($students)) {
         http_response_code(400);
         die(json_encode(["message" => "No valid data provided."]));
     }
     $success = 0;
+    $errors = [];
     $now = date("Y-m-d H:i:s");
     foreach ($students as $st) {
-        if (empty($st["studentId"]) || empty($st["name"])) continue;
+        $name = trim($st["name"] ?? "");
+        if ($name === "") {
+            $errors[] = "A student row is missing a name.";
+            continue;
+        }
+        $studentId = trim($st["studentId"] ?? "");
+        if ($studentId === "" || strtolower($studentId) === "autofilled") {
+            $studentId = generateNextStudentId($pdo);
+        }
         try {
             $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), guardian_name=VALUES(guardian_name), phone=VALUES(phone), email=VALUES(email), remarks=VALUES(remarks), updated_at=VALUES(updated_at)");
-            $stmt->execute([$st["studentId"], $st["name"], $st["guardianName"] ?? "", $st["phone"] ?? "", $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
+            $stmt->execute([$studentId, $name, $st["guardianName"] ?? "", $st["phone"] ?? "", $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
             $success++;
-        } catch (Exception $e) {}
+        } catch (Exception $e) {
+            $errors[] = "Unable to import {$studentId}: " . $e->getMessage();
+        }
     }
-    echo json_encode(["message" => "Imported $success students."]);
+    echo json_encode(["message" => "Imported $success students.", "successCount" => $success, "errors" => $errors]);
 }
 

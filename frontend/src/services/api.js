@@ -684,6 +684,9 @@ export const api = {
   },
 
   // Student Attendance (Phase 5)
+  async getStudentAttendanceRoster() {
+    return request("/student-attendance/roster", { method: "GET" });
+  },
   async getStudentAttendance(filters = {}) {
     const params = new URLSearchParams();
     if (filters.date) params.append("date", filters.date);

@@ -389,7 +389,8 @@ if ($route === 'auth/login') {
     requireMenuPermission($user, 'student_attendance', $pdo);
     $parts = explode("/", $route);
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($method === "GET" && $id === "history") getStudentAttendanceHistory($pdo);
+    if ($method === "GET" && $id === "roster") getStudentAttendanceRoster($pdo);
+    elseif ($method === "GET" && $id === "history") getStudentAttendanceHistory($pdo);
     elseif ($method === "GET" && $id === "summary") getStudentAttendanceSummary($pdo);
     elseif ($method === "GET") getStudentAttendance($pdo);
     elseif ($method === "POST") recordStudentAttendance($pdo, $body, $user);

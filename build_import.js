@@ -41,6 +41,7 @@ try {
       phone VARCHAR(50),
       email VARCHAR(255),
       remarks TEXT,
+      status VARCHAR(20) NOT NULL DEFAULT 'Active',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB;");
@@ -61,7 +62,12 @@ try {
     for ($i = 1; $i < count($lines); $i++) {
         $cols = str_getcsv($lines[$i]);
         if (count($cols) >= 4) {
-            $stmt->execute([trim($cols[0]), trim($cols[1]), trim($cols[2]), trim($cols[3])]);
+            $studentId = trim($cols[0]);
+            if ($studentId === '') {
+                $maxId = (int)$pdo->query("SELECT COALESCE(MAX(CAST(SUBSTRING(student_id, 2) AS UNSIGNED)), 1000) FROM students WHERE student_id REGEXP '^S[0-9]+$'")->fetchColumn();
+                $studentId = 'S' . ($maxId + 1);
+            }
+            $stmt->execute([$studentId, trim($cols[1]), trim($cols[2]), trim($cols[3])]);
         }
     }
     

@@ -296,17 +296,20 @@ CREATE TABLE IF NOT EXISTS `course_notes` (
 -- Module 5: Student Daily Attendance Management
 CREATE TABLE IF NOT EXISTS `student_attendance` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  `student_id` BIGINT UNSIGNED NOT NULL,
+  `student_id` VARCHAR(50) NOT NULL,
+  `batch_id` BIGINT UNSIGNED DEFAULT NULL,
+  `batch_name` VARCHAR(255) DEFAULT NULL,
   `student_name` VARCHAR(190) NOT NULL,
-  `course_name` VARCHAR(190) DEFAULT NULL,
+  `course` VARCHAR(255) DEFAULT NULL,
   `batch_time` VARCHAR(100) DEFAULT NULL,
   `date` DATE NOT NULL,
   `status` ENUM('Present', 'Absent', 'Leave') NOT NULL DEFAULT 'Present',
-  `remarks` VARCHAR(255) DEFAULT NULL,
+  `remarks` TEXT DEFAULT NULL,
+  `recorded_by` VARCHAR(190) DEFAULT 'Admin',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_student_date_batch` (`student_id`, `date`, `batch_time`),
+  UNIQUE KEY `uq_student_date_batch` (`student_id`, `date`, `batch_id`),
   KEY `idx_student_att_date` (`date`),
   KEY `idx_student_att_student` (`student_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
