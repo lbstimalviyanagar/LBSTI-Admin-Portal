@@ -650,9 +650,10 @@ export const api = {
     const data = await request(`/course-resources?course_id=${encodeURIComponent(courseId)}`, { method: "GET" });
     return recordList(data, "course materials");
   },
-  async uploadCourseResource({ courseId, batchId, title, file }) {
+  async uploadCourseResource({ courseId, moduleId, batchId, title, file }) {
     const formData = new FormData();
     formData.append("course_id", String(courseId));
+    if (moduleId) formData.append("module_id", String(moduleId));
     if (batchId) formData.append("batch_id", String(batchId));
     if (title?.trim()) formData.append("title", title.trim());
     formData.append("file", file);

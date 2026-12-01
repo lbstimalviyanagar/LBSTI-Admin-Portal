@@ -82,6 +82,10 @@ function ensureCourseContentTables($pdo) {
             if (!$colSchedule || $colSchedule->rowCount() === 0) {
                 $pdo->exec("ALTER TABLE `courses` ADD COLUMN `schedule` VARCHAR(255) DEFAULT NULL AFTER `timing`");
             }
+            $colDescription = $pdo->query("SHOW COLUMNS FROM `courses` LIKE 'description'");
+            if (!$colDescription || $colDescription->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE `courses` ADD COLUMN `description` TEXT DEFAULT NULL AFTER `category`");
+            }
         } catch (Exception $eCol) {}
 
         // Seed courses from existing courses if empty

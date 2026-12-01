@@ -352,6 +352,10 @@ export default function CourseContentPage({ user, onToast }) {
       if (onToast) onToast('Module title is required', true);
       return;
     }
+    if (moduleUploadFiles.some(file => file.size > 20 * 1024 * 1024)) {
+      if (onToast) onToast('Each course material must not exceed 20 MB.', true);
+      return;
+    }
     const courseId = selectedCourse?.id ?? selectedCourseId;
     if (!courseId) {
       if (onToast) onToast('Select a course before adding a module', true);
@@ -381,12 +385,12 @@ export default function CourseContentPage({ user, onToast }) {
       let uploadedCount = 0;
       if (moduleUploadFiles.length > 0 && targetModuleId) {
         for (const file of moduleUploadFiles) {
-          const fd = new FormData();
-          fd.append('course_id', String(courseId));
-          fd.append('module_id', String(targetModuleId));
-          fd.append('title', `${moduleFormData.title.trim()} - ${file.name}`);
-          fd.append('file', file);
-          await api.uploadCourseResource(fd);
+          await api.uploadCourseResource({
+            courseId,
+            moduleId: targetModuleId,
+            title: `${moduleFormData.title.trim()} - ${file.name}`,
+            file
+          });
           uploadedCount++;
         }
       }
