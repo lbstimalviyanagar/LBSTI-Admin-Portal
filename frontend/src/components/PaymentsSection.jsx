@@ -34,6 +34,14 @@ function useDebounce(value, delay) {
   return debouncedValue;
 }
 
+const escapeReceiptHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}[char]));
+
 // Helper to extract isolated individual course entries from student and enrollments
 const extractStudentCourses = (student, allEnrollments = []) => {
   if (!student) return [];
@@ -252,6 +260,8 @@ export default function PaymentsSection({
   const [waMessageType, setWaMessageType] = useState('pending_fee'); // 'pending_fee' | 'assignment' | 'receipt' | 'custom'
   const [waRecipientName, setWaRecipientName] = useState('');
   const [waRecipientPhone, setWaRecipientPhone] = useState('');
+  const [waRecipientEmail, setWaRecipientEmail] = useState('');
+  const [waStudentId, setWaStudentId] = useState('');
   const [waCourseName, setWaCourseName] = useState('');
   const [waPendingBalance, setWaPendingBalance] = useState('');
   const [waAssignmentTopic, setWaAssignmentTopic] = useState('Coursework Assignment / Practical Lab Project');
@@ -259,11 +269,13 @@ export default function PaymentsSection({
   const [waPaidAmount, setWaPaidAmount] = useState('');
   const [waPaymentMode, setWaPaymentMode] = useState('');
   const [waPaymentDate, setWaPaymentDate] = useState('');
+  const [waTransactionId, setWaTransactionId] = useState('');
   const [waCustomMessage, setWaCustomMessage] = useState('');
   const [waTargetFee, setWaTargetFee] = useState(null);
 
   // Payment History real-time search state
   const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [historyStudentFilter, setHistoryStudentFilter] = useState('');
 
   const activeRange = useMemo(() => {
     return rangeOf(dateRangeKind, customFrom, customTo);
@@ -339,6 +351,7 @@ export default function PaymentsSection({
   const [relation, setRelation] = useState('');
   const [paymentDate, setPaymentDate] = useState(isoDay(new Date()));
   const [notes, setNotes] = useState('');
+  const [transactionId, setTransactionId] = useState('');
   const [othersDescription, setOthersDescription] = useState('');
   const [editingPayment, setEditingPayment] = useState(null);
   const [selectedReceiptPaymentId, setSelectedReceiptPaymentId] = useState('');
@@ -362,7 +375,7 @@ export default function PaymentsSection({
 
   const totals = feeBreakdownTotals(breakdown);
   const totalAmount = (totals.cash + totals.cheque + totals.online).toFixed(2);
-  // Manually editable summary boxes (no auto-calculation or auto-overwriting)
+  // Course fees due is maintained from the selected student's enrolled courses.
   const [totalCourseFeesDue, setTotalCourseFeesDue] = useState('');
   const [netPaymentReceived, setNetPaymentReceived] = useState('');
   const [outstandingBalance, setOutstandingBalance] = useState('');
@@ -490,6 +503,9 @@ export default function PaymentsSection({
       dues[opt.course] = defaultFee;
     });
     setCourseFeeDues(dues);
+    setTotalCourseFeesDue(String(
+      isolatedOptions.reduce((sum, opt) => sum + (Number(dues[opt.course]) || 0), 0)
+    ));
 
     if (isolatedOptions.length === 1) {
       // Exactly one course enrolled: auto-select it
@@ -515,10 +531,14 @@ export default function PaymentsSection({
     if (chosen === 'ALL_COURSES' || chosen === 'All Enrolled Courses (Bulk Payment)') {
       setBatch('All Enrolled Courses (Bulk Payment)');
       setSelectedEnrollmentId('BULK');
+      setTotalCourseFeesDue(String(
+        studentCourseOptions.reduce((sum, opt) => sum + (Number(courseFeeDues[opt.course]) || 0), 0)
+      ));
     } else {
       setBatch(chosen);
       const found = studentCourseOptions.find(opt => opt.course === chosen);
       setSelectedEnrollmentId(found?.enrollmentId || '');
+      setTotalCourseFeesDue(String(Number(courseFeeDues[chosen]) || getCourseTargetFee(chosen)));
     }
   };
 
@@ -537,6 +557,7 @@ export default function PaymentsSection({
     setRelation('');
     setPaymentDate(isoDay(new Date()));
     setNotes('');
+    setTransactionId('');
     setOthersDescription('');
     setEditingPayment(null);
     setBreakdown(Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])));
@@ -607,6 +628,7 @@ export default function PaymentsSection({
     setFeeMonth(fee.billingMonth || details.month || isoDay(new Date()).slice(0, 7));
     setRelation(details.relation || '');
     setNotes(fee.notes || '');
+    setTransactionId(fee.transactionId || fee.receiptDetails?.transactionId || '');
 
     const items = details.items && typeof details.items === 'object' ? details.items : {
       others: {
@@ -691,6 +713,7 @@ export default function PaymentsSection({
       balance: parsedOutstanding,
       paymentDate: paymentDate || isoDay(new Date()),
       mode,
+      transactionId: transactionId.trim(),
       notes: notes.trim(),
       othersDescription: othersDescription.trim(),
       receiptDetails: {
@@ -701,6 +724,7 @@ export default function PaymentsSection({
         totalCourseFeesDue: parsedDue,
         netPaymentReceived: finalAmount,
         outstandingBalance: parsedOutstanding,
+        transactionId: transactionId.trim(),
         isSettled: outstandingBalance !== '' && parsedOutstanding === 0,
         enrollmentId: isBulk ? "BULK" : (selectedEnrollmentId || undefined),
         month: feeMonth,
@@ -783,19 +807,32 @@ export default function PaymentsSection({
       return;
     }
 
-    let receiptNumber = fee.receiptNumber || `LBSTI-${new Date(fee.paymentDate || Date.now()).getFullYear()}-${String(fee.id).padStart(6, '0')}`;
+    let receiptNumber;
     try {
-      if (api.issueReceipt && fee.id) {
-        const issued = await api.issueReceipt(fee.id);
-        if (issued && issued.receiptNumber) receiptNumber = issued.receiptNumber;
-      }
+      const issued = await api.issueReceipt(fee.id);
+      if (!issued || !issued.receiptNumber) throw new Error('The server did not return a receipt number.');
+      receiptNumber = issued.receiptNumber;
     } catch (err) {
-      // Continue with default number
+      receiptWin.close();
+      onToast(err?.message || 'Receipt could not be issued. Please try again.', true);
+      return;
     }
 
-    const enquiry = students.find(e => String(e.id) === String(fee.enquiryId) || (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())) ||
-                    enquiries.find(e => String(e.id) === String(fee.enquiryId) || (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())) || {};
+    const enquiry = students.find(e =>
+      (fee.studentId && String(e.studentId) === String(fee.studentId)) ||
+      String(e.id) === String(fee.enquiryId) ||
+      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || enquiries.find(e =>
+      String(e.id) === String(fee.enquiryId) ||
+      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || {};
     const details = fee.receiptDetails || {};
+    const receiptStudentName = fee.studentName || enquiry.name || "Student";
+    const receiptStudentId = fee.studentId || details.studentId || enquiry.studentId || "–";
+    const receiptPhone = fee.studentPhone || enquiry.phone || enquiry.mobile || "–";
+    const receiptCourse = fee.course || details.course || details.batch || enquiry.course || "–";
+    const receiptBatch = details.batch || fee.course || enquiry.batch || "–";
+    const receiptTransactionId = fee.transactionId || details.transactionId || "–";
     const isOnline = String(fee.mode || '').toLowerCase().includes('upi') || String(fee.mode || '').toLowerCase().includes('online');
     const isCheque = String(fee.mode || '').toLowerCase().includes('cheque') || String(fee.mode || '').toLowerCase().includes('bank') || String(fee.mode || '').toLowerCase().includes('card');
     const items = details.items && typeof details.items === 'object' ? details.items : {
@@ -810,7 +847,7 @@ export default function PaymentsSection({
       Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])),
       items
     ));
-    const total = feeTotals.cash + feeTotals.cheque + feeTotals.online || Number(fee.amount || 0);
+    const total = Number(fee.amount || 0);
     const monthValue = details.month || (fee.paymentDate ? String(fee.paymentDate).slice(0, 7) : "");
     const monthLabel = monthValue ? new Date(`${monthValue}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" }) : "–";
     const amountWords = numberToIndianWords(total);
@@ -827,7 +864,7 @@ export default function PaymentsSection({
       return `
         <tr>
           <td>${index + 1}.</td>
-          <th scope="row">${displayLabel}</th>
+          <th scope="row">${escapeReceiptHtml(displayLabel)}</th>
           <td>${cash ? `₹${cash.toLocaleString("en-IN")}` : ''}</td>
           <td>${cheque ? `₹${cheque.toLocaleString("en-IN")}` : ''}</td>
           <td>${online ? `₹${online.toLocaleString("en-IN")}` : ''}</td>
@@ -847,7 +884,7 @@ export default function PaymentsSection({
       <html>
       <head>
         <meta charset="utf-8">
-        <title>Receipt - ${receiptNumber}</title>
+        <title>Receipt - ${escapeReceiptHtml(receiptNumber)}</title>
         <style>
           *{box-sizing:border-box}
           body{font:14px Arial,sans-serif;color:#273044;margin:24px auto;max-width:760px;padding:24px}
@@ -876,19 +913,21 @@ export default function PaymentsSection({
       </head>
       <body>
         <header>
-          <h1>${ORG.fullName}</h1>
-          <p>${ORG.domain || ""}</p>
+          <h1>${escapeReceiptHtml(ORG.fullName)}</h1>
+          <p>${escapeReceiptHtml(ORG.domain || "")}</p>
         </header>
         <div class="topline">
-          <div><b>Form No.:</b> ${receiptNumber}</div>
-          <div><b>Date:</b> ${fmtDate(fee.paymentDate)}</div>
+          <div><b>Receipt No.:</b> ${escapeReceiptHtml(receiptNumber)}</div>
+          <div><b>Payment Date:</b> ${escapeReceiptHtml(fmtDate(fee.paymentDate))}</div>
         </div>
         <div class="studentline">
-          <div><b>Course:</b> ${fee.course || details.course || details.batch || enquiry?.course || "–"}</div>
-          <div><b>Batch:</b> ${details.batch || fee.course || enquiry.batch || "–"}</div>
-          <div><b>To Month:</b> ${monthLabel}</div>
-          <div><b>Received with thanks from:</b> ${fee.studentName || enquiry?.name || "Student"}</div>
-          <div style="grid-column:1/-1"><b>Son/Daughter/Wife of:</b> ${details.relation || "–"}</div>
+          <div><b>Student:</b> ${escapeReceiptHtml(receiptStudentName)}</div>
+          <div><b>Student ID:</b> ${escapeReceiptHtml(receiptStudentId)}</div>
+          <div><b>Course:</b> ${escapeReceiptHtml(receiptCourse)}</div>
+          <div><b>Batch:</b> ${escapeReceiptHtml(receiptBatch)}</div>
+          <div><b>To Month:</b> ${escapeReceiptHtml(monthLabel)}</div>
+          <div><b>Phone:</b> ${escapeReceiptHtml(receiptPhone)}</div>
+          <div style="grid-column:1/-1"><b>Parent / Guardian:</b> ${escapeReceiptHtml(details.relation || "–")}</div>
         </div>
         <div class="receipt-title">OFFICIAL FEE RECEIPT</div>
         <table>
@@ -915,9 +954,12 @@ export default function PaymentsSection({
             </tr>
           </tfoot>
         </table>
-        <div class="words"><b>Amount in words:</b> ${amountWords}</div>
+        <div class="words"><b>Amount in words:</b> ${escapeReceiptHtml(amountWords)}</div>
         <div class="receipt-meta">
-          <b>Payment mode:</b> ${displayMode} ${fee.notes ? ` &nbsp; <b>Remarks:</b> ${fee.notes}` : ''}
+          <b>Payment amount:</b> ₹${total.toLocaleString("en-IN")}<br>
+          <b>Payment method:</b> ${escapeReceiptHtml(fee.mode || displayMode)}<br>
+          <b>Transaction ID:</b> ${escapeReceiptHtml(receiptTransactionId)}
+          ${fee.notes ? ` &nbsp; <b>Remarks:</b> ${escapeReceiptHtml(fee.notes)}` : ''}
         </div>
         <p class="note"><b>Note:</b> Fee once deposited will not be refundable in any condition.</p>
         <div class="signatures">
@@ -931,16 +973,7 @@ export default function PaymentsSection({
     receiptWin.document.close();
   };
 
-  // Generate a receipt number for display in WhatsApp messages
-  const generateReceiptNo = (feeId, paymentDate) => {
-    const year = paymentDate
-      ? new Date(paymentDate).getFullYear()
-      : new Date().getFullYear();
-    const padded = String(feeId || '').padStart(6, '0');
-    return `LBSTI-${year}-${padded}`;
-  };
-
-    // Format message text for the interactive WhatsApp modal
+  // Format message text for the interactive WhatsApp modal
   const buildWhatsAppText = useCallback((type, params) => {
     const sName = params.name || 'Student';
     const cName = params.course || 'Professional Course';
@@ -984,10 +1017,12 @@ export default function PaymentsSection({
       return `*OFFICIAL FEE RECEIPT - ${ORG.shortName || 'LBSTI'}*\n\n` +
         `*Receipt No:* ${recNo}\n` +
         `*Student Name:* ${sName}\n` +
+        `*Student ID:* ${params.studentId || '–'}\n` +
         `*Course:* ${cName}\n` +
         `*Amount Paid:* ₹${amtStr}\n` +
         `*Payment Mode:* ${mode}\n` +
         `*Date:* ${dateStr}\n` +
+        `*Transaction ID:* ${params.transactionId || '–'}\n` +
         `*Status:* Confirmed / Received\n\n` +
         `Thank you for your payment.\n` +
         `*${orgName}*\n` +
@@ -997,8 +1032,17 @@ export default function PaymentsSection({
     return `Hello *${sName}*,\n\nGreetings from *${orgName}* regarding your course *${cName}*.`;
   }, []);
 
-  // Open Interactive WhatsApp Choice Modal for a Payment row
-  const handleOpenWhatsAppModal = (fee) => {
+  // Open the receipt-sharing modal for a payment row
+  const handleOpenWhatsAppModal = async (fee) => {
+    let issued;
+    try {
+      issued = await api.issueReceipt(fee.id);
+      if (!issued || !issued.receiptNumber) throw new Error('The server did not return a receipt number.');
+    } catch (err) {
+      onToast(err?.message || 'Receipt could not be issued. Please try again.', true);
+      return;
+    }
+
     const student = (students || []).find(s => 
       String(s.id) === String(fee.enquiryId) || 
       String(s.studentId) === String(fee.studentId) || 
@@ -1012,6 +1056,8 @@ export default function PaymentsSection({
 
     const studentName = fee.studentName || student.name || 'Student';
     const phone = fee.studentPhone || student.phone || student.mobile || '';
+    const email = student.email || '';
+    const studentId = fee.studentId || student.studentId || '';
     const course = fee.course || student.course || student.courses || 'Professional Course';
 
     let pendingAmt = 0;
@@ -1025,22 +1071,24 @@ export default function PaymentsSection({
       pendingAmt = Number(student.balance);
     }
 
-    const recNo = generateReceiptNo(fee.id, fee.paymentDate);
     const dateFormatted = fee.paymentDate ? fmtDate(fee.paymentDate) : fmtDate(new Date());
+    const transaction = fee.transactionId || fee.receiptDetails?.transactionId || issued.transactionId || '';
 
     setWaTargetFee(fee);
     setWaRecipientName(studentName);
     setWaRecipientPhone(phone);
+    setWaRecipientEmail(email);
+    setWaStudentId(studentId);
     setWaCourseName(course);
     setWaPendingBalance(pendingAmt > 0 ? String(pendingAmt) : '0');
     setWaAssignmentTopic('Module Practical / Assignment Submission');
-    setWaReceiptNumber(recNo);
+    setWaReceiptNumber(issued.receiptNumber);
     setWaPaidAmount(String(fee.amount || '0'));
     setWaPaymentMode(fee.mode || 'Cash');
     setWaPaymentDate(dateFormatted);
+    setWaTransactionId(transaction);
 
-    // Default message type: pending_fee if pending balance > 0, otherwise receipt
-    const defaultType = pendingAmt > 0 ? 'pending_fee' : 'receipt';
+    const defaultType = 'receipt';
     setWaMessageType(defaultType);
 
     const initialText = buildWhatsAppText(defaultType, {
@@ -1048,10 +1096,12 @@ export default function PaymentsSection({
       course,
       balance: pendingAmt > 0 ? String(pendingAmt) : '0',
       assignmentTopic: 'Module Practical / Assignment Submission',
-      receiptNumber: recNo,
+      receiptNumber: issued.receiptNumber,
       amount: String(fee.amount || '0'),
       date: dateFormatted,
-      mode: fee.mode || 'Cash'
+      mode: fee.mode || 'Cash',
+      studentId,
+      transactionId: transaction
     });
     setWaCustomMessage(initialText);
     setShowWhatsAppModal(true);
@@ -1062,6 +1112,8 @@ export default function PaymentsSection({
     setWaTargetFee(null);
     setWaRecipientName(item.name || 'Student');
     setWaRecipientPhone(item.phone && item.phone !== '–' ? item.phone : '');
+    setWaRecipientEmail('');
+    setWaStudentId(item.studentId || '');
     setWaCourseName(item.course || 'Professional Course');
     setWaPendingBalance(String(item.balance || '0'));
     setWaAssignmentTopic('Module Practical / Assignment Submission');
@@ -1069,6 +1121,7 @@ export default function PaymentsSection({
     setWaPaidAmount('0');
     setWaPaymentMode('Cash');
     setWaPaymentDate(fmtDate(new Date()));
+    setWaTransactionId('');
 
     setWaMessageType('pending_fee');
     const initialText = buildWhatsAppText('pending_fee', {
@@ -1085,11 +1138,8 @@ export default function PaymentsSection({
     setShowWhatsAppModal(true);
   };
 
-  // Alias for backward compatibility
-  const handleSendToNumber = handleOpenWhatsAppModal;
-
   const handleExportFeesCSV = () => {
-    const exportList = historySearchQuery.trim() ? displayedHistoryFees : filteredFees;
+    const exportList = historySearchQuery.trim() || historyStudentFilter ? displayedHistoryFees : filteredFees;
     if (!exportList.length) {
       onToast("Nothing to export for this search / date range", true);
       return;
@@ -1100,7 +1150,7 @@ export default function PaymentsSection({
       [key, `${label} UPI/Online`]
     ]);
     const headers = [
-      "Form No.", "Student", "Course", "Batch", "Fee month", "Relation",
+      "Receipt No.", "Student", "Student ID", "Transaction ID", "Course", "Batch", "Fee month", "Relation",
       ...itemColumns.map(([, label]) => label),
       "Others Description",
       "Total", "Mode", "Date", "Received by", "Notes"
@@ -1124,11 +1174,13 @@ export default function PaymentsSection({
           return Number((items[key] || {})[m]) || 0;
         });
 
-        const receiptNo = `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
+        const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
 
         return [
           receiptNo,
           f.studentName || enquiry.name || "Unknown",
+          f.studentId || enquiry.studentId || "",
+          f.transactionId || "",
           enquiry.course || f.course || "",
           details.batch || enquiry.batch || "",
           details.month || "",
@@ -1376,7 +1428,7 @@ export default function PaymentsSection({
       const student = students.find(s => f.studentId && String(s.studentId) === String(f.studentId)) ||
                       students.find(s => String(s.id) === String(f.enquiryId)) ||
                       enquiries.find(e => String(e.id) === String(f.enquiryId)) || {};
-      const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(4, '0')}`;
+      const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
       const studentName = f.studentName || student.name || "Enrolled Student";
       const course = f.course || f.receiptDetails?.course || f.receiptDetails?.batch || student.course || "–";
       const dateStr = f.paymentDate ? fmtDate(f.paymentDate) : fmtDate(new Date());
@@ -1424,17 +1476,51 @@ export default function PaymentsSection({
     return sortHistoryFees(historyFees);
   }, [historyFees, sortHistoryFees]);
 
-  // Real-time search filter for Payment History (checks student, course, receivedBy)
+  const findFeeStudent = useCallback((fee) => (
+    (students || []).find(student =>
+      (fee.studentId && String(student.studentId) === String(fee.studentId)) ||
+      String(student.id) === String(fee.enquiryId) ||
+      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) ||
+    (enquiries || []).find(student =>
+      String(student.id) === String(fee.enquiryId) ||
+      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || {}
+  ), [students, enquiries]);
+
+  const getFeeStudentKey = useCallback((fee) => {
+    const linkedStudent = findFeeStudent(fee);
+    return String(fee.studentId || linkedStudent.studentId || (fee.enquiryId ? `enquiry:${fee.enquiryId}` : `payment:${fee.id}`));
+  }, [findFeeStudent]);
+
+  const historyStudentOptions = useMemo(() => {
+    const options = new Map();
+    historyFees.forEach((fee) => {
+      const student = findFeeStudent(fee);
+      const id = getFeeStudentKey(fee);
+      const name = fee.studentName || student.name || 'Student';
+      const studentRef = fee.studentId || student.studentId || (fee.enquiryId ? `Record ${fee.enquiryId}` : '');
+      options.set(id, { id, label: studentRef ? `${name} (${studentRef})` : name });
+    });
+    return Array.from(options.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [historyFees, findFeeStudent, getFeeStudentKey]);
+
+  // Filter Payment History by student identity and search terms.
   const displayedHistoryFees = useMemo(() => {
-    if (!historySearchQuery.trim()) return sortedHistoryFees;
+    if (!historySearchQuery.trim() && !historyStudentFilter) return sortedHistoryFees;
     const q = historySearchQuery.trim().toLowerCase();
     return sortedHistoryFees.filter((f) => {
+      if (historyStudentFilter && getFeeStudentKey(f) !== historyStudentFilter) return false;
+      if (!q) return true;
       const student = String(f.studentName || '').toLowerCase();
+      const linkedStudent = findFeeStudent(f);
+      const studentId = String(f.studentId || linkedStudent.studentId || '').toLowerCase();
       const course = String(f.course || '').toLowerCase();
       const receivedBy = String(f.receivedBy || '').toLowerCase();
-      return student.includes(q) || course.includes(q) || receivedBy.includes(q);
+      const transactionId = String(f.transactionId || '').toLowerCase();
+      return student.includes(q) || studentId.includes(q) || course.includes(q) || receivedBy.includes(q) || transactionId.includes(q);
     });
-  }, [sortedHistoryFees, historySearchQuery]);
+  }, [sortedHistoryFees, historySearchQuery, historyStudentFilter, getFeeStudentKey, findFeeStudent]);
 
   return (
     <section>
@@ -2220,6 +2306,9 @@ export default function PaymentsSection({
                                 setSelectedCourse('ALL_COURSES');
                                 setBatch('All Enrolled Courses (Bulk Payment)');
                                 setSelectedEnrollmentId('BULK');
+                                setTotalCourseFeesDue(String(
+                                  studentCourseOptions.reduce((sum, opt) => sum + (Number(courseFeeDues[opt.course]) || 0), 0)
+                                ));
                               }}
                               style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', padding: '4px 10px', borderRadius: '8px', fontSize: '11px', cursor: 'pointer', fontWeight: 700 }}
                             >
@@ -2299,6 +2388,7 @@ export default function PaymentsSection({
                                         setSelectedCourse(opt.course);
                                         setBatch(opt.course);
                                         setSelectedEnrollmentId(opt.enrollmentId || '');
+                                        setTotalCourseFeesDue(String(Number(courseFeeDues[opt.course]) || getCourseTargetFee(opt.course)));
                                       }}
                                       style={{
                                         border: '1px solid #cbd5e1', background: '#ffffff',
@@ -2436,48 +2526,7 @@ export default function PaymentsSection({
                     boxShadow: '0 2px 4px rgba(0,0,0,0.03)'
                   }}>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-                      {/* Metric 1: Total Course Fees Due (₹) */}
-                      <div style={{
-                        background: '#ffffff',
-                        border: '1.5px solid #cbd5e1',
-                        borderRadius: '10px',
-                        padding: '14px 16px'
-                      }}>
-                        <label
-                          htmlFor="summary-total-course-fees-due"
-                          style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}
-                        >
-                          Total Course Fees Due (₹)
-                        </label>
-                        <div style={{ display: 'flex', alignItems: 'center', marginTop: '6px' }}>
-                          <span style={{ fontSize: '18px', fontWeight: 800, color: '#1e293b', marginRight: '6px' }}>₹</span>
-                          <input
-                            id="summary-total-course-fees-due"
-                            type="number"
-                            min="0"
-                            step="any"
-                            placeholder="0"
-                            value={totalCourseFeesDue}
-                            onChange={(e) => setTotalCourseFeesDue(e.target.value)}
-                            style={{
-                              width: '100%',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: '6px',
-                              outline: 'none',
-                              background: '#ffffff',
-                              fontWeight: 800,
-                              fontSize: '20px',
-                              color: '#1e293b',
-                              padding: '6px 10px'
-                            }}
-                          />
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px' }}>
-                          Enter total course fee due amount
-                        </div>
-                      </div>
-
-                      {/* Metric 2: Net Payment Received (₹) */}
+                      {/* Metric 1: Net Payment Received (₹) */}
                       <div style={{
                         background: '#ffffff',
                         border: '1.5px solid #38bdf8',
@@ -2522,7 +2571,7 @@ export default function PaymentsSection({
                         </div>
                       </div>
 
-                      {/* Metric 3: Outstanding Balance Remaining (₹) with Condition Logic */}
+                      {/* Metric 2: Outstanding Balance Remaining (₹) with Condition Logic */}
                       <div style={{
                         background: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#f0fdf4' : '#ffffff',
                         border: `1.5px solid ${outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#86efac' : '#cbd5e1'}`,
@@ -2601,6 +2650,17 @@ export default function PaymentsSection({
                   </div>
 
                   <div className="fld" style={{ margin: 0 }}>
+                    <label htmlFor="fee-transaction-id">Transaction ID / Reference (optional)</label>
+                    <input
+                      className="input"
+                      id="fee-transaction-id"
+                      placeholder="UPI UTR, cheque no., or reference"
+                      value={transactionId}
+                      onChange={(e) => setTransactionId(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="fld" style={{ margin: 0 }}>
                     <label htmlFor="fee-notes">Notes</label>
                     <input
                       className="input"
@@ -2637,7 +2697,7 @@ export default function PaymentsSection({
             <div className="card-head">
               <div>
                 <h3>Payment history</h3>
-                <p>All fee payments recorded, newest first.</p>
+                <p>Each payment stays linked to its student record, newest first.</p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 {/* Real-time search input for Payment History */}
@@ -2646,13 +2706,26 @@ export default function PaymentsSection({
                   <input
                     className="input"
                     type="search"
-                    placeholder="Search student, course, or receiver..."
+                    placeholder="Search student, ID, course, transaction..."
                     value={historySearchQuery}
                     onChange={(e) => setHistorySearchQuery(e.target.value)}
                     style={{ height: '36px', fontSize: '0.84rem' }}
                     autoComplete="off"
                   />
                 </div>
+
+                <select
+                  className="input"
+                  aria-label="Filter payment history by student"
+                  value={historyStudentFilter}
+                  onChange={(e) => setHistoryStudentFilter(e.target.value)}
+                  style={{ height: '36px', minWidth: '210px', maxWidth: '300px', fontSize: '0.84rem' }}
+                >
+                  <option value="">All students</option>
+                  {historyStudentOptions.map((student) => (
+                    <option key={student.id} value={student.id}>{student.label}</option>
+                  ))}
+                </select>
 
                 <button
                   className="btn"
@@ -2676,7 +2749,7 @@ export default function PaymentsSection({
                     <SortableTh colKey="paymentDate" label="Date" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="receivedBy" label="Received by" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="notes" label="Notes" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
-                    <th scope="col" style={{ minWidth: '320px' }}>Action</th>
+                    <th scope="col" style={{ minWidth: '380px' }}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2692,27 +2765,30 @@ export default function PaymentsSection({
                         <div className="empty">
                           <div className="ei"><Icon name="fee" size={24} /></div>
                           <b>
-                            {historySearchQuery.trim()
-                              ? `No payments found matching "${historySearchQuery}"`
+                            {historySearchQuery.trim() || historyStudentFilter
+                              ? `No payments found${historySearchQuery.trim() ? ` matching "${historySearchQuery}"` : ' for this student/filter'}`
                               : feeLoadError
                                 ? 'Payment records could not be loaded'
                               : 'No payments recorded yet'}
                           </b>
                           <span>
-                            {historySearchQuery.trim()
-                              ? 'Try searching by a different student name, course, or receiver.'
+                            {historySearchQuery.trim() || historyStudentFilter
+                              ? 'Try a different student name or ID, course, transaction, or receiver.'
                               : feeLoadError
                                 ? 'Retry loading payments to view the transaction history.'
                               : 'Record your first fee payment using the Record Payment button above.'}
                           </span>
                           <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'center' }}>
-                            {historySearchQuery.trim() && (
+                            {(historySearchQuery.trim() || historyStudentFilter) && (
                               <button
                                 type="button"
                                 className="btn sm"
-                                onClick={() => setHistorySearchQuery('')}
+                                onClick={() => {
+                                  setHistorySearchQuery('');
+                                  setHistoryStudentFilter('');
+                                }}
                               >
-                                Clear Search
+                                Clear Filters
                               </button>
                             )}
                             {hasDateFilter && (
@@ -2729,11 +2805,16 @@ export default function PaymentsSection({
                       </td>
                     </tr>
                   ) : (
-                    displayedHistoryFees.map((f) => (
+                    displayedHistoryFees.map((f) => {
+                      const linkedStudent = findFeeStudent(f);
+                      const studentId = f.studentId || linkedStudent.studentId || '';
+                      return (
                       <tr key={f.id}>
                         <td data-label="Student" data-card-primary>
                           <b>{f.studentName || "Student"}</b>
+                          {studentId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>ID: {studentId}</small> : null}
                           {f.course ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>{f.course}</small> : null}
+                          {f.transactionId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.75rem' }}>Txn: {f.transactionId}</small> : null}
                         </td>
                         <td data-label="Amount"><strong>₹{Number(f.amount || 0).toLocaleString("en-IN")}</strong></td>
                         <td data-label="Mode">
@@ -2774,11 +2855,20 @@ export default function PaymentsSection({
                               <span>Delete</span>
                             </button>
                             <button
+                              className="btn sm"
+                              type="button"
+                              title="Issue and print receipt"
+                              onClick={() => handleIssueReceipt(f.id, f)}
+                            >
+                              <span className="ic"><Icon name="download" size={14} /></span>
+                              <span>Issue Receipt</span>
+                            </button>
+                            <button
                               className="btn sm btn-whatsapp-send"
                               type="button"
-                              title={f.studentPhone ? `Send receipt to WhatsApp (${f.studentPhone})` : "Send receipt to phone number via WhatsApp"}
+                              title={f.studentPhone ? `Send receipt to WhatsApp (${f.studentPhone})` : "Prepare receipt for WhatsApp or email"}
                               aria-label="Send receipt to WhatsApp"
-                              onClick={() => handleSendToNumber(f)}
+                              onClick={() => handleOpenWhatsAppModal(f)}
                             >
                               <span className="ic-pair">
                                 <Icon name="send" size={14} />
@@ -2788,7 +2878,8 @@ export default function PaymentsSection({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -3056,10 +3147,10 @@ export default function PaymentsSection({
                 </span>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '1rem', color: '#1e293b' }}>
-                    WhatsApp Message
+                    Payment Message
                   </div>
                   <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                    Choose a message type and send
+                    Edit the message, then send by WhatsApp or email
                   </div>
                 </div>
               </div>
@@ -3090,11 +3181,25 @@ export default function PaymentsSection({
                   placeholder="e.g. 9876543210"
                   style={{ width: '100%' }}
                 />
-                {!waRecipientPhone.replace(/\D/g, '') && (
+                {!waRecipientPhone.replace(/\D/g, '') && !waRecipientEmail.trim() && (
                   <div style={{ color: '#ef4444', fontSize: '0.76rem', marginTop: '3px' }}>
-                    ⚠ No phone number — please enter one to send.
+                    ⚠ No phone or email — enter at least one to send.
                   </div>
                 )}
+              </div>
+
+              <div>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                  Recipient Email (optional)
+                </label>
+                <input
+                  type="email"
+                  className="input"
+                  value={waRecipientEmail}
+                  onChange={(e) => setWaRecipientEmail(e.target.value)}
+                  placeholder="student@example.com"
+                  style={{ width: '100%' }}
+                />
               </div>
 
               {/* Message type selector */}
@@ -3104,6 +3209,7 @@ export default function PaymentsSection({
                 </label>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   {[
+                    ...(waTargetFee ? [{ value: 'receipt', label: '🧾 Payment Receipt' }] : []),
                     { value: 'pending_fee', label: '💸 Pending Fees Reminder' },
                     { value: 'assignment', label: '📋 Pending Assignment Reminder' },
                   ].map(({ value, label }) => (
@@ -3120,7 +3226,9 @@ export default function PaymentsSection({
                           receiptNumber: waReceiptNumber,
                           amount: waPaidAmount,
                           date: waPaymentDate,
-                          mode: waPaymentMode
+                          mode: waPaymentMode,
+                          studentId: waStudentId,
+                          transactionId: waTransactionId
                         });
                         setWaCustomMessage(newText);
                       }}
@@ -3162,7 +3270,9 @@ export default function PaymentsSection({
                         receiptNumber: waReceiptNumber,
                         amount: waPaidAmount,
                         date: waPaymentDate,
-                        mode: waPaymentMode
+                        mode: waPaymentMode,
+                        studentId: waStudentId,
+                        transactionId: waTransactionId
                       }));
                     }}
                     placeholder="e.g. Module 3 Practical / MS Excel Project"
@@ -3191,7 +3301,9 @@ export default function PaymentsSection({
                         receiptNumber: waReceiptNumber,
                         amount: waPaidAmount,
                         date: waPaymentDate,
-                        mode: waPaymentMode
+                        mode: waPaymentMode,
+                        studentId: waStudentId,
+                        transactionId: waTransactionId
                       }));
                     }}
                     placeholder="0"
@@ -3230,6 +3342,23 @@ export default function PaymentsSection({
                   style={{ flex: 1, minWidth: '120px' }}
                 >
                   📋 Copy Text
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!waRecipientEmail.trim()}
+                  onClick={() => {
+                    if (!waRecipientEmail.trim()) return;
+                    const subjectText = waMessageType === 'receipt'
+                      ? `Payment receipt ${waReceiptNumber}`
+                      : 'LBSTI payment update';
+                    const subject = encodeURIComponent(subjectText);
+                    const body = encodeURIComponent(waCustomMessage);
+                    window.location.href = `mailto:${encodeURIComponent(waRecipientEmail.trim())}?subject=${subject}&body=${body}`;
+                  }}
+                  style={{ flex: 1, minWidth: '120px' }}
+                >
+                  Open Email
                 </button>
                 <button
                   type="button"
@@ -3272,6 +3401,7 @@ export default function PaymentsSection({
                 fontSize: '0.78rem', color: '#475569', display: 'flex', flexDirection: 'column', gap: '3px'
               }}>
                 <div><b>Student:</b> {waRecipientName || '–'}</div>
+                {waStudentId && <div><b>Student ID:</b> {waStudentId}</div>}
                 <div><b>Course:</b> {waCourseName || '–'}</div>
                 {waPendingBalance && Number(waPendingBalance) > 0 && (
                   <div><b>Pending Balance:</b> ₹{Number(waPendingBalance).toLocaleString('en-IN')}</div>

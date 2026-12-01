@@ -206,6 +206,7 @@ if ($route === 'auth/login') {
     $id = isset($parts[1]) ? $parts[1] : null;
     
     if ($method === 'GET') getReceipt($pdo, $id);
+    elseif ($method === 'POST') issueReceipt($pdo, $body);
 
 } elseif (strpos($route, 'expenses') === 0) {
     require 'controllers/ExpenseController.php';
