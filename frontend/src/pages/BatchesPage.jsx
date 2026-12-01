@@ -3,7 +3,9 @@ import api from '../services/api';
 import Icon from '../components/Icons';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from '../components/SortableHeader';
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+
+const BATCH_CHART_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#9333ea', '#0891b2', '#e11d48', '#4f46e5', '#65a30d'];
 
 /**
  * Parses any time slot string into minutes from midnight (0 - 1439).
@@ -53,6 +55,17 @@ export function sortBatchesChronologically(list) {
   });
 }
 
+function getBatchStudentCount(batch) {
+  const students = String(batch?.students || '')
+    .split(/[\r\n,]+/)
+    .map(student => student.trim())
+    .filter(student => student.length > 0);
+  if (students.length > 0) return students.length;
+
+  const count = Number(batch?.student_count ?? batch?.studentCount);
+  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+}
+
 export default function BatchesPage({ user, users = [], enrollments = [], enquiries = [], onToast }) {
   const isAdmin = user?.role === 'admin';
   const isTeacher = user?.role === 'teacher';
@@ -76,6 +89,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
   // Search & Filter State
   const [searchQuery, setSearchQuery] = useState('');
   const [courseFilter, setCourseFilter] = useState('All');
+  const [topicFilter, setTopicFilter] = useState('All');
   const [facultyFilter, setFacultyFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
 
@@ -162,7 +176,10 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     try {
       const data = await api.getBatches();
       if (!Array.isArray(data)) throw new Error("The server returned an invalid batch list.");
-      setBatches(sortBatchesChronologically(data));
+      setBatches(sortBatchesChronologically(data.map(batch => ({
+        ...batch,
+        student_count: getBatchStudentCount(batch)
+      }))));
     } catch (err) {
       console.error("Unable to load batches:", err);
       setBatches([]);
@@ -229,6 +246,15 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   }, [batches, enrollments, enquiries, filterOptions]);
 
+  const topicOptions = useMemo(() => {
+    const topics = new Set();
+    batches.forEach(batch => {
+      const topic = String(batch.topic || '').trim();
+      if (topic) topics.add(topic);
+    });
+    return Array.from(topics).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  }, [batches]);
+
   // Dynamically extract unique faculty options
   const facultyOptions = useMemo(() => {
     const set = new Set();
@@ -261,6 +287,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
     courseFilter !== 'All' ||
+    topicFilter !== 'All' ||
     facultyFilter !== 'All' ||
     statusFilter !== 'All'
   );
@@ -278,7 +305,14 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         }
       }
 
-      // 2. Faculty Filter (including Unassigned)
+      // 2. Topic Filter
+      if (topicFilter !== 'All') {
+        if ((batch.topic || '').trim().toLowerCase() !== topicFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      // 3. Faculty Filter (including Unassigned)
       if (facultyFilter !== 'All') {
         if (facultyFilter === 'Unassigned') {
           const hasAssigned = Boolean(
@@ -300,14 +334,14 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         }
       }
 
-      // 3. Status Filter
+      // 4. Status Filter
       if (statusFilter !== 'All') {
         if ((batch.status || '').toLowerCase() !== statusFilter.toLowerCase()) {
           return false;
         }
       }
 
-      // 4. Search Bar Filter
+      // 5. Search Bar Filter
       if (tokens.length > 0) {
         const bName = String(batch.batch_name || '').toLowerCase();
         const course = String(batch.course_name || '').toLowerCase();
@@ -324,7 +358,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
       return true;
     });
-  }, [batches, courseFilter, facultyFilter, statusFilter, searchQuery, users]);
+  }, [batches, courseFilter, topicFilter, facultyFilter, statusFilter, searchQuery, users]);
 
   // All time slots
   const allTimeSlots = useMemo(() => {
@@ -382,9 +416,63 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     return { data, total, highest, lowest };
   }, [batches]);
 
+  const statusCounts = useMemo(() => batches.reduce((counts, batch) => {
+    const status = String(batch.status || '').trim().toLowerCase();
+    if (status === 'ongoing') counts.ongoing += 1;
+    if (status === 'upcoming') counts.upcoming += 1;
+    if (status === 'completed') counts.completed += 1;
+    return counts;
+  }, { ongoing: 0, upcoming: 0, completed: 0 }), [batches]);
+
+  const teacherBatchStats = useMemo(() => {
+    const teacherRows = new Map();
+    const batchSeries = new Map();
+
+    filteredBatches.forEach((batch, index) => {
+      const batchId = String(batch.id ?? index).replace(/[^a-zA-Z0-9_]/g, '_');
+      const batchKey = `batch_${batchId}`;
+      const batchName = batch.batch_name || batch.topic || `Batch ${batch.id ?? index + 1}`;
+      const courseName = String(batch.course_name || '').trim();
+      const batchLabel = courseName && batchName.trim().toLowerCase() !== courseName.toLowerCase()
+        ? `${batchName} · ${courseName}`
+        : batchName;
+      if (!batchSeries.has(batchKey)) {
+        batchSeries.set(batchKey, { key: batchKey, label: batchLabel });
+      }
+
+      const hasAssignedTeacher = Number(batch.instructor_id) > 0;
+      const assignedUser = hasAssignedTeacher
+        ? users.find(person => Number(person.id) === Number(batch.instructor_id))
+        : null;
+      const teacherName = String(
+        batch.instructor_name ||
+        assignedUser?.fullName ||
+        assignedUser?.full_name ||
+        assignedUser?.username ||
+        (hasAssignedTeacher ? `Teacher ${batch.instructor_id}` : 'Unassigned')
+      ).trim();
+      const teacherKey = hasAssignedTeacher
+        ? `id:${batch.instructor_id}`
+        : `name:${teacherName.toLowerCase()}`;
+      if (!teacherRows.has(teacherKey)) {
+        teacherRows.set(teacherKey, { teacher: teacherName });
+      }
+      teacherRows.get(teacherKey)[batchKey] = getBatchStudentCount(batch);
+    });
+
+    const data = Array.from(teacherRows.values())
+      .sort((a, b) => a.teacher.localeCompare(b.teacher, undefined, { sensitivity: 'base' }));
+    const series = Array.from(batchSeries.values()).map((batch, index) => ({
+      ...batch,
+      color: BATCH_CHART_COLORS[index % BATCH_CHART_COLORS.length]
+    }));
+    return { data, series };
+  }, [filteredBatches, users]);
+
   const clearFilters = () => {
     setSearchQuery('');
     setCourseFilter('All');
+    setTopicFilter('All');
     setFacultyFilter('All');
     setStatusFilter('All');
     resetBatchSort();
@@ -477,7 +565,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         courseName: formData.courseName.trim(),
         topic: formData.topic.trim() || formData.batchName.trim(),
         instructorId: formData.instructorId ? Number(formData.instructorId) : null,
-        studentCount: Number(formData.studentCount) || 0,
+        studentCount: getBatchStudentCount({ students: formData.students, student_count: formData.studentCount }),
         students: formData.students.trim(),
         status: formData.status,
         date: formData.date
@@ -492,7 +580,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       }
 
       setIsModalOpen(false);
-      loadBatches();
+      await loadBatches();
     } catch (err) {
       onToast(err.message || 'Failed to save batch.', true);
     } finally {
@@ -512,7 +600,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       await api.deleteBatch(batchToDelete.id);
       onToast('Batch deleted permanently.');
       setBatchToDelete(null);
-      loadBatches();
+      await loadBatches();
     } catch (err) {
       onToast(err.message || 'Failed to delete batch.', true);
     } finally {
@@ -616,7 +704,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 boxShadow: '0 0 0 3px rgba(16, 185, 129, 0.2)'
               }}
             />
-            {batches.length} Active Batches
+            {batches.length} Total Batches
           </div>
         </div>
       </div>
@@ -631,11 +719,50 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         </div>
       )}
 
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', marginBottom: '1.25rem' }}>
+        {[
+          { status: 'Ongoing', label: 'Ongoing Batches', count: statusCounts.ongoing, color: '#15803d', background: '#f0fdf4', border: '#bbf7d0' },
+          { status: 'Upcoming', label: 'Upcoming Batches', count: statusCounts.upcoming, color: '#a16207', background: '#fffbeb', border: '#fde68a' },
+          { status: 'Completed', label: 'Completed Batches', count: statusCounts.completed, color: '#475569', background: '#f8fafc', border: '#cbd5e1' }
+        ].map(card => {
+          const isSelected = statusFilter === card.status;
+          return (
+            <button
+              key={card.status}
+              type="button"
+              aria-pressed={isSelected}
+              aria-label={`Filter ${card.label.toLowerCase()}, ${card.count} total`}
+              onClick={() => {
+                setStatusFilter(current => current === card.status ? 'All' : card.status);
+                setPage(1);
+              }}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                padding: '14px 16px',
+                border: `1px solid ${isSelected ? card.color : card.border}`,
+                borderRadius: '9px',
+                background: card.background,
+                color: card.color,
+                textAlign: 'left',
+                cursor: 'pointer',
+                boxShadow: isSelected ? `0 0 0 2px ${card.border}` : 'none'
+              }}
+            >
+              <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>{card.label}</span>
+              <strong style={{ fontSize: '1.4rem', lineHeight: 1 }}>{card.count}</strong>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="card section" style={{ margin: '0 0 1.25rem', padding: '1.1rem 1.25rem' }}>
         <div style={{ marginBottom: '1rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Student Batch Statistics</h3>
+          <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Teacher-wise Students by Batch</h3>
           <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: '0.84rem' }}>
-            Enrollment totals from the current batch records. Refreshes with batch data.
+            Student totals grouped by assigned teacher and their batches. The chart follows the selected filters and refreshes with batch data.
           </p>
         </div>
         {loading && batches.length === 0 ? (
@@ -657,33 +784,42 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 </div>
               ))}
             </div>
-            <div aria-label="Students per batch bar chart" role="img" style={{ width: '100%', overflowX: 'auto', overflowY: 'hidden' }}>
-              <div style={{ width: `max(100%, ${batchEnrollmentStats.data.length * 120}px)`, height: 380 }}>
-                <ResponsiveContainer>
-                  <BarChart data={batchEnrollmentStats.data} margin={{ top: 12, right: 20, left: 4, bottom: 76 }} barCategoryGap="24%">
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis
-                      dataKey="batch"
-                      interval={0}
-                      angle={-25}
-                      textAnchor="end"
-                      height={90}
-                      tick={{ fontSize: 12 }}
-                      tickFormatter={value => String(value).length > 18 ? `${String(value).slice(0, 17)}…` : value}
-                    />
-                    <YAxis allowDecimals={false} width={44} />
-                    <Tooltip
-                      formatter={(value, _name, item) => [value, 'Students']}
-                      labelFormatter={(label, items) => {
-                        const course = items?.[0]?.payload?.course;
-                        return course ? `${label} · ${course}` : label;
-                      }}
-                    />
-                    <Bar dataKey="students" name="Students" fill="#2563eb" radius={[4, 4, 0, 0]} maxBarSize={56} />
-                  </BarChart>
-                </ResponsiveContainer>
+            {teacherBatchStats.data.length === 0 ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>
+                No teacher batch data matches the selected filters.
               </div>
-            </div>
+            ) : (
+              <div aria-label="Students per teacher, categorized by batch" role="img" style={{ width: '100%', overflowX: 'auto', overflowY: 'hidden' }}>
+                <div style={{ width: `max(100%, ${teacherBatchStats.data.length * 150}px)`, height: 430 }}>
+                  <ResponsiveContainer>
+                    <BarChart data={teacherBatchStats.data} margin={{ top: 12, right: 20, left: 4, bottom: 18 }} barCategoryGap="28%">
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="teacher"
+                        interval={0}
+                        tick={{ fontSize: 12 }}
+                        tickFormatter={value => String(value).length > 18 ? `${String(value).slice(0, 17)}…` : value}
+                      />
+                      <YAxis allowDecimals={false} width={44} />
+                      <Tooltip
+                        formatter={(value, name) => [value, name]}
+                        labelFormatter={label => `Teacher: ${label}`}
+                      />
+                      <Legend height={72} wrapperStyle={{ fontSize: '0.78rem' }} />
+                      {teacherBatchStats.series.map(batch => (
+                        <Bar
+                          key={batch.key}
+                          dataKey={batch.key}
+                          name={batch.label}
+                          stackId="students"
+                          fill={batch.color}
+                        />
+                      ))}
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -726,6 +862,26 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 <option value="All">All Courses</option>
                 {courseOptions.map(c => (
                   <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Topic Filter */}
+            <div className="fl">
+              <select
+                className="select"
+                value={topicFilter}
+                onChange={(e) => {
+                  setTopicFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter by topic"
+                title="Filter by topic"
+                style={{ minWidth: '150px' }}
+              >
+                <option value="All">All Topics</option>
+                {topicOptions.map(topic => (
+                  <option key={topic} value={topic}>{topic}</option>
                 ))}
               </select>
             </div>
@@ -1730,13 +1886,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         type="number"
                         min="0"
                         max="200"
-                        disabled={isReadOnly}
                         className="input"
                         value={formData.studentCount}
                         onChange={e => setFormData({ ...formData, studentCount: e.target.value })}
                         placeholder="0"
                         style={{ width: '100%' }}
+                        disabled={isReadOnly || Boolean(formData.students.trim())}
                       />
+                      <small style={{ display: 'block', marginTop: '4px', color: 'var(--muted)' }}>
+                        Count is calculated from the roster when names or IDs are entered.
+                      </small>
                     </div>
 
                     <div className="fld">
@@ -1781,11 +1940,11 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                       value={formData.students}
                       onChange={e => {
                         const val = e.target.value;
-                        const items = val.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+                        const items = val.split(/[\r\n,]+/).map(s => s.trim()).filter(s => s.length > 0);
                         setFormData({
                           ...formData,
                           students: val,
-                          studentCount: items.length > 0 && (!formData.studentCount || formData.studentCount === 0) ? items.length : formData.studentCount
+                          studentCount: items.length
                         });
                       }}
                       placeholder="e.g. Saksham Arya, Taufeeq Ahmad Bhat, Kirandeep Kaur (one per line or comma-separated)"

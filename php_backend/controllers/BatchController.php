@@ -1,5 +1,13 @@
 <?php
 
+function countBatchStudentRoster($students) {
+    if (!is_string($students) || trim($students) === '') return 0;
+    $items = array_filter(array_map('trim', preg_split('/[\r\n,]+/', trim($students))), function($item) {
+        return $item !== '';
+    });
+    return count($items);
+}
+
 function ensureBatchesTable($pdo) {
     static $initialized = false;
     if ($initialized) return;
@@ -100,6 +108,12 @@ function getBatches($pdo) {
         ");
         $stmt->execute($params);
         $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($batches as &$batch) {
+            if (trim((string)($batch['students'] ?? '')) !== '') {
+                $batch['student_count'] = countBatchStudentRoster($batch['students']);
+            }
+        }
+        unset($batch);
 
         $parseTime = function($timeStr) {
             if (empty($timeStr)) return 9999;
@@ -226,15 +240,14 @@ function createBatch($pdo, $user, $body) {
             $instructorId = (int)$user['sub'];
         }
 
-        // Student count
+        // Use the provided roster as the source of truth when it is available.
         $studentCount = 0;
-        if (isset($body['studentCount']) && is_numeric($body['studentCount'])) {
+        if ($students !== '') {
+            $studentCount = countBatchStudentRoster($students);
+        } elseif (isset($body['studentCount']) && is_numeric($body['studentCount'])) {
             $studentCount = (int)$body['studentCount'];
         } elseif (isset($body['student_count']) && is_numeric($body['student_count'])) {
             $studentCount = (int)$body['student_count'];
-        } elseif (!empty($students)) {
-            $items = array_filter(array_map('trim', preg_split('/[\r\n,]+/', $students)));
-            $studentCount = count($items);
         }
 
         if (!$batchTime || !$courseName) {
@@ -330,9 +343,11 @@ function updateBatch($pdo, $user, $id, $body) {
             }
         }
 
-        // Student count
+        // Use the provided roster as the source of truth when it is available.
         $studentCount = $batch['student_count'];
-        if (isset($body['studentCount']) && is_numeric($body['studentCount'])) {
+        if ($students !== '') {
+            $studentCount = countBatchStudentRoster($students);
+        } elseif (isset($body['studentCount']) && is_numeric($body['studentCount'])) {
             $studentCount = (int)$body['studentCount'];
         } elseif (isset($body['student_count']) && is_numeric($body['student_count'])) {
             $studentCount = (int)$body['student_count'];
