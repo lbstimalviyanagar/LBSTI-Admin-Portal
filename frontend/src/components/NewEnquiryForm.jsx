@@ -74,7 +74,6 @@ export default function NewEnquiryForm({
 
   // Voice dictation state
   const [isListening, setIsListening] = useState(false);
-  const [voiceLang, setVoiceLang] = useState('en-IN');
   const [voiceState, setVoiceState] = useState('');
   const recognitionRef = useRef(null);
 
@@ -118,7 +117,7 @@ export default function NewEnquiryForm({
 
     try {
       const rec = new SpeechRecognition();
-      rec.lang = voiceLang;
+      rec.lang = 'en-IN';
       rec.interimResults = true;
       rec.continuous = true;
 
@@ -480,17 +479,6 @@ export default function NewEnquiryForm({
             </div>
 
             <div className="notes-tools">
-              <label className="sr-only" htmlFor="voiceLang">Voice language</label>
-              <select
-                className="select sm"
-                id="voiceLang"
-                value={voiceLang}
-                onChange={(e) => setVoiceLang(e.target.value)}
-              >
-                <option value="en-IN">English (India)</option>
-                <option value="hi-IN">हिन्दी (Hindi)</option>
-                <option value="en-US">English (US)</option>
-              </select>
               <span className="voice-state">{voiceState}</span>
             </div>
           </div>
