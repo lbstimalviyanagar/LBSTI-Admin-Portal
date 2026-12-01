@@ -157,8 +157,17 @@ function getStudentAttendanceRoster($pdo) {
             FROM institute_batches
             ORDER BY date DESC, batch_time ASC, id ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
+        $enrollments = $pdo->query("
+            SELECT student_id, course, status
+            FROM enrollments
+            ORDER BY doa DESC, id DESC
+        ")->fetchAll(PDO::FETCH_ASSOC);
 
-        echo json_encode(["students" => $students, "batches" => $batches]);
+        echo json_encode([
+            "students" => $students,
+            "batches" => $batches,
+            "enrollments" => $enrollments
+        ]);
     } catch (PDOException $e) {
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
@@ -264,6 +273,7 @@ function recordStudentAttendance($pdo, $body, $user = null) {
     $stmt = $pdo->prepare($sql);
     $studentStmt = $pdo->prepare("SELECT id, student_id, name, status FROM students WHERE student_id = ?");
     $batchStmt = $pdo->prepare("SELECT id, batch_name, batch_time, course_name, topic, students FROM institute_batches WHERE id = ?");
+    $existingRecordStmt = $pdo->prepare("SELECT id FROM student_attendance WHERE student_id = ? AND date = ? AND batch_id = ? LIMIT 1");
 
     foreach ($records as $r) {
         $sId = trim($r['student_id'] ?? $r['studentId'] ?? '');
@@ -295,7 +305,7 @@ function recordStudentAttendance($pdo, $body, $user = null) {
 
             $batchStmt->execute([$batchId]);
             $batch = $batchStmt->fetch(PDO::FETCH_ASSOC);
-            if (!$batch || !attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student)) {
+            if (!$batch) {
                 $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
                 continue;
             }
@@ -304,6 +314,14 @@ function recordStudentAttendance($pdo, $body, $user = null) {
             if (!$dateValue || $dateValue->format('Y-m-d') !== $date) {
                 $errors[] = "Invalid attendance date for student {$sId}.";
                 continue;
+            }
+
+            if (!attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student)) {
+                $existingRecordStmt->execute([$student["student_id"], $date, $batch["id"]]);
+                if (!$existingRecordStmt->fetchColumn()) {
+                    $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
+                    continue;
+                }
             }
 
             $batchName = trim($batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]));

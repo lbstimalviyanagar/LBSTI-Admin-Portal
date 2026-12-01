@@ -27,6 +27,7 @@ export default function StudentAttendancePage({ user, onToast }) {
   // Global student data
   const [students, setStudents] = useState([]);
   const [batches, setBatches] = useState([]);
+  const [enrollments, setEnrollments] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Filters for recording
@@ -56,9 +57,22 @@ export default function StudentAttendancePage({ user, onToast }) {
   const loadInitialData = useCallback(async () => {
     setLoading(true);
     try {
-      const roster = await api.getStudentAttendanceRoster();
-      setStudents(Array.isArray(roster?.students) ? roster.students : []);
-      setBatches(Array.isArray(roster?.batches) ? roster.batches : []);
+      try {
+        const roster = await api.getStudentAttendanceRoster();
+        setStudents(Array.isArray(roster?.students) ? roster.students : []);
+        setBatches(Array.isArray(roster?.batches) ? roster.batches : []);
+        setEnrollments(Array.isArray(roster?.enrollments) ? roster.enrollments : []);
+      } catch (rosterError) {
+        console.error('Unable to load attendance batch roster:', rosterError);
+        const [studentRows, enrollmentRows] = await Promise.all([
+          api.getStudents(),
+          api.getEnrollments()
+        ]);
+        setStudents(Array.isArray(studentRows) ? studentRows : []);
+        setBatches([]);
+        setEnrollments(Array.isArray(enrollmentRows) ? enrollmentRows : []);
+        if (onToast) onToast('Batch roster unavailable; showing student and enrollment data. Assign batches to record new attendance.', true);
+      }
     } catch (err) {
       console.error(err);
       if (onToast) onToast(err.message || 'Failed to load the student attendance roster.', true);
@@ -80,7 +94,12 @@ export default function StudentAttendancePage({ user, onToast }) {
       const list = Array.isArray(records) ? records : (records?.data || []);
       const newMap = {};
       list.forEach(r => {
-        const studentId = String(r.student_id || '');
+        const storedStudentId = String(r.student_id || '');
+        const student = students.find(item =>
+          String(item.student_id || item.studentId || '') === storedStudentId ||
+          String(item.id) === storedStudentId
+        );
+        const studentId = String(student?.student_id || student?.studentId || storedStudentId);
         const key = r.batch_id
           ? getAttendanceRowKey(studentId, r.batch_id)
           : getLegacyAttendanceRowKey(studentId, r.batch_time);
@@ -88,7 +107,11 @@ export default function StudentAttendancePage({ user, onToast }) {
           status: r.status,
           remarks: r.remarks || '',
           id: r.id,
-          batchId: r.batch_id
+          batchId: r.batch_id,
+          batchName: r.batch_name || '',
+          batchTime: r.batch_time || '',
+          course: r.course || r.course_name || '',
+          studentId
         };
       });
       setAttendanceMap(newMap);
@@ -98,7 +121,7 @@ export default function StudentAttendancePage({ user, onToast }) {
     } finally {
       setLoadingDayRecords(false);
     }
-  }, [onToast]);
+  }, [onToast, students]);
 
   useEffect(() => {
     if (attendanceDate) {
@@ -106,7 +129,7 @@ export default function StudentAttendancePage({ user, onToast }) {
     }
   }, [attendanceDate, loadDateAttendance]);
 
-  // Build attendance rows only from explicit student IDs/names in batch rosters.
+  // Prefer assigned batch rosters, but keep unassigned students and saved records visible.
   const studentList = useMemo(() => {
     const activeStudents = students.filter(s => normalizeRosterValue(s.status || 'Active') !== 'inactive');
     const nameCounts = new Map();
@@ -115,7 +138,7 @@ export default function StudentAttendancePage({ user, onToast }) {
       if (name) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
     });
 
-    return batches.flatMap(batch => {
+    const assignedRows = batches.flatMap(batch => {
       const rosterTokens = String(batch.students || '')
         .split(/[\r\n,]+/)
         .map(normalizeRosterValue)
@@ -147,11 +170,75 @@ export default function StudentAttendancePage({ user, onToast }) {
             batchId,
             batchName: batch.batch_name || batch.topic || batch.course_name || `Batch ${batchId}`,
             batchTime: batch.batch_time || 'Unscheduled',
-            status: student.status || 'Active'
+            status: student.status || 'Active',
+            canRecord: true
           };
         });
     });
-  }, [students, batches]);
+    const fallbackRows = activeStudents
+      .flatMap(student => {
+        const studentId = String(student.student_id || student.studentId || '').trim();
+        if (!studentId) return [];
+        const studentRows = assignedRows.filter(row => row.studentId === studentId);
+        const savedRecords = Object.values(attendanceMap).filter(record => record.studentId === studentId);
+        const unmatchedRecords = savedRecords.filter(record => !studentRows.some(row => (
+          record.batchId
+            ? String(row.batchId) === String(record.batchId)
+            : row.legacyAttendanceKey === getLegacyAttendanceRowKey(studentId, record.batchTime)
+        )));
+        const enrollment = enrollments.find(item =>
+          String(item.student_id || item.studentId || '').trim() === studentId &&
+          normalizeRosterValue(item.status || 'Active') === 'active'
+        );
+        const course = enrollment?.course || '–';
+
+        if (unmatchedRecords.length) {
+          return unmatchedRecords.map((record, index) => {
+            const batchId = record.batchId ? String(record.batchId) : '';
+            const batch = batches.find(item => String(item.id) === batchId);
+            const batchTime = record.batchTime || batch?.batch_time || 'Unassigned';
+            const attendanceKey = batchId
+              ? getAttendanceRowKey(studentId, batchId)
+              : getLegacyAttendanceRowKey(studentId, batchTime);
+            return {
+              id: attendanceKey || `${studentId}::legacy:${index}`,
+              attendanceKey,
+              legacyAttendanceKey: getLegacyAttendanceRowKey(studentId, batchTime),
+              databaseId: student.id,
+              studentId,
+              name: student.name || 'Student',
+              phone: student.phone || '',
+              course: record.course || batch?.course_name || course,
+              batchId,
+              batchName: record.batchName || batch?.batch_name || batch?.topic || 'Previous batch assignment',
+              batchTime,
+              status: student.status || 'Active',
+              canRecord: Boolean(batchId && batch)
+            };
+          });
+        }
+
+        if (studentRows.length) return [];
+
+        return [{
+          id: `${studentId}::unassigned`,
+          attendanceKey: `${studentId}::unassigned`,
+          legacyAttendanceKey: getLegacyAttendanceRowKey(studentId, 'Unassigned'),
+          databaseId: student.id,
+          studentId,
+          name: student.name || 'Student',
+          phone: student.phone || '',
+          course,
+          batchId: '',
+          batchName: 'Batch not assigned',
+          batchTime: 'Unassigned',
+          status: student.status || 'Active',
+          canRecord: false
+        }];
+      });
+
+    return [...assignedRows, ...fallbackRows];
+  }, [students, batches, enrollments, attendanceMap]);
 
   // Courses list
   const courses = useMemo(() => {
@@ -165,6 +252,7 @@ export default function StudentAttendancePage({ user, onToast }) {
   const batchOptions = useMemo(() => {
     const options = new Map();
     studentList.forEach(student => {
+      if (!student.batchId) return;
       options.set(String(student.batchId), {
         id: String(student.batchId),
         label: `${student.batchName} · ${student.batchTime}`
@@ -256,14 +344,15 @@ export default function StudentAttendancePage({ user, onToast }) {
   // Mark all filtered students as Present
   const handleMarkAllPresent = () => {
     const updated = { ...attendanceMap };
-    filteredStudents.forEach(s => {
+    const recordableStudents = filteredStudents.filter(s => s.canRecord);
+    recordableStudents.forEach(s => {
       updated[s.attendanceKey] = {
         ...(updated[s.attendanceKey] || updated[s.legacyAttendanceKey] || {}),
         status: 'Present'
       };
     });
     setAttendanceMap(updated);
-    if (onToast) onToast(`Marked ${filteredStudents.length} students as Present`);
+    if (onToast) onToast(`Marked ${recordableStudents.length} students as Present`);
   };
 
   // Clear all marked attendance for filtered students
@@ -284,9 +373,14 @@ export default function StudentAttendancePage({ user, onToast }) {
   const handleSaveAttendance = async () => {
     // Collect records to save
     const recordsToSave = [];
+    const unassignedRecords = [];
     filteredStudents.forEach(s => {
       const rec = attendanceMap[s.attendanceKey] || attendanceMap[s.legacyAttendanceKey];
       if (rec && rec.status) {
+        if (!s.canRecord) {
+          unassignedRecords.push(s);
+          return;
+        }
         recordsToSave.push({
           student_id: s.studentId,
           batch_id: s.batchId,
@@ -302,7 +396,10 @@ export default function StudentAttendancePage({ user, onToast }) {
     });
 
     if (recordsToSave.length === 0) {
-      if (onToast) onToast('Please mark attendance for at least one student before saving', true);
+      const message = unassignedRecords.length
+        ? 'Existing records are visible, but these students need a valid batch assignment before attendance can be saved.'
+        : 'Please mark attendance for at least one student before saving.';
+      if (onToast) onToast(message, true);
       return;
     }
 
@@ -311,8 +408,12 @@ export default function StudentAttendancePage({ user, onToast }) {
       const result = await api.recordStudentAttendance(recordsToSave);
       const errors = Array.isArray(result?.errors) ? result.errors : [];
       if (onToast) {
-        if (errors.length) onToast(`${result?.message || 'Attendance saved.'} ${errors.length} record(s) were rejected: ${errors.slice(0, 2).join(' ')}`, true);
-        else onToast(`Attendance saved for ${result?.savedCount ?? recordsToSave.length} students (${attendanceDate})`);
+        const skipped = unassignedRecords.length;
+        if (errors.length || skipped) {
+          const details = [...errors.slice(0, 2)];
+          if (skipped) details.push(`${skipped} student(s) without a valid batch were skipped.`);
+          onToast(`${result?.message || 'Attendance saved.'} ${details.join(' ')}`, true);
+        } else onToast(`Attendance saved for ${result?.savedCount ?? recordsToSave.length} students (${attendanceDate})`);
       }
       await loadDateAttendance(attendanceDate);
     } catch (err) {
@@ -652,6 +753,11 @@ export default function StudentAttendancePage({ user, onToast }) {
                           <td data-label="Course & Batch" style={{ padding: '0.85rem 1rem', fontSize: '0.88rem' }}>
                             <span style={{ fontWeight: 600, color: '#1e293b', display: 'block' }}>{s.course}</span>
                             <span style={{ fontSize: '0.8rem', color: '#64748b' }}>{s.batchName} · {s.batchTime}</span>
+                            {!s.canRecord && (
+                              <span style={{ display: 'block', marginTop: '0.2rem', color: '#b45309', fontSize: '0.76rem' }}>
+                                Assign a batch to record attendance
+                              </span>
+                            )}
                           </td>
 
                           {/* Contact */}
@@ -670,12 +776,15 @@ export default function StudentAttendancePage({ user, onToast }) {
                             <div data-card-action-grid style={{ display: 'inline-flex', borderRadius: '6px', overflow: 'hidden', border: '1px solid #cbd5e1' }}>
                               <button
                                 type="button"
+                                disabled={!s.canRecord}
                                 onClick={() => setStudentStatus(s.attendanceKey, 'Present', s.legacyAttendanceKey)}
+                                title={s.canRecord ? 'Mark Present' : 'Assign this student to a batch first'}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: 'pointer',
+                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
+                                  opacity: s.canRecord ? 1 : 0.55,
                                   border: 'none',
                                   borderRight: '1px solid #cbd5e1',
                                   backgroundColor: currentStatus === 'Present' ? '#16a34a' : '#ffffff',
@@ -687,12 +796,15 @@ export default function StudentAttendancePage({ user, onToast }) {
                               </button>
                               <button
                                 type="button"
+                                disabled={!s.canRecord}
                                 onClick={() => setStudentStatus(s.attendanceKey, 'Absent', s.legacyAttendanceKey)}
+                                title={s.canRecord ? 'Mark Absent' : 'Assign this student to a batch first'}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: 'pointer',
+                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
+                                  opacity: s.canRecord ? 1 : 0.55,
                                   border: 'none',
                                   borderRight: '1px solid #cbd5e1',
                                   backgroundColor: currentStatus === 'Absent' ? '#dc2626' : '#ffffff',
@@ -704,12 +816,15 @@ export default function StudentAttendancePage({ user, onToast }) {
                               </button>
                               <button
                                 type="button"
+                                disabled={!s.canRecord}
                                 onClick={() => setStudentStatus(s.attendanceKey, 'Leave', s.legacyAttendanceKey)}
+                                title={s.canRecord ? 'Mark Leave' : 'Assign this student to a batch first'}
                                 style={{
                                   padding: '0.35rem 0.75rem',
                                   fontSize: '0.82rem',
                                   fontWeight: 600,
-                                  cursor: 'pointer',
+                                  cursor: s.canRecord ? 'pointer' : 'not-allowed',
+                                  opacity: s.canRecord ? 1 : 0.55,
                                   border: 'none',
                                   backgroundColor: currentStatus === 'Leave' ? '#d97706' : '#ffffff',
                                   color: currentStatus === 'Leave' ? '#ffffff' : '#d97706',
@@ -726,6 +841,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                             <input
                               type="text"
                               className="input"
+                              disabled={!s.canRecord}
                               placeholder="Reason / notes..."
                               value={rec.remarks || ''}
                               onChange={(e) => setStudentRemarks(s.attendanceKey, e.target.value, s.legacyAttendanceKey)}
