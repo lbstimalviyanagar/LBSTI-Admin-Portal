@@ -169,4 +169,4 @@ Verify CORS from the deployed browser origin, sign in, create/update/delete a te
 
 ## Deployment status
 
-Source code is prepared for separate frontend, API, and hosted-database deployment, but this workspace does not contain hosting-provider access or database credentials. Therefore no public frontend/API URLs have been provisioned or verified here. The example domains above are placeholders, not live services; supply the hosting accounts and real database connection settings before a public deployment can be completed.
+The `.github/workflows/deploy.yml` workflow deploys the production frontend and PHP API to Hostinger when changes are pushed to `main`. The workflow requires its FTP credentials to be configured as GitHub Actions secrets. This checkout does not contain production database credentials, so authenticated record persistence and database contents cannot be independently inspected from the development environment.
