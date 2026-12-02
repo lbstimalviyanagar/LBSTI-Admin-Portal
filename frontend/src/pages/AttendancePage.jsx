@@ -48,6 +48,19 @@ const formatTimeDisplay = (timeStr) => {
   }
 };
 
+const formatStaffCode = (staffId) => (
+  staffId ? `STF-${String(staffId).padStart(5, '0')}` : '—'
+);
+
+const formatLeaveTime = (timeStr) => {
+  if (!timeStr) return 'Full day';
+  const match = String(timeStr).match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return String(timeStr);
+  const hour = Number(match[1]);
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  return `${hour % 12 || 12}:${match[2]} ${suffix}`;
+};
+
 // Safe audit timestamp formatter
 const formatAuditDateTime = (dateStr) => {
   if (!dateStr) return '-';
@@ -143,6 +156,16 @@ export default function AttendancePage({ user, users = [], onToast }) {
   const [clockingOut, setClockingOut] = useState(false);
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [savingLeave, setSavingLeave] = useState(false);
+  const [showAssignLeaveModal, setShowAssignLeaveModal] = useState(false);
+  const [assigningLeave, setAssigningLeave] = useState(false);
+  const [assignLeaveForm, setAssignLeaveForm] = useState({
+    staff_id: '',
+    date: getTodayIST(),
+    leave_type: 'Casual',
+    start_time: '13:00',
+    end_time: '16:00',
+    reason: ''
+  });
   const [leaveRequests, setLeaveRequests] = useState([]);
   const [loadingLeaveRequests, setLoadingLeaveRequests] = useState(true);
   const [reviewingLeaveId, setReviewingLeaveId] = useState(null);
@@ -281,7 +304,11 @@ export default function AttendancePage({ user, users = [], onToast }) {
       filterOptions.staff.forEach(s => {
         const name = (s.name || s.fullName || s.username || '').trim();
         if (name) {
-          map.set(String(s.id), { id: String(s.id), name });
+          map.set(String(s.id), {
+            id: String(s.id),
+            name,
+            staffCode: s.staff_code || s.staffCode || formatStaffCode(s.id)
+          });
         }
       });
     }
@@ -292,7 +319,11 @@ export default function AttendancePage({ user, users = [], onToast }) {
         const name = (u.fullName || u.full_name || u.username || '').trim();
         if (name && u.id) {
           if (!map.has(String(u.id))) {
-            map.set(String(u.id), { id: String(u.id), name });
+            map.set(String(u.id), {
+              id: String(u.id),
+              name,
+              staffCode: u.staffId || u.staff_id || formatStaffCode(u.id)
+            });
           }
         }
       });
@@ -303,12 +334,24 @@ export default function AttendancePage({ user, users = [], onToast }) {
       const id = String(r.staff_id || '');
       const name = (r.staff_name || '').trim();
       if (id && name && !map.has(id)) {
-        map.set(id, { id, name });
+        map.set(id, { id, name, staffCode: r.staff_code || formatStaffCode(id) });
       }
     });
 
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }, [filterOptions, users, records]);
+
+  const totalHoursByStaff = useMemo(() => {
+    const totals = new Map();
+    records.forEach(record => {
+      const staffId = String(record.staff_id || '');
+      const hours = Number(record.total_hours);
+      if (staffId && Number.isFinite(hours)) {
+        totals.set(staffId, (totals.get(staffId) || 0) + hours);
+      }
+    });
+    return totals;
+  }, [records]);
 
   // Dynamically extract distinct historical dates from records and API options
   const distinctHistoricalDates = useMemo(() => {
@@ -405,7 +448,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
       // 4. Search Query Filter
       if (q) {
         const staffNameStr = String(r.staff_name || '').toLowerCase();
-        const staffIdStr = String(r.staff_id || '').toLowerCase();
+        const staffIdStr = `${r.staff_code || formatStaffCode(r.staff_id)} ${r.staff_id || ''}`.toLowerCase();
         const statusStr = String(r.status || '').toLowerCase();
         const hoursStr = String(r.total_hours || '').toLowerCase();
         const reasonStr = String(r.modification_reason || '').toLowerCase();
@@ -507,6 +550,54 @@ export default function AttendancePage({ user, users = [], onToast }) {
       reason: ''
     });
     setShowLeaveModal(true);
+  };
+
+  const handleOpenAssignLeave = () => {
+    setAssignLeaveForm({
+      staff_id: staffOptions[0]?.id || '',
+      date: getTodayIST(),
+      leave_type: 'Casual',
+      start_time: '13:00',
+      end_time: '16:00',
+      reason: ''
+    });
+    setShowAssignLeaveModal(true);
+  };
+
+  const handleSubmitAssignedLeave = async (e) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    if (!assignLeaveForm.staff_id || !assignLeaveForm.date || !assignLeaveForm.leave_type || !assignLeaveForm.reason.trim()) {
+      onToast('Please complete all assigned leave details.', true);
+      return;
+    }
+    if (Boolean(assignLeaveForm.start_time) !== Boolean(assignLeaveForm.end_time)) {
+      onToast('Enter both leave times, or leave both blank for full-day leave.', true);
+      return;
+    }
+    if (assignLeaveForm.start_time && assignLeaveForm.end_time <= assignLeaveForm.start_time) {
+      onToast('Leave end time must be later than leave start time.', true);
+      return;
+    }
+
+    setAssigningLeave(true);
+    try {
+      await api.assignStaffLeave({
+        staff_id: assignLeaveForm.staff_id,
+        date: assignLeaveForm.date,
+        leave_type: assignLeaveForm.leave_type,
+        start_time: assignLeaveForm.start_time || null,
+        end_time: assignLeaveForm.end_time || null,
+        reason: assignLeaveForm.reason.trim()
+      });
+      onToast('Approved leave assigned to staff.');
+      setShowAssignLeaveModal(false);
+      await Promise.all([loadRecords(), loadLeaveRequests()]);
+    } catch (err) {
+      onToast(err.message || 'Failed to assign staff leave.', true);
+    } finally {
+      setAssigningLeave(false);
+    }
   };
 
   const handleSubmitLeave = async (e) => {
@@ -765,7 +856,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
   }, [auditLogs, targetAttendanceId, auditFilterStaff, auditSearchQuery]);
 
   return (
-    <div className="page-section">
+    <div className="page-section staff-attendance-page">
       {/* Page Header */}
       <div className="page-head">
         <div>
@@ -780,6 +871,16 @@ export default function AttendancePage({ user, users = [], onToast }) {
           {/* Admin Management Buttons */}
           {isAdmin && (
             <>
+              <button
+                className="btn"
+                type="button"
+                onClick={handleOpenAssignLeave}
+                title="Assign approved full-day or partial-day leave to a staff member"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <span className="ic"><Icon name="calendar" size={16} /></span>
+                Assign Staff Leave
+              </button>
               <button
                 className="btn btn-primary"
                 type="button"
@@ -861,25 +962,27 @@ export default function AttendancePage({ user, users = [], onToast }) {
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table className="table">
+              <table className="table mobile-card-stack staff-leave-table">
               <thead>
                 <tr>
-                  {isAdmin && <th>Staff</th>}
-                  <th>Dates</th>
-                  <th>Type</th>
-                  <th>Reason</th>
-                  <th>Status</th>
-                  {isAdmin && <th style={{ textAlign: 'right' }}>Actions</th>}
+                    {isAdmin && <th scope="col">Staff</th>}
+                    <th scope="col">Dates</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Reason</th>
+                    <th scope="col">Status</th>
+                    {isAdmin && <th scope="col" style={{ textAlign: 'right' }}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {leaveRequests.map(request => (
                   <tr key={request.id}>
-                    {isAdmin && <td>{request.staff_name || `Staff #${request.staff_id}`}</td>}
-                    <td>{formatDateDisplay(request.start_date).display} to {formatDateDisplay(request.end_date).display}</td>
-                    <td>{request.leave_type}</td>
-                    <td style={{ minWidth: '180px', whiteSpace: 'pre-wrap' }}>{request.reason}</td>
-                    <td>
+                      {isAdmin && <td data-label="Staff" data-card-primary>{request.staff_name || `Staff #${request.staff_id}`}<span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--muted)' }}>{formatStaffCode(request.staff_id)}</span></td>}
+                      <td data-label="Dates">{formatDateDisplay(request.start_date).display} to {formatDateDisplay(request.end_date).display}</td>
+                      <td data-label="Time">{request.start_time ? `${formatLeaveTime(request.start_time)} – ${formatLeaveTime(request.end_time)}` : 'Full day'}</td>
+                      <td data-label="Type">{request.leave_type}</td>
+                      <td data-label="Reason" style={{ minWidth: '180px', whiteSpace: 'pre-wrap' }}>{request.reason}</td>
+                      <td data-label="Status">
                       <span
                         className="pill"
                         style={{
@@ -891,7 +994,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
                       </span>
                     </td>
                     {isAdmin && (
-                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <td data-label="Actions" data-card-actions style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {request.status === 'Pending' ? (
                           <span style={{ display: 'inline-flex', gap: '6px' }}>
                             <button className="btn primary" type="button" disabled={reviewingLeaveId === request.id} onClick={() => handleReviewLeaveRequest(request, 'Approved')}>
@@ -918,7 +1021,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
 
       {/* Dynamic Search & Filtering Toolbar */}
       <div className="card" style={{ marginBottom: '1.25rem', padding: '14px 18px' }}>
-        <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="staff-attendance-toolbar" style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
           {/* Real-time Dynamic Search Bar */}
           <div className="search" style={{ minWidth: '240px', flex: '1 1 260px' }}>
             <span className="si"><Icon name="search" size={18} /></span>
@@ -946,7 +1049,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
               >
                 <option value="All">All Staff Members</option>
                 {staffOptions.map(s => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
+                  <option key={s.id} value={s.id}>{s.name} ({s.staffCode})</option>
                 ))}
               </select>
             </div>
@@ -1077,17 +1180,24 @@ export default function AttendancePage({ user, users = [], onToast }) {
                     const clockInMeta = formatTimeDisplay(r.clock_in);
                     const clockOutMeta = formatTimeDisplay(r.clock_out);
                     const statusSlug = slugify(r.status || 'present');
+                  const staffTotalHours = totalHoursByStaff.get(String(r.staff_id || '')) || 0;
 
                     return (
                       <tr key={r.id}>
                         {isAdmin && (
                           <td data-label="Staff Member" data-card-primary>
                             <b>{r.staff_name || `Staff #${r.staff_id}`}</b>
+                            <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--muted)' }}>
+                              Staff ID: {r.staff_code || formatStaffCode(r.staff_id)}
+                            </span>
                             {r.staff_username && (
                               <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--muted)' }}>
                                 @{r.staff_username}
                               </span>
                             )}
+                            <span style={{ display: 'block', marginTop: '3px', fontSize: '0.75rem', color: '#475569' }}>
+                              Total recorded: {staffTotalHours.toFixed(2)} hrs
+                            </span>
                           </td>
                         )}
                         <td data-label="Date">
@@ -1149,6 +1259,16 @@ export default function AttendancePage({ user, users = [], onToast }) {
                           {r.leave_type && (
                             <span style={{ display: 'block', marginTop: '3px', fontSize: '0.75rem', color: 'var(--muted)' }}>
                               {r.leave_type}
+                            </span>
+                          )}
+                          {r.approved_leave_reason && (
+                            <span
+                              style={{ display: 'block', marginTop: '3px', fontSize: '0.75rem', color: '#6d28d9' }}
+                              title={r.approved_leave_reason}
+                            >
+                              Approved leave: {r.approved_leave_start_time
+                                ? `${formatLeaveTime(r.approved_leave_start_time)} – ${formatLeaveTime(r.approved_leave_end_time)}`
+                                : 'Full day'}
                             </span>
                           )}
                         </td>
@@ -1319,13 +1439,13 @@ export default function AttendancePage({ user, users = [], onToast }) {
                   >
                     <option value="" disabled>-- Select Staff Member --</option>
                     {staffOptions.map(s => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                      <option key={s.id} value={s.id}>{s.name} ({s.staffCode})</option>
                     ))}
                   </select>
                 </div>
 
                 {/* Date & Status Grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div className="staff-attendance-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                   <div>
                     <label className="label" style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                       Attendance Date *
@@ -1361,7 +1481,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
 
                 {/* Clock In & Clock Out */}
                 {!['Absent', 'Leave'].includes(addForm.status) && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                  <div className="staff-attendance-time-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
                     <div>
                       <label className="label" style={{ fontWeight: 600, fontSize: '0.82rem', display: 'block', marginBottom: '4px' }}>
                         Clock In
@@ -1447,6 +1567,130 @@ export default function AttendancePage({ user, users = [], onToast }) {
         </div>
       )}
 
+      {showAssignLeaveModal && isAdmin && (
+        <div
+          className="modal-backdrop staff-attendance-modal-backdrop"
+          onClick={(e) => { if (e.target === e.currentTarget && !assigningLeave) setShowAssignLeaveModal(false); }}
+        >
+          <div className="modal staff-attendance-modal">
+            <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem' }}>Assign Staff Leave</h3>
+                <p style={{ margin: '3px 0 0', fontSize: '0.82rem', color: 'var(--muted)' }}>
+                  Assign an approved leave period. Leave both times blank for a full day.
+                </p>
+              </div>
+              <button
+                className="btn close-btn"
+                type="button"
+                onClick={() => setShowAssignLeaveModal(false)}
+                disabled={assigningLeave}
+                aria-label="Close assign leave dialog"
+              >
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleSubmitAssignedLeave}>
+              <div className="modal-body" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <div>
+                  <label className="label" htmlFor="assign-leave-staff">Staff member *</label>
+                  <select
+                    id="assign-leave-staff"
+                    className="select"
+                    value={assignLeaveForm.staff_id}
+                    onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, staff_id: e.target.value })}
+                    required
+                    style={{ width: '100%' }}
+                  >
+                    <option value="" disabled>-- Select Staff Member --</option>
+                    {staffOptions.map(staff => (
+                      <option key={staff.id} value={staff.id}>{staff.name} ({staff.staffCode})</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="staff-attendance-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                  <div>
+                    <label className="label" htmlFor="assign-leave-date">Leave date *</label>
+                    <input
+                      id="assign-leave-date"
+                      type="date"
+                      className="input"
+                      value={assignLeaveForm.date}
+                      onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, date: e.target.value })}
+                      required
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="assign-leave-type">Leave type *</label>
+                    <select
+                      id="assign-leave-type"
+                      className="select"
+                      value={assignLeaveForm.leave_type}
+                      onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, leave_type: e.target.value })}
+                      required
+                      style={{ width: '100%' }}
+                    >
+                      <option value="Sick">Sick</option>
+                      <option value="Casual">Casual</option>
+                      <option value="Paid">Paid</option>
+                      <option value="Unpaid">Unpaid</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="staff-attendance-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                  <div>
+                    <label className="label" htmlFor="assign-leave-start-time">Leave start time</label>
+                    <input
+                      id="assign-leave-start-time"
+                      type="time"
+                      className="input"
+                      value={assignLeaveForm.start_time}
+                      onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, start_time: e.target.value })}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="assign-leave-end-time">Leave end time</label>
+                    <input
+                      id="assign-leave-end-time"
+                      type="time"
+                      className="input"
+                      value={assignLeaveForm.end_time}
+                      onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, end_time: e.target.value })}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="label" htmlFor="assign-leave-reason">Reason *</label>
+                  <textarea
+                    id="assign-leave-reason"
+                    className="input"
+                    rows={3}
+                    value={assignLeaveForm.reason}
+                    onChange={(e) => setAssignLeaveForm({ ...assignLeaveForm, reason: e.target.value })}
+                    maxLength={2000}
+                    required
+                    placeholder="Reason for assigning this leave period."
+                    style={{ width: '100%', resize: 'vertical' }}
+                  />
+                </div>
+              </div>
+              <div className="modal-footer staff-attendance-modal-footer" style={{ padding: '14px 20px', borderTop: '1px solid var(--line)' }}>
+                <button type="button" className="btn" onClick={() => setShowAssignLeaveModal(false)} disabled={assigningLeave}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={assigningLeave}>
+                  {assigningLeave ? 'Assigning...' : 'Assign Approved Leave'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {showLeaveModal && !isAdmin && (
         <div
           className="modal-backdrop"
@@ -1491,7 +1735,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
             </div>
             <form onSubmit={handleSubmitLeave}>
               <div className="modal-body" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div className="staff-attendance-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                   <div>
                     <label className="label" style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                       Leave Type *
@@ -1651,13 +1895,13 @@ export default function AttendancePage({ user, users = [], onToast }) {
                     style={{ width: '100%' }}
                   >
                     {staffOptions.map(s => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                      <option key={s.id} value={s.id}>{s.name} ({s.staffCode})</option>
                     ))}
                   </select>
                 </div>
 
                 {/* Date & Status */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div className="staff-attendance-form-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                   <div>
                     <label className="label" style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                       Date *
@@ -1692,7 +1936,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 </div>
 
                 {/* Clock In, Clock Out, Total Hours */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
+                <div className="staff-attendance-time-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
                   <div>
                     <label className="label" style={{ fontWeight: 600, fontSize: '0.82rem', display: 'block', marginBottom: '4px' }}>
                       Clock In Time
@@ -1857,7 +2101,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
                   >
                     <option value="All">All Staff Members</option>
                     {staffOptions.map(s => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                      <option key={s.id} value={s.id}>{s.name} ({s.staffCode})</option>
                     ))}
                   </select>
                 </div>

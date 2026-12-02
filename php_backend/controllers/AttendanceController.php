@@ -4,6 +4,91 @@
 // regardless of the hosting server's default timezone.
 date_default_timezone_set('Asia/Kolkata');
 
+function formatStaffCode($staffId) {
+    return 'STF-' . str_pad((string)(int)$staffId, 5, '0', STR_PAD_LEFT);
+}
+
+function isValidAttendanceDate($date) {
+    return preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)
+        && checkdate((int)substr($date, 5, 2), (int)substr($date, 8, 2), (int)substr($date, 0, 4));
+}
+
+function normalizeStaffLeaveTime($time) {
+    $time = trim((string)$time);
+    if ($time === '') return null;
+    if (!preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time)) return false;
+    return strlen($time) === 5 ? $time . ':00' : $time;
+}
+
+function normalizeAttendanceTimestamp($date, $time) {
+    $time = trim((string)$time);
+    if ($time === '') return null;
+    if (preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/', $time)) {
+        return $date . ' ' . (strlen($time) === 5 ? $time . ':00' : $time);
+    }
+
+    $parsed = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $time);
+    if (!$parsed || $parsed->format('Y-m-d H:i:s') !== $time || $parsed->format('Y-m-d') !== $date) {
+        return false;
+    }
+    return $parsed->format('Y-m-d H:i:s');
+}
+
+function fetchStaffAttendanceRecord($pdo, $attendanceId) {
+    $stmt = $pdo->prepare("
+        SELECT a.*,
+               u.full_name AS staff_name,
+               u.username AS staff_username,
+               u.role AS staff_role,
+               CONCAT('STF-', LPAD(u.id, 5, '0')) AS staff_code,
+               (SELECT lr.start_time
+                FROM staff_leave_requests lr
+                WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                  AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                ORDER BY lr.id DESC LIMIT 1) AS approved_leave_start_time,
+               (SELECT lr.end_time
+                FROM staff_leave_requests lr
+                WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                  AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                ORDER BY lr.id DESC LIMIT 1) AS approved_leave_end_time,
+               (SELECT lr.reason
+                FROM staff_leave_requests lr
+                WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                  AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                ORDER BY lr.id DESC LIMIT 1) AS approved_leave_reason
+        FROM staff_attendance a
+        LEFT JOIN portal_users u ON u.id = a.staff_id
+        WHERE a.id = ?
+    ");
+    $stmt->execute([$attendanceId]);
+    return $stmt->fetch(PDO::FETCH_ASSOC);
+}
+
+function calculateNetStaffHours($pdo, $staffId, $date, $clockIn, $clockOut) {
+    $start = strtotime($clockIn);
+    $end = strtotime($clockOut);
+    if ($start === false || $end === false || $end <= $start) return null;
+
+    $secondsWorked = $end - $start;
+    $leaveStmt = $pdo->prepare("
+        SELECT start_time, end_time
+        FROM staff_leave_requests
+        WHERE staff_id = ? AND status = 'Approved'
+          AND start_date <= ? AND end_date >= ?
+    ");
+    $leaveStmt->execute([$staffId, $date, $date]);
+    foreach ($leaveStmt->fetchAll(PDO::FETCH_ASSOC) as $leave) {
+        if (empty($leave['start_time']) || empty($leave['end_time'])) return 0.00;
+        $leaveStart = strtotime($date . ' ' . $leave['start_time']);
+        $leaveEnd = strtotime($date . ' ' . $leave['end_time']);
+        if ($leaveStart !== false && $leaveEnd !== false && $leaveEnd > $leaveStart) {
+            $secondsWorked -= max(0, min($end, $leaveEnd) - max($start, $leaveStart));
+        }
+    }
+
+    return round(max(0, $secondsWorked) / 3600, 2);
+}
+
 function ensureStaffAttendanceTables($pdo) {
     static $initialized = false;
     if ($initialized) return;
@@ -76,6 +161,8 @@ function ensureStaffAttendanceTables($pdo) {
             `leave_type` VARCHAR(80) NOT NULL,
             `start_date` DATE NOT NULL,
             `end_date` DATE NOT NULL,
+            `start_time` TIME DEFAULT NULL,
+            `end_time` TIME DEFAULT NULL,
             `reason` TEXT NOT NULL,
             `status` ENUM('Pending', 'Approved', 'Rejected') NOT NULL DEFAULT 'Pending',
             `reviewed_by` BIGINT UNSIGNED DEFAULT NULL,
@@ -86,6 +173,14 @@ function ensureStaffAttendanceTables($pdo) {
             KEY `idx_leave_staff_dates` (`staff_id`, `start_date`, `end_date`),
             KEY `idx_leave_status` (`status`, `created_at`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+
+        $leaveColumns = $pdo->query("SHOW COLUMNS FROM `staff_leave_requests`")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('start_time', $leaveColumns, true)) {
+            $pdo->exec("ALTER TABLE `staff_leave_requests` ADD COLUMN `start_time` TIME DEFAULT NULL AFTER `end_date`");
+        }
+        if (!in_array('end_time', $leaveColumns, true)) {
+            $pdo->exec("ALTER TABLE `staff_leave_requests` ADD COLUMN `end_time` TIME DEFAULT NULL AFTER `start_time`");
+        }
 
         $initialized = true;
     } catch (Exception $e) {
@@ -152,7 +247,20 @@ function getAttendance($pdo, $user) {
             SELECT a.*, 
                    u.full_name as staff_name,
                    u.username as staff_username,
-                   u.role as staff_role
+                   u.role as staff_role,
+                   CONCAT('STF-', LPAD(u.id, 5, '0')) AS staff_code,
+                   (SELECT lr.start_time FROM staff_leave_requests lr
+                    WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                      AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                    ORDER BY lr.id DESC LIMIT 1) AS approved_leave_start_time,
+                   (SELECT lr.end_time FROM staff_leave_requests lr
+                    WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                      AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                    ORDER BY lr.id DESC LIMIT 1) AS approved_leave_end_time,
+                   (SELECT lr.reason FROM staff_leave_requests lr
+                    WHERE lr.staff_id = a.staff_id AND lr.status = 'Approved'
+                      AND a.`date` BETWEEN lr.start_date AND lr.end_date
+                    ORDER BY lr.id DESC LIMIT 1) AS approved_leave_reason
             FROM staff_attendance a 
             LEFT JOIN portal_users u ON u.id = a.staff_id 
             {$whereClause}
@@ -180,6 +288,7 @@ function getAttendanceFilterOptions($pdo, $user) {
                     if ($name) {
                         $staff[] = [
                             'id' => (int)$row['id'],
+                            'staff_code' => formatStaffCode($row['id']),
                             'name' => $name,
                             'role' => $row['role'] ?? 'staff'
                         ];
@@ -190,6 +299,7 @@ function getAttendanceFilterOptions($pdo, $user) {
             $name = trim($user['name'] ?? $user['username'] ?? 'Me');
             $staff[] = [
                 'id' => (int)$user['sub'],
+                'staff_code' => formatStaffCode($user['sub']),
                 'name' => $name,
                 'role' => $user['role'] ?? 'staff'
             ];
@@ -221,27 +331,62 @@ function clockIn($pdo, $user) {
     try {
         date_default_timezone_set('Asia/Kolkata');
 
-        $staffId = $user['sub'];
+        $staffId = (int)($user['sub'] ?? 0);
         $date    = date('Y-m-d');           // Today in IST
         $now     = date('Y-m-d H:i:s');     // Current time in IST
-
-        $stmt = $pdo->prepare("SELECT id FROM staff_attendance WHERE staff_id = ? AND `date` = ? AND clock_out IS NULL");
-        $stmt->execute([$staffId, $date]);
-        if ($stmt->fetch()) {
-            http_response_code(400);
-            echo json_encode(["message" => "Already clocked in today without clocking out."]);
+        if (!$staffId) {
+            http_response_code(401);
+            echo json_encode(["message" => "A valid staff account is required."]);
             return;
         }
 
-        $stmt = $pdo->prepare("INSERT INTO staff_attendance (staff_id, `date`, clock_in, status) VALUES (?, ?, ?, 'Present')");
-        $stmt->execute([$staffId, $date, $now]);
-        
-        $id = $pdo->lastInsertId();
-        $stmt = $pdo->prepare("SELECT a.*, u.full_name as staff_name FROM staff_attendance a LEFT JOIN portal_users u ON u.id = a.staff_id WHERE a.id = ?");
-        $stmt->execute([$id]);
-        
-        echo json_encode($stmt->fetch());
+        $pdo->beginTransaction();
+        $staffLock = $pdo->prepare("SELECT id FROM portal_users WHERE id = ? FOR UPDATE");
+        $staffLock->execute([$staffId]);
+        if (!$staffLock->fetchColumn()) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(["message" => "Staff member not found."]);
+            return;
+        }
+
+        $existingStmt = $pdo->prepare("SELECT * FROM staff_attendance WHERE staff_id = ? AND `date` = ? ORDER BY id DESC FOR UPDATE");
+        $existingStmt->execute([$staffId, $date]);
+        $existingRows = $existingStmt->fetchAll(PDO::FETCH_ASSOC);
+        if (count($existingRows) > 1) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "Multiple attendance records already exist for today. Ask an administrator to review them before clocking in."]);
+            return;
+        }
+        if ($existingRows) {
+            $existing = $existingRows[0];
+            if (!empty($existing['clock_in']) || in_array(strtolower(trim($existing['status'] ?? '')), ['absent', 'leave', 'on leave'], true)) {
+                $pdo->rollBack();
+                http_response_code(409);
+                echo json_encode(["message" => !empty($existing['clock_in'])
+                    ? "Attendance has already been clocked in for today."
+                    : "Attendance is already marked as leave or absent for today."]);
+                return;
+            }
+            if (!empty($existing['clock_out']) || (float)($existing['total_hours'] ?? 0) > 0) {
+                $pdo->rollBack();
+                http_response_code(409);
+                echo json_encode(["message" => "Attendance already contains work-time data for today. Ask an administrator to review it before clocking in."]);
+                return;
+            }
+            $id = (int)$existing['id'];
+            $update = $pdo->prepare("UPDATE staff_attendance SET clock_in = ?, clock_out = NULL, status = 'Present', total_hours = 0.00 WHERE id = ?");
+            $update->execute([$now, $id]);
+        } else {
+            $insert = $pdo->prepare("INSERT INTO staff_attendance (staff_id, `date`, clock_in, status) VALUES (?, ?, ?, 'Present')");
+            $insert->execute([$staffId, $date, $now]);
+            $id = (int)$pdo->lastInsertId();
+        }
+        $pdo->commit();
+        echo json_encode(fetchStaffAttendanceRecord($pdo, $id));
     } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
     }
@@ -252,32 +397,63 @@ function clockOut($pdo, $user, $body) {
     try {
         date_default_timezone_set('Asia/Kolkata');
 
-        $staffId = $user['sub'];
+        $staffId = (int)($user['sub'] ?? 0);
         $date    = date('Y-m-d');           // Today in IST
         $now     = date('Y-m-d H:i:s');     // Current time in IST
+        if (!$staffId) {
+            http_response_code(401);
+            echo json_encode(["message" => "A valid staff account is required."]);
+            return;
+        }
 
-        $stmt = $pdo->prepare("SELECT * FROM staff_attendance WHERE staff_id = ? AND `date` = ? AND clock_in IS NOT NULL AND clock_out IS NULL AND LOWER(TRIM(status)) NOT IN ('absent', 'leave', 'on leave') ORDER BY clock_in DESC LIMIT 1");
+        $pdo->beginTransaction();
+        $staffLock = $pdo->prepare("SELECT id FROM portal_users WHERE id = ? FOR UPDATE");
+        $staffLock->execute([$staffId]);
+        if (!$staffLock->fetchColumn()) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(["message" => "Staff member not found."]);
+            return;
+        }
+
+        $stmt = $pdo->prepare("SELECT * FROM staff_attendance WHERE staff_id = ? AND `date` = ? AND clock_in IS NOT NULL AND clock_out IS NULL AND LOWER(TRIM(status)) NOT IN ('absent', 'leave', 'on leave') ORDER BY clock_in DESC FOR UPDATE");
         $stmt->execute([$staffId, $date]);
-        $record = $stmt->fetch();
+        $openRecords = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        if (count($openRecords) > 1) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "Multiple open clock-in records exist for today. Ask an administrator to correct the records before clocking out."]);
+            return;
+        }
+        $record = $openRecords[0] ?? null;
 
         if (!$record) {
+            $pdo->rollBack();
             http_response_code(404);
             echo json_encode(["message" => "No active clock-in found for today."]);
             return;
         }
 
-        $clockInTime = !empty($record['clock_in']) ? strtotime($record['clock_in']) : strtotime($now);
-        $clockOutTime = strtotime($now);
-        $hours = max(0, ($clockOutTime - $clockInTime) / 3600);
+        if (strtotime($now) <= strtotime($record['clock_in'])) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(["message" => "Clock-out time must be later than clock-in time."]);
+            return;
+        }
+        $hours = calculateNetStaffHours($pdo, $staffId, $date, $record['clock_in'], $now);
+        if ($hours === null) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(["message" => "Unable to calculate working hours from the saved timestamps."]);
+            return;
+        }
 
         $stmt = $pdo->prepare("UPDATE staff_attendance SET clock_out = ?, total_hours = ? WHERE id = ?");
-        $stmt->execute([$now, round($hours, 2), $record['id']]);
-
-        $stmt = $pdo->prepare("SELECT a.*, u.full_name as staff_name FROM staff_attendance a LEFT JOIN portal_users u ON u.id = a.staff_id WHERE a.id = ?");
-        $stmt->execute([$record['id']]);
-        
-        echo json_encode($stmt->fetch());
+        $stmt->execute([$now, $hours, $record['id']]);
+        $pdo->commit();
+        echo json_encode(fetchStaffAttendanceRecord($pdo, $record['id']));
     } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
     }
@@ -429,6 +605,221 @@ function getStaffLeaveRequests($pdo, $user) {
     }
 }
 
+function assignStaffLeave($pdo, $user, $body) {
+    ensureStaffAttendanceTables($pdo);
+    if (strtolower($user['role'] ?? '') !== 'admin') {
+        http_response_code(403);
+        echo json_encode(["message" => "Only administrators can assign leave to staff."]);
+        return;
+    }
+
+    $staffId = (int)($body['staff_id'] ?? 0);
+    $date = trim($body['date'] ?? '');
+    $leaveType = trim($body['leave_type'] ?? '');
+    $reason = trim($body['reason'] ?? '');
+    $startTime = normalizeStaffLeaveTime($body['start_time'] ?? '');
+    $endTime = normalizeStaffLeaveTime($body['end_time'] ?? '');
+    $allowedLeaveTypes = ['Sick', 'Casual', 'Paid', 'Unpaid', 'Other'];
+
+    if (!$staffId) {
+        http_response_code(400);
+        echo json_encode(["message" => "Please select a valid staff member."]);
+        return;
+    }
+    if (!isValidAttendanceDate($date)) {
+        http_response_code(400);
+        echo json_encode(["message" => "A valid leave date in YYYY-MM-DD format is required."]);
+        return;
+    }
+    if (!in_array($leaveType, $allowedLeaveTypes, true)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Please select a valid leave type."]);
+        return;
+    }
+    if ($startTime === false || $endTime === false || (($startTime === null) !== ($endTime === null))) {
+        http_response_code(400);
+        echo json_encode(["message" => "Enter both leave times in 24-hour format, or leave both blank for a full-day leave."]);
+        return;
+    }
+    if ($startTime !== null && $endTime <= $startTime) {
+        http_response_code(400);
+        echo json_encode(["message" => "Leave end time must be later than leave start time."]);
+        return;
+    }
+    if ($reason === '' || strlen($reason) > 2000) {
+        http_response_code(400);
+        echo json_encode(["message" => "A leave reason of 1 to 2000 characters is required."]);
+        return;
+    }
+
+    try {
+        date_default_timezone_set('Asia/Kolkata');
+        $pdo->beginTransaction();
+
+        $staffStmt = $pdo->prepare("SELECT id, full_name, username FROM portal_users WHERE id = ? FOR UPDATE");
+        $staffStmt->execute([$staffId]);
+        $staff = $staffStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$staff) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(["message" => "Staff member not found."]);
+            return;
+        }
+
+        $overlapStmt = $pdo->prepare("
+            SELECT start_time, end_time
+            FROM staff_leave_requests
+            WHERE staff_id = ? AND status IN ('Pending', 'Approved')
+              AND start_date <= ? AND end_date >= ?
+            FOR UPDATE
+        ");
+        $overlapStmt->execute([$staffId, $date, $date]);
+        foreach ($overlapStmt->fetchAll(PDO::FETCH_ASSOC) as $existingLeave) {
+            $existingStart = $existingLeave['start_time'];
+            $existingEnd = $existingLeave['end_time'];
+            $conflicts = $startTime === null || $existingStart === null || $existingEnd === null
+                || ($startTime < $existingEnd && $endTime > $existingStart);
+            if ($conflicts) {
+                $pdo->rollBack();
+                http_response_code(409);
+                echo json_encode(["message" => "This leave period overlaps a pending or approved leave period for the selected staff member."]);
+                return;
+            }
+        }
+
+        $attendanceStmt = $pdo->prepare("SELECT * FROM staff_attendance WHERE staff_id = ? AND `date` = ? ORDER BY id DESC FOR UPDATE");
+        $attendanceStmt->execute([$staffId, $date]);
+        $attendanceRows = $attendanceStmt->fetchAll(PDO::FETCH_ASSOC);
+        if (count($attendanceRows) > 1) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "Multiple attendance records exist for this staff member and date. Resolve them before assigning leave."]);
+            return;
+        }
+
+        $attendance = $attendanceRows[0] ?? null;
+        $isFullDay = $startTime === null;
+        if ($attendance && $isFullDay && (
+            !empty($attendance['clock_in']) ||
+            !empty($attendance['clock_out']) ||
+            (float)($attendance['total_hours'] ?? 0) > 0
+        )) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "Full-day leave cannot replace existing working-time data."]);
+            return;
+        }
+        if ($attendance && !$isFullDay && in_array(strtolower(trim($attendance['status'] ?? '')), ['absent', 'leave', 'on leave'], true)) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "A partial leave period cannot be assigned over an absent or full-day leave attendance record."]);
+            return;
+        }
+        if ($attendance && !$isFullDay && empty($attendance['clock_in']) && empty($attendance['clock_out']) && (float)($attendance['total_hours'] ?? 0) > 0) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "Add the staff member's clock-in and clock-out times before assigning partial leave so working hours can be calculated correctly."]);
+            return;
+        }
+
+        $adminId = (int)($user['sub'] ?? 0);
+        $adminName = trim($user['name'] ?? $user['username'] ?? 'Admin');
+        $leaveInsert = $pdo->prepare("
+            INSERT INTO staff_leave_requests
+                (staff_id, leave_type, start_date, end_date, start_time, end_time, reason, status, reviewed_by, reviewed_by_name, reviewed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'Approved', ?, ?, NOW())
+        ");
+        $leaveInsert->execute([
+            $staffId, $leaveType, $date, $date, $startTime, $endTime, $reason, $adminId, $adminName
+        ]);
+        $leaveRequestId = (int)$pdo->lastInsertId();
+
+        $attendanceStatus = $isFullDay ? 'On Leave' : 'Present';
+        $totalHours = 0.00;
+        if ($attendance && !empty($attendance['clock_in']) && !empty($attendance['clock_out'])) {
+            $totalHours = calculateNetStaffHours(
+                $pdo,
+                $staffId,
+                $date,
+                $attendance['clock_in'],
+                $attendance['clock_out']
+            );
+            if ($totalHours === null) {
+                throw new RuntimeException("Saved clock-in and clock-out times are invalid.");
+            }
+        }
+
+        if ($attendance) {
+            $attendanceId = (int)$attendance['id'];
+            $updateAttendance = $pdo->prepare("
+                UPDATE staff_attendance
+                SET status = ?, leave_type = ?, total_hours = ?, is_admin_modified = 1,
+                    last_modified_by = ?, last_modified_at = NOW(), modification_reason = ?
+                WHERE id = ?
+            ");
+            $updateAttendance->execute([
+                $attendanceStatus, $leaveType, $totalHours, $adminName, $reason, $attendanceId
+            ]);
+        } else {
+            $insertAttendance = $pdo->prepare("
+                INSERT INTO staff_attendance
+                    (staff_id, `date`, clock_in, clock_out, total_hours, status, leave_type,
+                     is_admin_modified, last_modified_by, last_modified_at, modification_reason)
+                VALUES (?, ?, NULL, NULL, 0.00, ?, ?, 1, ?, NOW(), ?)
+            ");
+            $insertAttendance->execute([$staffId, $date, $attendanceStatus, $leaveType, $adminName, $reason]);
+            $attendanceId = (int)$pdo->lastInsertId();
+        }
+
+        $updatedData = [
+            'staff_id' => $staffId,
+            'staff_name' => $staff['full_name'] ?: $staff['username'],
+            'date' => $date,
+            'status' => $attendanceStatus,
+            'leave_type' => $leaveType,
+            'start_time' => $startTime,
+            'end_time' => $endTime,
+            'total_hours' => $totalHours,
+            'leave_request_id' => $leaveRequestId
+        ];
+        $auditStmt = $pdo->prepare("
+            INSERT INTO staff_attendance_audit_logs
+                (attendance_id, staff_id, admin_id, admin_name, action, previous_data, updated_data, reason, created_at)
+            VALUES (?, ?, ?, ?, 'LEAVE_ASSIGNED', ?, ?, ?, NOW())
+        ");
+        $auditStmt->execute([
+            $attendanceId,
+            $staffId,
+            $adminId,
+            $adminName,
+            $attendance ? json_encode($attendance, JSON_UNESCAPED_UNICODE) : null,
+            json_encode($updatedData, JSON_UNESCAPED_UNICODE),
+            $reason
+        ]);
+        $pdo->commit();
+
+        $leaveFetch = $pdo->prepare("
+            SELECT lr.*, COALESCE(NULLIF(u.full_name, ''), u.username) AS staff_name,
+                   CONCAT('STF-', LPAD(u.id, 5, '0')) AS staff_code
+            FROM staff_leave_requests lr
+            LEFT JOIN portal_users u ON u.id = lr.staff_id
+            WHERE lr.id = ?
+        ");
+        $leaveFetch->execute([$leaveRequestId]);
+        http_response_code(201);
+        echo json_encode([
+            "ok" => true,
+            "message" => "Approved staff leave assigned successfully.",
+            "leave" => $leaveFetch->fetch(PDO::FETCH_ASSOC),
+            "record" => fetchStaffAttendanceRecord($pdo, $attendanceId)
+        ]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Unable to assign staff leave: " . $e->getMessage()]);
+    }
+}
+
 function submitStaffLeaveRequest($pdo, $user, $body) {
     ensureStaffAttendanceTables($pdo);
     try {
@@ -550,6 +941,22 @@ function reviewStaffLeaveRequest($pdo, $user, $id, $body) {
             http_response_code(409);
             echo json_encode(["message" => "This leave request has already been reviewed."]);
             return;
+        }
+
+        if ($decision === 'Approved') {
+            $workStmt = $pdo->prepare("
+                SELECT id FROM staff_attendance
+                WHERE staff_id = ? AND `date` BETWEEN ? AND ?
+                  AND (clock_in IS NOT NULL OR clock_out IS NOT NULL OR total_hours > 0)
+                LIMIT 1 FOR UPDATE
+            ");
+            $workStmt->execute([(int)$request['staff_id'], $request['start_date'], $request['end_date']]);
+            if ($workStmt->fetchColumn()) {
+                $pdo->rollBack();
+                http_response_code(409);
+                echo json_encode(["message" => "This leave period conflicts with saved clock-in or clock-out data. Resolve the attendance record before approving the request."]);
+                return;
+            }
         }
 
         $adminId = (int)($user['sub'] ?? 0);
@@ -675,9 +1082,14 @@ function adminAddAttendance($pdo, $user, $body) {
             return;
         }
 
-        if (empty($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        if (!isValidAttendanceDate($date)) {
             http_response_code(400);
             echo json_encode(["message" => "A valid date in YYYY-MM-DD format is required."]);
+            return;
+        }
+        if (!in_array($status, ['Present', 'Half Day', 'Leave', 'On Leave', 'Absent'], true)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Select a valid attendance status."]);
             return;
         }
 
@@ -697,37 +1109,58 @@ function adminAddAttendance($pdo, $user, $body) {
             return;
         }
 
-        // Format clock_in and clock_out
-        $clockIn = null;
-        $clockOut = null;
+        $clockIn = normalizeAttendanceTimestamp($date, $rawClockIn);
+        $clockOut = normalizeAttendanceTimestamp($date, $rawClockOut);
+        if ($clockIn === false || $clockOut === false || ($clockOut && !$clockIn)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Enter valid clock-in and clock-out times for the selected date."]);
+            return;
+        }
+        if ($clockIn && $clockOut && strtotime($clockOut) <= strtotime($clockIn)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Clock-out time must be later than clock-in time."]);
+            return;
+        }
+        if ($totalHours !== null && (!is_numeric($body['total_hours']) || $totalHours < 0 || $totalHours > 24)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Total hours must be between 0 and 24."]);
+            return;
+        }
 
-        if (in_array(strtolower($status), ['absent', 'leave', 'on leave'])) {
+        if (in_array($status, ['Absent', 'Leave', 'On Leave'], true)) {
             $clockIn = null;
             $clockOut = null;
             $totalHours = 0.00;
+        } elseif ($clockIn && $clockOut) {
+            $calculatedHours = calculateNetStaffHours($pdo, $staffId, $date, $clockIn, $clockOut);
+            if ($calculatedHours === null) {
+                http_response_code(400);
+                echo json_encode(["message" => "Unable to calculate working hours from the supplied timestamps."]);
+                return;
+            }
+            $totalHours = $calculatedHours;
+        } elseif ($clockIn) {
+            $totalHours = 0.00;
         } else {
-            if (!empty($rawClockIn)) {
-                $clockIn = (strlen($rawClockIn) <= 8) ? "{$date} {$rawClockIn}" : date('Y-m-d H:i:s', strtotime($rawClockIn));
-            }
-            if (!empty($rawClockOut)) {
-                $clockOut = (strlen($rawClockOut) <= 8) ? "{$date} {$rawClockOut}" : date('Y-m-d H:i:s', strtotime($rawClockOut));
-            }
-
-            if ($totalHours === null && $clockIn && $clockOut) {
-                $inTs = strtotime($clockIn);
-                $outTs = strtotime($clockOut);
-                if ($outTs > $inTs) {
-                    $totalHours = round(($outTs - $inTs) / 3600, 2);
-                } else {
-                    $totalHours = 0.00;
-                }
-            } elseif ($totalHours === null) {
-                $totalHours = strtolower($status) === 'half day' ? 4.00 : 8.00;
-            }
+            $totalHours = $totalHours !== null
+                ? $totalHours
+                : ($status === 'Half Day' ? 4.00 : 0.00);
         }
 
         $adminId = (int)($user['sub'] ?? 0);
         $adminName = trim($user['name'] ?? $user['username'] ?? 'Admin');
+
+        $pdo->beginTransaction();
+        $staffLock = $pdo->prepare("SELECT id FROM portal_users WHERE id = ? FOR UPDATE");
+        $staffLock->execute([$staffId]);
+        $duplicateStmt = $pdo->prepare("SELECT id FROM staff_attendance WHERE staff_id = ? AND `date` = ? LIMIT 1 FOR UPDATE");
+        $duplicateStmt->execute([$staffId, $date]);
+        if ($duplicateStmt->fetchColumn()) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "An attendance record already exists for this staff member on that date. Edit the existing record instead."]);
+            return;
+        }
 
         $stmt = $pdo->prepare("
             INSERT INTO staff_attendance (staff_id, `date`, clock_in, clock_out, total_hours, status, is_admin_modified, last_modified_by, last_modified_at, modification_reason)
@@ -771,14 +1204,8 @@ function adminAddAttendance($pdo, $user, $body) {
         ]);
 
         // Return newly created record
-        $fetchStmt = $pdo->prepare("
-            SELECT a.*, u.full_name as staff_name, u.username as staff_username, u.role as staff_role
-            FROM staff_attendance a
-            LEFT JOIN portal_users u ON u.id = a.staff_id
-            WHERE a.id = ?
-        ");
-        $fetchStmt->execute([$attendanceId]);
-        $record = $fetchStmt->fetch();
+        $pdo->commit();
+        $record = fetchStaffAttendanceRecord($pdo, $attendanceId);
 
         http_response_code(201);
         echo json_encode([
@@ -786,9 +1213,10 @@ function adminAddAttendance($pdo, $user, $body) {
             "message" => "Staff attendance added successfully.",
             "record" => $record
         ]);
-    } catch (PDOException $e) {
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         http_response_code(500);
-        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+        echo json_encode(["message" => "Unable to add staff attendance: " . $e->getMessage()]);
     }
 }
 
@@ -840,43 +1268,76 @@ function adminUpdateAttendance($pdo, $id, $user, $body) {
         $rawClockOut = isset($body['clock_out']) ? trim($body['clock_out']) : null;
         $totalHours = isset($body['total_hours']) && $body['total_hours'] !== '' ? (float)$body['total_hours'] : null;
 
-        if (empty($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        if (!isValidAttendanceDate($date)) {
             http_response_code(400);
             echo json_encode(["message" => "A valid date in YYYY-MM-DD format is required."]);
             return;
         }
+        if (!in_array($status, ['Present', 'Half Day', 'Leave', 'On Leave', 'Absent'], true)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Select a valid attendance status."]);
+            return;
+        }
 
-        // Format clock_in and clock_out
-        $clockIn = $existing['clock_in'];
-        $clockOut = $existing['clock_out'];
+        $clockIn = $rawClockIn === null
+            ? $existing['clock_in']
+            : normalizeAttendanceTimestamp($date, $rawClockIn);
+        $clockOut = $rawClockOut === null
+            ? $existing['clock_out']
+            : normalizeAttendanceTimestamp($date, $rawClockOut);
+        if ($clockIn === false || $clockOut === false || ($clockOut && !$clockIn)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Enter valid clock-in and clock-out times for the selected date."]);
+            return;
+        }
+        if ($clockIn && $clockOut && strtotime($clockOut) <= strtotime($clockIn)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Clock-out time must be later than clock-in time."]);
+            return;
+        }
+        if ($totalHours !== null && (!is_numeric($body['total_hours']) || $totalHours < 0 || $totalHours > 24)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Total hours must be between 0 and 24."]);
+            return;
+        }
 
-        if (in_array(strtolower($status), ['absent', 'leave', 'on leave'])) {
+        if (in_array($status, ['Absent', 'Leave', 'On Leave'], true)) {
             $clockIn = null;
             $clockOut = null;
             $totalHours = 0.00;
+        } elseif ($clockIn && $clockOut) {
+            $calculatedHours = calculateNetStaffHours($pdo, $staffId, $date, $clockIn, $clockOut);
+            if ($calculatedHours === null) {
+                http_response_code(400);
+                echo json_encode(["message" => "Unable to calculate working hours from the supplied timestamps."]);
+                return;
+            }
+            $totalHours = $calculatedHours;
+        } elseif ($clockIn) {
+            $totalHours = 0.00;
         } else {
-            if ($rawClockIn !== null) {
-                $clockIn = !empty($rawClockIn) ? ((strlen($rawClockIn) <= 8) ? "{$date} {$rawClockIn}" : date('Y-m-d H:i:s', strtotime($rawClockIn))) : null;
-            }
-            if ($rawClockOut !== null) {
-                $clockOut = !empty($rawClockOut) ? ((strlen($rawClockOut) <= 8) ? "{$date} {$rawClockOut}" : date('Y-m-d H:i:s', strtotime($rawClockOut))) : null;
-            }
-
-            if ($totalHours === null && $clockIn && $clockOut) {
-                $inTs = strtotime($clockIn);
-                $outTs = strtotime($clockOut);
-                if ($outTs > $inTs) {
-                    $totalHours = round(($outTs - $inTs) / 3600, 2);
-                } else {
-                    $totalHours = 0.00;
-                }
-            } elseif ($totalHours === null) {
-                $totalHours = (float)($existing['total_hours'] ?? 0.00);
-            }
+            $totalHours = $totalHours !== null
+                ? $totalHours
+                : (float)($existing['total_hours'] ?? 0.00);
         }
 
         $adminId = (int)($user['sub'] ?? 0);
         $adminName = trim($user['name'] ?? $user['username'] ?? 'Admin');
+
+        $staffExists = $pdo->prepare("SELECT id FROM portal_users WHERE id = ?");
+        $staffExists->execute([$staffId]);
+        if (!$staffExists->fetchColumn()) {
+            http_response_code(404);
+            echo json_encode(["message" => "Staff member not found."]);
+            return;
+        }
+        $duplicateStmt = $pdo->prepare("SELECT id FROM staff_attendance WHERE staff_id = ? AND `date` = ? AND id <> ? LIMIT 1");
+        $duplicateStmt->execute([$staffId, $date, $id]);
+        if ($duplicateStmt->fetchColumn()) {
+            http_response_code(409);
+            echo json_encode(["message" => "Another attendance record already exists for this staff member on that date."]);
+            return;
+        }
 
         // Snapshot previous data for audit
         $previousData = [
@@ -944,14 +1405,7 @@ function adminUpdateAttendance($pdo, $id, $user, $body) {
         ]);
 
         // Fetch and return the updated record
-        $fetchStmt = $pdo->prepare("
-            SELECT a.*, u.full_name as staff_name, u.username as staff_username, u.role as staff_role
-            FROM staff_attendance a
-            LEFT JOIN portal_users u ON u.id = a.staff_id
-            WHERE a.id = ?
-        ");
-        $fetchStmt->execute([$id]);
-        $updatedRecord = $fetchStmt->fetch();
+        $updatedRecord = fetchStaffAttendanceRecord($pdo, $id);
 
         echo json_encode([
             "ok" => true,

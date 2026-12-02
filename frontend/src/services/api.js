@@ -460,6 +460,9 @@ export const api = {
   async markLeave(data) {
     return request("/attendance/leave", { method: "POST", body: data });
   },
+  async assignStaffLeave(data) {
+    return request("/attendance/assign-leave", { method: "POST", body: data });
+  },
   async getLeaveRequests() {
     const data = await request("/attendance/leave-requests", { method: "GET" });
     return recordList(data, "staff leave requests");

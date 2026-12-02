@@ -4795,3 +4795,138 @@ td:has(.empty), td:has(.skel) {
   transform: translateY(-1px);
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.04);
 }
+
+.staff-attendance-page,
+.staff-attendance-page > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.staff-attendance-page .page-head {
+  align-items: flex-start;
+}
+
+.staff-attendance-page .page-head > div,
+.staff-attendance-page .page-head .controls {
+  min-width: 0;
+}
+
+.staff-attendance-page .page-head .controls {
+  flex: 1 1 520px;
+  justify-content: flex-end;
+}
+
+.staff-attendance-toolbar {
+  display: grid !important;
+  grid-template-columns: minmax(0, 2fr) repeat(3, minmax(125px, 1fr)) auto;
+}
+
+.staff-attendance-toolbar .search {
+  min-width: 0 !important;
+  width: 100%;
+  flex: initial !important;
+}
+
+.staff-attendance-toolbar .fl,
+.staff-attendance-toolbar .select {
+  min-width: 0 !important;
+  width: 100%;
+}
+
+.staff-attendance-page .table-container {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.staff-attendance-page .staff-leave-table {
+  width: 100%;
+  table-layout: auto;
+}
+
+.staff-attendance-page .staff-leave-table th,
+.staff-attendance-page .staff-leave-table td {
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.staff-attendance-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, .65);
+}
+
+.staff-attendance-modal {
+  width: 100%;
+  max-width: 540px;
+  max-height: 90vh;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, .1), 0 10px 10px -5px rgba(0, 0, 0, .04);
+}
+
+.staff-attendance-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 1100px) {
+  .staff-attendance-toolbar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .staff-attendance-toolbar .search {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 600px) {
+  .staff-attendance-page .page-head .controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .staff-attendance-page .page-head .controls .btn {
+    min-width: 0;
+    white-space: normal;
+  }
+  .staff-attendance-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .staff-attendance-toolbar .search {
+    grid-column: auto;
+  }
+  .staff-attendance-toolbar .fl {
+    width: 100%;
+  }
+  .staff-attendance-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .staff-attendance-modal {
+    width: 100%;
+    max-width: none;
+    max-height: 94vh;
+    border-radius: 16px 16px 0 0;
+  }
+  .staff-attendance-modal-footer {
+    flex-wrap: wrap;
+    padding-bottom: max(14px, env(safe-area-inset-bottom)) !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .staff-attendance-form-grid,
+  .staff-attendance-time-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .staff-attendance-modal-footer .btn {
+    flex: 1 1 100%;
+  }
+}

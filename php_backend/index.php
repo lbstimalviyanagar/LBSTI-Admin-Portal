@@ -287,6 +287,8 @@ if ($route === 'auth/login') {
         submitStaffLeaveRequest($pdo, $user, is_array($body) ? $body : []);
     } elseif ($action === "leave-requests" && $method === "POST" && is_numeric($subAction) && ($parts[3] ?? null) === "review") {
         reviewStaffLeaveRequest($pdo, $user, $subAction, is_array($body) ? $body : []);
+    } elseif ($method === "POST" && $action === "assign-leave") {
+        assignStaffLeave($pdo, $user, is_array($body) ? $body : []);
     } elseif ($method === "GET") {
         getAttendance($pdo, $user);
     } elseif ($method === "POST" && $action === "clock-in") {
