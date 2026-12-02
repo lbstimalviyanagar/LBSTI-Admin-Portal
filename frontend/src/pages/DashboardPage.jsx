@@ -56,15 +56,19 @@ export default function DashboardPage({
     studentAttendance: [],
     batches: [],
     tasks: [],
-    courses: []
+    courses: [],
+    calendarEvents: [],
+    calendarUpdates: []
   });
   const [extraLoading, setExtraLoading] = useState(true);
   const [extraLoadError, setExtraLoadError] = useState("");
+  const [calendarLoadError, setCalendarLoadError] = useState("");
   const [showEnquiryPipeline, setShowEnquiryPipeline] = useState(false);
   const [activeActivityTab, setActiveActivityTab] = useState('leads'); // 'leads' | 'payments' | 'batches' | 'attendance'
 
   const userRole = String(user?.role || '').toLowerCase();
   const isAdmin = userRole === 'admin';
+  const isStudent = userRole === 'student';
 
   // Fetch cross-module statistics on mount (with caching to prevent infinite loops)
   useEffect(() => {
@@ -88,13 +92,29 @@ export default function DashboardPage({
           api.getCourses()
         ]);
 
+        const fetchCalendarResult = async (fetcher) => {
+          try {
+            return { data: await fetcher(), error: null };
+          } catch (error) {
+            return { data: [], error };
+          }
+        };
+        const [calendarEventsResult, calendarUpdatesResult] = isStudent
+          ? [{ data: [], error: null }, { data: [], error: null }]
+          : await Promise.all([
+              fetchCalendarResult(() => api.getCalendarEvents({ upcoming: true, limit: 8 })),
+              fetchCalendarResult(() => api.getCalendarEventUpdates())
+            ]);
+
         const freshData = {
           expenses: normalizeDashboardRecords(expensesRes, 'expenses'),
           attendance: normalizeDashboardRecords(attRes, 'attendance'),
           studentAttendance: normalizeDashboardRecords(studentAttRes, 'student attendance'),
           batches: normalizeDashboardRecords(batchesRes, 'batches'),
           tasks: normalizeDashboardRecords(tasksRes, 'tasks'),
-          courses: normalizeDashboardRecords(coursesRes, 'courses')
+          courses: normalizeDashboardRecords(coursesRes, 'courses'),
+          calendarEvents: calendarEventsResult.data,
+          calendarUpdates: calendarUpdatesResult.data
         };
 
         dashboardCache = freshData;
@@ -102,6 +122,8 @@ export default function DashboardPage({
 
         if (isMounted) {
           setExtraLoadError("");
+          const calendarError = calendarEventsResult.error || calendarUpdatesResult.error;
+          setCalendarLoadError(calendarError?.message || "");
           setExtraData(freshData);
         }
       } catch (err) {
@@ -117,7 +139,40 @@ export default function DashboardPage({
 
     loadExtraData();
     return () => { isMounted = false; };
-  }, [isAdmin, refreshKey]);
+  }, [isAdmin, isStudent, refreshKey]);
+
+  useEffect(() => {
+    let isMounted = true;
+    const refreshCalendar = async () => {
+      if (isStudent || document.visibilityState === 'hidden') return;
+      try {
+        const [calendarEvents, calendarUpdates] = await Promise.all([
+          api.getCalendarEvents({ upcoming: true, limit: 8 }),
+          api.getCalendarEventUpdates()
+        ]);
+        if (isMounted) {
+          setExtraData(previous => ({ ...previous, calendarEvents, calendarUpdates }));
+          setCalendarLoadError("");
+          if (dashboardCache) {
+            dashboardCache = { ...dashboardCache, calendarEvents, calendarUpdates };
+          }
+        }
+      } catch (error) {
+        if (isMounted) {
+          console.error('Error refreshing calendar updates:', error);
+          setCalendarLoadError(error.message || 'Calendar updates could not be refreshed.');
+        }
+      }
+    };
+
+    const intervalId = window.setInterval(refreshCalendar, 30000);
+    document.addEventListener('visibilitychange', refreshCalendar);
+    return () => {
+      isMounted = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', refreshCalendar);
+    };
+  }, [isStudent]);
 
   // Compute Active Date Range
   const range = useMemo(() => {
@@ -735,6 +790,68 @@ export default function DashboardPage({
         </div>
       </div>
 
+      {!isStudent && <div className="dashboard-calendar-overview">
+        <section className="card section">
+          <div className="dashboard-calendar-heading">
+            <div>
+              <h3>Upcoming Events &amp; Meetings</h3>
+              <p>Shared with portal staff. Updates refresh automatically.</p>
+            </div>
+            {onNavigate && (
+              <button className="btn sm" type="button" onClick={() => onNavigate('calendar')}>
+                Open Calendar
+              </button>
+            )}
+          </div>
+          {calendarLoadError && <p className="calendar-inline-error" role="alert">{calendarLoadError}</p>}
+          {extraData.calendarEvents.length ? (
+            <div className="dashboard-calendar-event-list">
+              {extraData.calendarEvents.slice(0, 6).map(event => (
+                <button className="dashboard-calendar-event" key={event.id} type="button" onClick={() => onNavigate && onNavigate('calendar')}>
+                  <span className="dashboard-calendar-date">
+                    {fmtDay(event.event_date)}
+                    {event.start_time && <small>{String(event.start_time).slice(0, 5)}</small>}
+                  </span>
+                  <span className="dashboard-calendar-event-copy">
+                    <b>{event.title}</b>
+                    <small>{event.event_type}{event.location ? ` · ${event.location}` : ''}</small>
+                  </span>
+                  <span className="dashboard-calendar-arrow">View &rarr;</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="dashboard-calendar-empty">
+              {extraLoading ? 'Loading calendar events…' : 'No upcoming events have been added.'}
+            </p>
+          )}
+        </section>
+
+        <section className="card section">
+          <div className="dashboard-calendar-heading">
+            <div>
+              <h3>Recent Calendar Changes</h3>
+              <p>Created, updated, or removed event notices.</p>
+            </div>
+          </div>
+          {extraData.calendarUpdates.length ? (
+            <ul className="dashboard-calendar-updates" aria-live="polite">
+              {extraData.calendarUpdates.slice(0, 6).map(update => (
+                <li key={update.id}>
+                  <span className={`calendar-update-dot ${update.action}`} />
+                  <div>
+                    <b>{update.event_title}</b>
+                    <small>{update.summary} · {update.changed_by_name || 'Staff'} · {fmtDay(update.changed_at)}</small>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="dashboard-calendar-empty">No recent calendar changes.</p>
+          )}
+        </section>
+      </div>}
+
       {/* ============================================================ */}
       {/* 3. OPTIONAL EXPANDED ENQUIRY FUNNEL PIPELINE                 */}
       {/* ============================================================ */}
@@ -1069,7 +1186,7 @@ export default function DashboardPage({
           Portal Sections & Directory
         </h3>
         <p style={{ margin: '0 0 16px', fontSize: '0.82rem', color: '#64748b' }}>
-          Direct access to all 11 modules and sections of the LBSTIMN Admin Portal.
+          Direct access to all modules and sections of the LBSTIMN Admin Portal.
         </p>
 
         <div
@@ -1225,6 +1342,26 @@ export default function DashboardPage({
             </div>
             <span style={{ fontSize: '0.78rem', color: '#db2777', fontWeight: 600, marginTop: '10px' }}>Open Module &rarr;</span>
           </div>
+
+          {!isStudent && (
+            <>
+              {/* Module: Calendar & Events */}
+              <div
+                style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', cursor: 'pointer', transition: 'all 0.15s ease' }}
+                onClick={() => onNavigate && onNavigate('calendar')}
+                className="module-tile"
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#7c3aed', marginBottom: '6px' }}>
+                    <Icon name="calendar" size={18} />
+                    <b style={{ color: '#0f172a', fontSize: '0.9rem' }}>Calendar &amp; Events</b>
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.78rem', color: '#64748b' }}>Institute events, classes, deadlines &amp; meetings.</p>
+                </div>
+                <span style={{ fontSize: '0.78rem', color: '#7c3aed', fontWeight: 600, marginTop: '10px' }}>Open Module &rarr;</span>
+              </div>
+            </>
+          )}
 
           {/* Module: Tasks */}
           <div

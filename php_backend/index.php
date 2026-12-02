@@ -407,6 +407,26 @@ if ($route === 'auth/login') {
     elseif ($method === "POST") createSocialPost($pdo, $body, $user);
     elseif ($method === "PUT" || $method === "PATCH") updateSocialPost($pdo, $id, $body);
     elseif ($method === "DELETE") deleteSocialPost($pdo, $id);
+} elseif (strpos($route, "calendar") === 0) {
+    require "controllers/CalendarController.php";
+    $user = requireAuth($authSecret);
+    if (strtolower(trim($user['role'] ?? '')) === 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "The staff calendar is not available to student accounts."]);
+        exit();
+    }
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
+    $id = $parts[1] ?? null;
+
+    if ($method === "GET" && $id === "updates") getCalendarEventUpdates($pdo);
+    elseif ($method === "GET" && ($id === null || $id === "")) getCalendarEvents($pdo);
+    elseif ($method === "POST" && ($id === null || $id === "")) createCalendarEvent($pdo, $user, is_array($body) ? $body : []);
+    elseif (($method === "PUT" || $method === "PATCH") && is_numeric($id)) updateCalendarEvent($pdo, $user, $id, is_array($body) ? $body : []);
+    elseif ($method === "DELETE" && is_numeric($id)) deleteCalendarEvent($pdo, $user, $id);
+    else {
+        http_response_code(404);
+        echo json_encode(["message" => "Calendar endpoint not found."]);
+    }
 } elseif ($route === "search-students") {
     require_once 'controllers/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);

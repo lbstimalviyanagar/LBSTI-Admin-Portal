@@ -738,6 +738,31 @@ export const api = {
   },
   async deleteSocialPost(id) {
     return request(`/social-planner/${id}`, { method: "DELETE" });
+  },
+
+  // Calendar events
+  async getCalendarEvents(filters = {}) {
+    const params = new URLSearchParams();
+    if (filters.upcoming) params.append("upcoming", "1");
+    if (filters.from) params.append("from", filters.from);
+    if (filters.to) params.append("to", filters.to);
+    if (filters.limit) params.append("limit", String(filters.limit));
+    const qs = params.toString();
+    const data = await request(`/calendar${qs ? `?${qs}` : ""}`, { method: "GET" });
+    return recordList(data, "calendar events");
+  },
+  async getCalendarEventUpdates() {
+    const data = await request("/calendar/updates", { method: "GET" });
+    return recordList(data, "calendar event updates");
+  },
+  async createCalendarEvent(data) {
+    return request("/calendar", { method: "POST", body: data });
+  },
+  async updateCalendarEvent(id, patch) {
+    return request(`/calendar/${id}`, { method: "PATCH", body: patch });
+  },
+  async deleteCalendarEvent(id) {
+    return request(`/calendar/${id}`, { method: "DELETE" });
   }
 };
 

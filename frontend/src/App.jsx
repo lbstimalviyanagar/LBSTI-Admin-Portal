@@ -13,6 +13,7 @@ import AttendancePage from './pages/AttendancePage';
 import CourseContentPage from './pages/CourseContentPage';
 import StudentAttendancePage from './pages/StudentAttendancePage';
 import SocialPlannerPage from './pages/SocialPlannerPage';
+import CalendarPage from './pages/CalendarPage';
 import TasksPage from './pages/TasksPage';
 import BatchesPage from './pages/BatchesPage';
 import EditLeadModal from './components/EditLeadModal';
@@ -37,6 +38,7 @@ const VALID_TABS = [
   'students',
   'student-attendance',
   'attendance',
+  'calendar',
   'course-content',
   'social-planner',
   'tasks',
@@ -108,6 +110,7 @@ export default function App() {
       students: 'students',
       'student-attendance': 'student_attendance',
       attendance: 'attendance',
+      calendar: null,
       'course-content': 'course_content',
       'social-planner': 'social_planner',
       tasks: 'tasks',
@@ -116,11 +119,13 @@ export default function App() {
     };
 
     const requiredPermission = TAB_PERMISSION_MAP[tab];
-    const isAllowed = requiredPermission === null
-      ? true
-      : requiredPermission === 'admin'
-        ? userRole === 'admin'
-        : hasMenuAccess(user, requiredPermission);
+    const isAllowed = tab === 'calendar'
+      ? userRole !== 'student'
+      : requiredPermission === null
+        ? true
+        : requiredPermission === 'admin'
+          ? userRole === 'admin'
+          : hasMenuAccess(user, requiredPermission);
 
     if (!isAllowed) {
       const fallbackTabs = ['dashboard', 'attendance', 'batches', 'tasks', 'payments', 'students'];
@@ -715,6 +720,13 @@ export default function App() {
             <AttendancePage
               user={user}
               users={usersList}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'calendar' && userRole !== 'student' && (
+            <CalendarPage
+              user={user}
               onToast={addToast}
             />
           )}

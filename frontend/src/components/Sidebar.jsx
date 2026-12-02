@@ -191,6 +191,20 @@ export default function Sidebar({
             </button>
           )}
 
+          {/* Calendar & Events */}
+          {role !== 'student' && (
+            <button
+              className="nav-item"
+              type="button"
+              aria-current={tab === "calendar" ? "page" : undefined}
+              onClick={() => { setTab("calendar"); if (onNavClick) onNavClick(); }}
+              data-tooltip-right={collapsed ? "Calendar & Events" : undefined}
+            >
+              <span className="ic"><Icon name="calendar" size={20} /></span>
+              <span className="label">Calendar &amp; Events</span>
+            </button>
+          )}
+
           {/* Course Content */}
           {hasMenuAccess(user, 'course_content') && (
             <button
