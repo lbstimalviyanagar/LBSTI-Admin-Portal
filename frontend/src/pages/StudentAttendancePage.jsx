@@ -184,6 +184,7 @@ export default function StudentAttendancePage({ user, onToast }) {
   // Filtered students for recording table
   const filteredStudents = useMemo(() => {
     return studentList.filter(s => {
+      if (String(s.status || 'Active').toLowerCase() === 'inactive') return false;
       if (courseFilter !== 'All' && s.course !== courseFilter) return false;
       if (batchFilter !== 'All' && s.batchTime !== batchFilter) return false;
       if (searchQuery.trim()) {
@@ -444,6 +445,24 @@ export default function StudentAttendancePage({ user, onToast }) {
       {/* TAB 1: Daily Attendance Sheet */}
       {activeTab === 'record' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem', borderLeft: '4px solid #2563eb' }}>
+              <span style={{ fontSize: '0.85rem', color: '#64748b' }}>Total Student Attendance</span>
+              <strong style={{ display: 'block', marginTop: '0.35rem', fontSize: '1.75rem', color: '#0f172a' }}>
+                {loading ? '—' : dayStats.total}
+              </strong>
+              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Active students in the current filters</span>
+            </div>
+            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem', borderLeft: '4px solid #16a34a' }}>
+              <span style={{ fontSize: '0.85rem', color: '#64748b' }}>Overall Attendance Percentage</span>
+              <strong style={{ display: 'block', marginTop: '0.35rem', fontSize: '1.75rem', color: '#0f172a' }}>
+                {loadingDayRecords ? '—' : `${dayStats.rate}%`}
+              </strong>
+              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                {dayStats.totalMarked ? `For ${attendanceDate}, based on marked attendance` : `No attendance marked for ${attendanceDate}`}
+              </span>
+            </div>
+          </div>
           
           {/* Top Control & Filter Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
