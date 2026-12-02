@@ -77,7 +77,6 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
 }
 
 function generateNextStudentId($pdo) {
-    ensureStudentsAndEnrollmentsTables($pdo);
     $stmt = $pdo->query("SELECT student_id FROM students ORDER BY id DESC LIMIT 100");
     $maxNum = 1000;
     while ($row = $stmt->fetch()) {
@@ -96,7 +95,6 @@ function generateNextStudentId($pdo) {
 }
 
 function generateNextEnrollmentId($pdo) {
-    ensureStudentsAndEnrollmentsTables($pdo);
     $stmt = $pdo->query("SELECT enrollment_id FROM enrollments ORDER BY id DESC LIMIT 100");
     $maxNum = 200000;
     while ($row = $stmt->fetch()) {
@@ -210,11 +208,21 @@ function createStudent($pdo, $body) {
     $finalStudentId = (!empty($rawStudentId) && strtolower($rawStudentId) !== 'autofilled') 
         ? $rawStudentId 
         : generateNextStudentId($pdo);
+    if (strlen($finalStudentId) > 50) {
+        http_response_code(400);
+        echo json_encode(["message" => "Student ID must be 50 characters or fewer."]);
+        return;
+    }
 
     // Ensure student_id uniqueness
     $chkId = $pdo->prepare("SELECT id FROM students WHERE student_id = ?");
     $chkId->execute([$finalStudentId]);
     if ($chkId->fetch()) {
+        if (!empty($rawStudentId) && strtolower($rawStudentId) !== 'autofilled') {
+            http_response_code(409);
+            echo json_encode(["message" => "Student ID already exists."]);
+            return;
+        }
         $finalStudentId = generateNextStudentId($pdo);
     }
 
@@ -240,6 +248,21 @@ function createStudent($pdo, $body) {
 
 function updateStudent($pdo, $id, $body) {
     ensureStudentsAndEnrollmentsTables($pdo);
+    $currentStmt = $pdo->prepare("SELECT student_id FROM students WHERE id = ? LIMIT 1");
+    $currentStmt->execute([$id]);
+    $current = $currentStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$current) {
+        http_response_code(404);
+        echo json_encode(["message" => "Student not found."]);
+        return;
+    }
+    if (array_key_exists("studentId", $body)
+        && trim((string)$body["studentId"]) !== (string)$current["student_id"]) {
+        http_response_code(409);
+        echo json_encode(["message" => "Student ID cannot be changed because historical records are linked to it."]);
+        return;
+    }
+
     $updates = [];
     $params = [];
     $now = date("Y-m-d H:i:s");
@@ -283,13 +306,28 @@ function updateStudent($pdo, $id, $body) {
     
     $stmt = $pdo->prepare("SELECT * FROM students WHERE id = ?");
     $stmt->execute([$id]);
-    echo json_encode(normalizeStudent($stmt->fetch()));
+    $updated = $stmt->fetch();
+    if (!$updated) {
+        http_response_code(404);
+        echo json_encode(["message" => "Student not found."]);
+        return;
+    }
+    echo json_encode(normalizeStudent($updated));
 }
 
 function deleteStudent($pdo, $id) {
-    $stmt = $pdo->prepare("DELETE FROM students WHERE id = ?");
+    $stmt = $pdo->prepare("UPDATE students SET status = 'Inactive', updated_at = NOW() WHERE id = ?");
     $stmt->execute([$id]);
-    echo json_encode(["message" => "Student deleted."]);
+    if ($stmt->rowCount() === 0) {
+        $exists = $pdo->prepare("SELECT id FROM students WHERE id = ?");
+        $exists->execute([$id]);
+        if (!$exists->fetchColumn()) {
+            http_response_code(404);
+            echo json_encode(["message" => "Student not found."]);
+            return;
+        }
+    }
+    echo json_encode(["message" => "Student deactivated. Historical records were preserved."]);
 }
 
 function bulkCreateStudents($pdo, $body) {
@@ -300,11 +338,21 @@ function bulkCreateStudents($pdo, $body) {
         die(json_encode(["message" => "No valid data provided."]));
     }
     $success = 0;
+    $skipped = 0;
     $errors = [];
     $now = date("Y-m-d H:i:s");
+    $existingStudent = $pdo->prepare("SELECT id FROM students WHERE student_id = ? LIMIT 1");
+    $insertStudent = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    $pdo->beginTransaction();
     foreach ($students as $st) {
+        if (!is_array($st)) {
+            $skipped++;
+            $errors[] = "A student row is invalid.";
+            continue;
+        }
         $name = trim($st["name"] ?? "");
         if ($name === "") {
+            $skipped++;
             $errors[] = "A student row is missing a name.";
             continue;
         }
@@ -313,13 +361,25 @@ function bulkCreateStudents($pdo, $body) {
             $studentId = generateNextStudentId($pdo);
         }
         try {
-            $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), guardian_name=VALUES(guardian_name), phone=VALUES(phone), email=VALUES(email), remarks=VALUES(remarks), updated_at=VALUES(updated_at)");
-            $stmt->execute([$studentId, $name, $st["guardianName"] ?? "", $st["phone"] ?? "", $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
+            $existingStudent->execute([$studentId]);
+            if ($existingStudent->fetchColumn() !== false) {
+                $skipped++;
+                continue;
+            }
+            $insertStudent->execute([$studentId, $name, $st["guardianName"] ?? "", $st["phone"] ?? "", $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
             $success++;
         } catch (Exception $e) {
-            $errors[] = "Unable to import {$studentId}: " . $e->getMessage();
+            error_log("Student import failed for {$studentId}: " . $e->getMessage());
+            $skipped++;
+            $errors[] = "Unable to import student {$studentId}; existing records were not modified.";
         }
     }
-    echo json_encode(["message" => "Imported $success students.", "successCount" => $success, "errors" => $errors]);
+    $pdo->commit();
+    echo json_encode([
+        "message" => "Imported {$success} students; skipped {$skipped}.",
+        "successCount" => $success,
+        "skippedCount" => $skipped,
+        "errors" => $errors
+    ]);
 }
 

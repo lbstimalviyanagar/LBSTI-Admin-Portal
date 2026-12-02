@@ -20,6 +20,11 @@ const studentsCsv = fs.readFileSync(studentsCsvPath, "utf8").trim();
 const enrollmentsCsv = fs.readFileSync(enrollmentsCsvPath, "utf8").trim();
 
 const phpCode = `<?php
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit("Not found.");
+}
+
 error_reporting(E_ALL);
 ini_set("display_errors", 1);
 require "config.php";
@@ -57,8 +62,12 @@ try {
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB;");
     
+    $pdo->beginTransaction();
     $lines = explode("\\n", trim($studentsCsv));
-    $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE name=VALUES(name), guardian_name=VALUES(guardian_name), phone=VALUES(phone)");
+    $existingStudent = $pdo->prepare("SELECT id FROM students WHERE student_id = ? LIMIT 1");
+    $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone) VALUES (?, ?, ?, ?)");
+    $studentCount = 0;
+    $skippedStudentCount = 0;
     for ($i = 1; $i < count($lines); $i++) {
         $cols = str_getcsv($lines[$i]);
         if (count($cols) >= 4) {
@@ -67,22 +76,49 @@ try {
                 $maxId = (int)$pdo->query("SELECT COALESCE(MAX(CAST(SUBSTRING(student_id, 2) AS UNSIGNED)), 1000) FROM students WHERE student_id REGEXP '^S[0-9]+$'")->fetchColumn();
                 $studentId = 'S' . ($maxId + 1);
             }
+            $existingStudent->execute([$studentId]);
+            if ($existingStudent->fetchColumn() !== false) {
+                $skippedStudentCount++;
+                continue;
+            }
             $stmt->execute([$studentId, trim($cols[1]), trim($cols[2]), trim($cols[3])]);
+            $studentCount++;
         }
     }
     
     $elines = explode("\\n", trim($enrollmentsCsv));
-    $estmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status) VALUES (?, ?, STR_TO_DATE(?, '%d-%b-%y'), ?, ?) ON DUPLICATE KEY UPDATE student_id=VALUES(student_id), doa=VALUES(doa), course=VALUES(course), status=VALUES(status)");
+    $existingEnrollment = $pdo->prepare("SELECT id FROM enrollments WHERE enrollment_id = ? LIMIT 1");
+    $linkedStudent = $pdo->prepare("SELECT id FROM students WHERE student_id = ? LIMIT 1");
+    $estmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status) VALUES (?, ?, STR_TO_DATE(?, '%d-%b-%y'), ?, ?)");
+    $enrollmentCount = 0;
+    $skippedEnrollmentCount = 0;
     for ($i = 1; $i < count($elines); $i++) {
         $cols = str_getcsv($elines[$i]);
         if (count($cols) >= 5) {
-            $estmt->execute([trim($cols[0]), trim($cols[1]), trim($cols[2]), trim($cols[3]), trim($cols[4])]);
+            $enrollmentId = trim($cols[0]);
+            $studentId = trim($cols[1]);
+            if ($enrollmentId === '' || $studentId === '') {
+                $skippedEnrollmentCount++;
+                continue;
+            }
+            $existingEnrollment->execute([$enrollmentId]);
+            $linkedStudent->execute([$studentId]);
+            if ($existingEnrollment->fetchColumn() !== false || $linkedStudent->fetchColumn() === false) {
+                $skippedEnrollmentCount++;
+                continue;
+            }
+            $estmt->execute([$enrollmentId, $studentId, trim($cols[2]), trim($cols[3]), trim($cols[4])]);
+            $enrollmentCount++;
         }
     }
     
-    echo "<h1>Import Successful!</h1><p>Students and Enrollments have been forcibly uploaded!</p>";
-} catch (PDOException $e) {
-    echo "<h1>Error</h1><p>" . $e->getMessage() . "</p>";
+    $pdo->commit();
+    echo "Import complete. Students added: {$studentCount}; students skipped: {$skippedStudentCount}; enrollments added: {$enrollmentCount}; enrollments skipped: {$skippedEnrollmentCount}." . PHP_EOL;
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    error_log("Student/enrollment import failed: " . $e->getMessage());
+    fwrite(STDERR, "Import failed; imported rows were rolled back." . PHP_EOL);
+    exit(1);
 }
 `;
 

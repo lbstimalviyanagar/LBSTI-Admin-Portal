@@ -202,6 +202,14 @@ export const api = {
     return request("/auth/me", { method: "GET" });
   },
 
+  async getStudentPortalData() {
+    const data = await request("/student-portal", { method: "GET" });
+    if (!data || !data.student || !Array.isArray(data.enrollments) || !Array.isArray(data.attendance) || !Array.isArray(data.payments)) {
+      throw new Error("The server returned incomplete student portal data.");
+    }
+    return data;
+  },
+
   // Health check
   async health() {
     return request("/health", { method: "GET" });

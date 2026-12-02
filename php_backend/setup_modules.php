@@ -1,4 +1,9 @@
 <?php
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit("Not found.");
+}
+
 require 'config.php';
 
 $queries = [
@@ -51,10 +56,6 @@ $queries = [
         FOREIGN KEY (`instructor_id`) REFERENCES `portal_users`(`id`) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;",
 
-    "ALTER TABLE `portal_users` MODIFY COLUMN `role` VARCHAR(50) NOT NULL DEFAULT 'counselor';",
-    "ALTER TABLE `portal_users` ADD COLUMN `menu_permissions` TEXT DEFAULT NULL AFTER `role`;",
-    "UPDATE `portal_users` SET `role` = 'teacher' WHERE `username` = 'Palwasha' AND (`role` = '' OR `role` IS NULL OR `role` = 'counselor' OR `role` = 'user');",
-    "UPDATE `portal_users` SET `role` = 'counselor' WHERE `role` = '' OR `role` IS NULL;"
 ];
 
 foreach ($queries as $q) {

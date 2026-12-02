@@ -8,8 +8,12 @@ export function hasMenuAccess(user, menuId) {
   const role = String(user.role || '').toLowerCase();
   if (role === 'admin') return true;
 
-  // Check explicit permissions array from user profile
-  if (Array.isArray(user.menuPermissions) && user.menuPermissions.length > 0) {
+  // Student accounts use their own-record portal instead of staff menus.
+  if (role === 'student') return false;
+
+  // An explicitly empty permission list must deny all staff menus.
+  if (user.menuPermissionsConfigured === true || (Array.isArray(user.menuPermissions) && user.menuPermissions.length > 0)) {
+    if (!Array.isArray(user.menuPermissions)) return false;
     return user.menuPermissions.includes(menuId);
   }
 
@@ -19,17 +23,21 @@ export function hasMenuAccess(user, menuId) {
   }
 
   // Default counselor / receptionist access
-  return [
-    'enquiries',
-    'payments',
-    'students',
-    'student_attendance',
-    'attendance',
-    'tasks',
-    'batches',
-    'course_content',
-    'social_planner'
-  ].includes(menuId);
+  if (['counselor', 'receptionist', 'user', 'staff'].includes(role)) {
+    return [
+      'enquiries',
+      'payments',
+      'students',
+      'student_attendance',
+      'attendance',
+      'tasks',
+      'batches',
+      'course_content',
+      'social_planner'
+    ].includes(menuId);
+  }
+
+  return false;
 }
 
 export const AVAILABLE_MENUS = [

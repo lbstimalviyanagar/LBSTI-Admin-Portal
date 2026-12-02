@@ -107,6 +107,19 @@ export default function Sidebar({
 
         <div className="nav-label">Menu</div>
         <nav aria-label="Main">
+          {role === 'student' && (
+            <button
+              className="nav-item"
+              type="button"
+              aria-current={tab === 'dashboard' ? 'page' : undefined}
+              onClick={() => { setTab('dashboard'); if (onNavClick) onNavClick(); }}
+              data-tooltip-right={collapsed ? "My Student Portal" : undefined}
+            >
+              <span className="ic"><Icon name="users" size={20} /></span>
+              <span className="label">My Student Portal</span>
+            </button>
+          )}
+
           {/* Enquiries */}
           {hasMenuAccess(user, 'enquiries') && (
             <button

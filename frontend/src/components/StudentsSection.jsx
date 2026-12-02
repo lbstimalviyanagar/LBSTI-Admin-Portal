@@ -359,17 +359,6 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     }
   };
 
-  const handleDeleteStudent = async (id) => {
-    if (!window.confirm("Delete this student? This will also delete their enrollments.")) return;
-    try {
-      await api.deleteStudent(id);
-      addToast("Student deleted.");
-      onRefresh();
-    } catch (err) {
-      addToast(err.message || "Failed to delete student.", true);
-    }
-  };
-
   const handleCreateEnrollment = async (e) => {
     e.preventDefault();
     if (!newEnrollment.enrollmentId || !newEnrollment.studentId) {
@@ -397,14 +386,14 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     }
   };
 
-  const handleDeleteEnrollment = async (id) => {
-    if (!window.confirm("Delete this enrollment?")) return;
+  const handleArchiveEnrollment = async (id) => {
+    if (!window.confirm("Archive this enrollment? It will remain available in historical records.")) return;
     try {
       await api.deleteEnrollment(id);
-      addToast("Enrollment deleted.");
+      addToast("Enrollment archived; historical records were preserved.");
       onRefresh();
     } catch (err) {
-      addToast(err.message || "Failed to delete enrollment.", true);
+      addToast(err.message || "Failed to archive enrollment.", true);
     }
   };
 
@@ -452,8 +441,12 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
             errors.length > 0
           );
         } else {
-          await api.bulkImportEnrollments(validRows);
-          addToast(`Imported enrollments successfully.`);
+          const result = await api.bulkImportEnrollments(validRows);
+          const errors = Array.isArray(result?.errors) ? result.errors : [];
+          addToast(
+            result?.message || `Imported ${validRows.length} enrollments.`,
+            errors.length > 0
+          );
         }
         onRefresh();
       } catch (err) {
@@ -1009,7 +1002,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                         {editingStudent?.id === st.id ? (
                           <td colSpan="10" className="mobile-edit-row">
                             <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                              <input className="input" value={editingStudent.studentId} onChange={e => setEditingStudent({ ...editingStudent, studentId: e.target.value })} placeholder="Student ID" />
+                              <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
                               <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
                               <input className="input" value={editingStudent.guardianName} onChange={e => setEditingStudent({ ...editingStudent, guardianName: e.target.value })} placeholder="Guardian Name" />
                               <input className="input" value={editingStudent.phone} onChange={e => setEditingStudent({ ...editingStudent, phone: e.target.value })} placeholder="Phone" />
@@ -1048,7 +1041,6 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                                 >
                                   {String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"}
                                 </button>
-                                <button className="btn sm danger" onClick={() => handleDeleteStudent(st.id)}>Del</button>
                               </div>
                             </td>
                           </>
@@ -1135,6 +1127,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                   <option value="Active">Active</option>
                   <option value="Completed">Completed</option>
                   <option value="Dropped">Dropped</option>
+                  <option value="Archived">Archived</option>
                 </select>
               </div>
 
@@ -1168,7 +1161,12 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
             <h4 style={{ margin: "0 0 10px", fontSize: "0.95rem" }}>New Enrollment</h4>
             <div style={{display: "flex", gap: "10px", flexWrap: "wrap"}}>
               <input className="input" style={{flex: "1 1 120px"}} placeholder="Enrollment ID" value={newEnrollment.enrollmentId} onChange={e => setNewEnrollment({...newEnrollment, enrollmentId: e.target.value})} required/>
-              <input className="input" style={{flex: "1 1 120px"}} placeholder="Student ID" value={newEnrollment.studentId} onChange={e => setNewEnrollment({...newEnrollment, studentId: e.target.value})} required/>
+              <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.studentId} onChange={e => setNewEnrollment({...newEnrollment, studentId: e.target.value})} required>
+                <option value="">Select active student</option>
+                {students.filter(student => String(student.status || "Active").toLowerCase() === "active").map(student => (
+                  <option key={student.studentId} value={student.studentId}>{student.studentId} — {student.name}</option>
+                ))}
+              </select>
               <input className="input" style={{flex: "1 1 120px"}} type="date" placeholder="DOA" value={newEnrollment.doa} onChange={e => setNewEnrollment({...newEnrollment, doa: e.target.value})} />
               <input className="input" style={{flex: "1 1 160px"}} placeholder="Course" value={newEnrollment.course} onChange={e => setNewEnrollment({...newEnrollment, course: e.target.value})} />
               <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.status} onChange={e => setNewEnrollment({...newEnrollment, status: e.target.value})}>
@@ -1215,14 +1213,15 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                         {editingEnrollment?.id === en.id ? (
                           <td colSpan="7" className="mobile-edit-row">
                             <form onSubmit={handleUpdateEnrollment} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
-                              <input className="input" value={editingEnrollment.enrollmentId} onChange={e=>setEditingEnrollment({...editingEnrollment, enrollmentId: e.target.value})} placeholder="Enrollment ID" />
-                              <input className="input" value={editingEnrollment.studentId} onChange={e=>setEditingEnrollment({...editingEnrollment, studentId: e.target.value})} placeholder="Student ID" />
+                              <input className="input" value={editingEnrollment.enrollmentId} disabled title="Enrollment IDs are permanent because payment history may reference them." placeholder="Enrollment ID" />
+                              <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
                               <input className="input" type="date" value={editingEnrollment.doa} onChange={e=>setEditingEnrollment({...editingEnrollment, doa: e.target.value})} />
                               <input className="input" value={editingEnrollment.course} onChange={e=>setEditingEnrollment({...editingEnrollment, course: e.target.value})} placeholder="Course" />
                               <select className="select" value={editingEnrollment.status} onChange={e=>setEditingEnrollment({...editingEnrollment, status: e.target.value})}>
                                 <option value="Active">Active</option>
                                 <option value="Completed">Completed</option>
                                 <option value="Dropped">Dropped</option>
+                                <option value="Archived">Archived</option>
                               </select>
                               <button type="submit" className="btn primary sm">Save</button>
                               <button type="button" className="btn sm" onClick={()=>setEditingEnrollment(null)}>Cancel</button>
@@ -1260,7 +1259,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px" }}>
                                 <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
-                                <button className="btn sm danger" onClick={() => handleDeleteEnrollment(en.id)}>Del</button>
+                                <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
                               </div>
                             </td>
                           </>

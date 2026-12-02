@@ -12,7 +12,7 @@ function login($pdo, $body, $secret) {
     $stmt->execute([$username]);
     $user = $stmt->fetch();
     
-    if (!$user) {
+    if (!$user || (int)($user['is_active'] ?? 1) !== 1) {
         http_response_code(401);
         die(json_encode(["message" => "Incorrect username or password"]));
     }
@@ -33,11 +33,26 @@ function login($pdo, $body, $secret) {
     
     $token = JwtHandler::encode($payload, $secret);
     
+    $permissionsConfigured = isset($user['menu_permissions'])
+        && trim((string)$user['menu_permissions']) !== '';
     $permissions = [];
-    if (!empty($user['menu_permissions'])) {
+    if ($permissionsConfigured) {
         $decoded = json_decode($user['menu_permissions'], true);
         if (is_array($decoded)) {
             $permissions = $decoded;
+        } else {
+            error_log("Invalid menu_permissions JSON for portal user " . (int)$user['id']);
+        }
+    }
+
+    $studentId = null;
+    if (strtolower(trim((string)$user['role'])) === 'student') {
+        $linkStmt = $pdo->prepare("SELECT student_id FROM student_portal_links WHERE portal_user_id = ?");
+        $linkStmt->execute([(int)$user['id']]);
+        $studentId = $linkStmt->fetchColumn() ?: null;
+        if (!$studentId) {
+            http_response_code(403);
+            die(json_encode(["message" => "This student account is not linked to a student record. Contact an administrator."]));
         }
     }
     
@@ -50,7 +65,10 @@ function login($pdo, $body, $secret) {
             "name" => $user['full_name'],
             "role" => $user['role'],
             "profilePhotoUrl" => $user['profile_photo'] ?? null,
-            "menuPermissions" => $permissions
+            "menuPermissions" => $permissions,
+            "menuPermissionsConfigured" => $permissionsConfigured,
+            "studentId" => $studentId,
+            "isActive" => true
         ]
     ]);
 }

@@ -5586,3 +5586,131 @@ td:has(.empty), td:has(.skel) {
     flex: 1 1 100%;
   }
 }
+
+.student-portal-page {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.student-portal-head,
+.student-portal-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.student-portal-head h2,
+.student-portal-section-heading h3 {
+  margin: 0;
+}
+
+.student-portal-head p,
+.student-portal-section-heading p {
+  margin: 6px 0 0;
+}
+
+.student-portal-refresh {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.student-portal-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.student-portal-stat {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.student-portal-stat b {
+  overflow-wrap: anywhere;
+  font-size: clamp(20px, 2.4vw, 28px);
+  font-weight: 700;
+}
+
+.student-portal-eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--muted, #64748b);
+  font-size: 12px;
+}
+
+.student-portal-section-heading {
+  margin-bottom: 14px;
+}
+
+.student-portal-section-heading h3 {
+  font-size: 17px;
+}
+
+.student-portal-profile {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 18px;
+}
+
+.student-portal-empty,
+.student-portal-error {
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--surface-subtle, #f8fafc);
+  color: var(--muted, #64748b);
+}
+
+.student-portal-error {
+  color: var(--danger, #b42318);
+}
+
+.student-portal-page .tbl-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.user-account-status {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.user-account-status.active {
+  color: var(--success, #15803d);
+}
+
+.user-account-status.inactive {
+  color: var(--danger, #b42318);
+}
+
+@media (max-width: 900px) {
+  .student-portal-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .student-portal-head,
+  .student-portal-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .student-portal-refresh {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .student-portal-stats {
+    gap: 10px;
+  }
+
+  .student-portal-stat {
+    padding: 14px;
+  }
+}

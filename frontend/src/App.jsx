@@ -14,6 +14,7 @@ import CourseContentPage from './pages/CourseContentPage';
 import StudentAttendancePage from './pages/StudentAttendancePage';
 import SocialPlannerPage from './pages/SocialPlannerPage';
 import CalendarPage from './pages/CalendarPage';
+import StudentPortalPage from './pages/StudentPortalPage';
 import TasksPage from './pages/TasksPage';
 import BatchesPage from './pages/BatchesPage';
 import EditLeadModal from './components/EditLeadModal';
@@ -119,19 +120,21 @@ export default function App() {
     };
 
     const requiredPermission = TAB_PERMISSION_MAP[tab];
-    const isAllowed = tab === 'calendar'
-      ? userRole !== 'student'
-      : requiredPermission === null
+    const isAllowed = userRole === 'student'
+      ? tab === 'dashboard'
+      : tab === 'calendar'
         ? true
-        : requiredPermission === 'admin'
-          ? userRole === 'admin'
-          : hasMenuAccess(user, requiredPermission);
+        : requiredPermission === null
+          ? true
+          : requiredPermission === 'admin'
+            ? userRole === 'admin'
+            : hasMenuAccess(user, requiredPermission);
 
     if (!isAllowed) {
-      const fallbackTabs = ['dashboard', 'attendance', 'batches', 'tasks', 'payments', 'students'];
-      const nextAllowedTab = fallbackTabs.find(t => {
+      const fallbackTabs = ['dashboard', 'attendance', 'student-attendance', 'batches', 'tasks', 'payments', 'students'];
+      const nextAllowedTab = userRole === 'student' ? 'dashboard' : fallbackTabs.find(t => {
         const perm = TAB_PERMISSION_MAP[t];
-        if (perm === null) return true; // Dashboard is ALWAYS allowed!
+        if (perm === null) return true;
         return perm === 'admin' ? userRole === 'admin' : hasMenuAccess(user, perm);
       }) || 'dashboard';
 
@@ -181,6 +184,17 @@ export default function App() {
 
   // Fetch initial data
   const loadData = useCallback(async (silent = false) => {
+    if (userRole === 'student') {
+      dataLoadedRef.current = true;
+      setEnquiries([]);
+      setFees([]);
+      setStudents([]);
+      setEnrollments([]);
+      setUsersList([]);
+      setLoadError('');
+      setFeeLoadError('');
+      return;
+    }
     if (!silent) setLoading(true);
     setLoadError('');
     setFeeLoadError('');
@@ -227,7 +241,7 @@ export default function App() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [logout]);
+  }, [logout, userRole]);
 
   const refreshDashboard = useCallback(() => {
     clearDashboardCache();
@@ -531,7 +545,7 @@ export default function App() {
         <div className="content">
           {/* Header & Controls for Enquiries section */}
           {/* Header & Controls for Dashboard */}
-          {tab === 'dashboard' && (
+          {tab === 'dashboard' && userRole !== 'student' && (
             <div className="page-head" style={{ flexWrap: 'wrap', gap: '14px', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800, color: 'var(--navy-900)' }}>
@@ -609,7 +623,7 @@ export default function App() {
           )}
 
           {/* Error Banner */}
-          {loadError && (tab === 'dashboard' || tab === 'new' || tab === 'table') && (
+          {loadError && userRole !== 'student' && (tab === 'dashboard' || tab === 'new' || tab === 'table') && (
             <div className="banner" role="alert">
               <div>
                 <b>Couldn't load data from server</b>
@@ -626,7 +640,9 @@ export default function App() {
             key={tab}
             onRetry={refreshDashboard}
           >
-          {tab === 'dashboard' && (
+          {tab === 'dashboard' && (userRole === 'student' ? (
+            <StudentPortalPage />
+          ) : (
             <DashboardPage
               user={user}
               enquiries={enquiries}
@@ -647,7 +663,7 @@ export default function App() {
               onRefresh={refreshDashboard}
               onToast={addToast}
             />
-          )}
+          ))}
 
           {tab === 'new' && (
             <NewEnquiryPage

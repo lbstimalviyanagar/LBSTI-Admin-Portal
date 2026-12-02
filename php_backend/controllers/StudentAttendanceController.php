@@ -72,53 +72,20 @@ function ensureStudentAttendanceSources($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureBatchesTable($pdo);
 
-    $migratedStudentIds = 0;
     try {
-        $migratedStudentIds = $pdo->exec("
+        $pdo->exec("
             UPDATE student_attendance sa
-            INNER JOIN students s ON CAST(sa.student_id AS UNSIGNED) = s.id
-            SET sa.student_id = s.student_id
+            INNER JOIN students legacy_student ON CAST(legacy_student.id AS CHAR) = sa.student_id
+            SET sa.student_id = legacy_student.student_id
             WHERE sa.student_id REGEXP '^[0-9]+$'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM students current_student
+                  WHERE current_student.student_id = sa.student_id
+              )
         ");
-    } catch (Exception $e) {
-        error_log("Student attendance ID migration failed: " . $e->getMessage());
-    }
-
-    if ($migratedStudentIds < 1) return;
-
-    try {
-        $legacyRows = $pdo->query("
-            SELECT sa.id, sa.student_id, sa.course, sa.batch_time, s.id AS database_id, s.name
-            FROM student_attendance sa
-            INNER JOIN students s ON s.student_id = sa.student_id
-            WHERE sa.batch_id IS NULL
-        ")->fetchAll(PDO::FETCH_ASSOC);
-        $batches = $pdo->query("
-            SELECT id, batch_name, batch_time, course_name, topic, students
-            FROM institute_batches
-        ")->fetchAll(PDO::FETCH_ASSOC);
-        $updateBatch = $pdo->prepare("UPDATE student_attendance SET batch_id = ?, batch_name = ? WHERE id = ? AND batch_id IS NULL");
-
-        foreach ($legacyRows as $row) {
-            $matches = array_values(array_filter($batches, function($batch) use ($pdo, $row) {
-                $sameTime = strtolower(trim((string)$batch["batch_time"])) === strtolower(trim((string)$row["batch_time"]));
-                $rowCourse = strtolower(trim((string)$row["course"]));
-                $sameCourse = $rowCourse === "" || strtolower(trim((string)$batch["course_name"])) === $rowCourse;
-                return $sameTime && $sameCourse && attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", [
-                    "id" => $row["database_id"],
-                    "student_id" => $row["student_id"],
-                    "name" => $row["name"]
-                ]);
-            }));
-
-            if (count($matches) === 1) {
-                $batch = $matches[0];
-                $batchName = trim($batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]));
-                $updateBatch->execute([$batch["id"], $batchName, $row["id"]]);
-            }
-        }
-    } catch (Exception $e) {
-        error_log("Student attendance batch migration failed: " . $e->getMessage());
+    } catch (PDOException $e) {
+        error_log("Unambiguous legacy attendance ID migration failed: " . $e->getMessage());
     }
 }
 
