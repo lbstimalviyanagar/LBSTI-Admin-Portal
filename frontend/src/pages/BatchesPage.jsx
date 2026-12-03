@@ -3,9 +3,6 @@ import api from '../services/api';
 import Icon from '../components/Icons';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from '../components/SortableHeader';
-import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-
-const BATCH_CHART_COLORS = ['#2563eb', '#16a34a', '#f59e0b', '#9333ea', '#0891b2', '#e11d48', '#4f46e5', '#65a30d'];
 
 /**
  * Parses any time slot string into minutes from midnight (0 - 1439).
@@ -64,6 +61,13 @@ function getBatchStudentCount(batch) {
 
   const count = Number(batch?.student_count ?? batch?.studentCount);
   return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+}
+
+function getBatchStudentRoster(batch) {
+  return String(batch?.students || '')
+    .split(/[\r\n,]+/)
+    .map(student => student.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
 }
 
 export default function BatchesPage({ user, users = [], enrollments = [], enquiries = [], onToast }) {
@@ -403,19 +407,6 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     return sortBatches(filteredBatches, batchCustomGetters);
   }, [filteredBatches, batchSortKey, sortBatches, batchCustomGetters]);
 
-  const batchEnrollmentStats = useMemo(() => {
-    const data = batches.map(batch => ({
-      id: batch.id,
-      batch: batch.batch_name || batch.topic || batch.course_name || `Batch ${batch.id}`,
-      course: batch.course_name || '',
-      students: Math.max(0, Number(batch.student_count) || 0)
-    }));
-    const total = data.reduce((sum, batch) => sum + batch.students, 0);
-    const highest = data.reduce((best, batch) => !best || batch.students > best.students ? batch : best, null);
-    const lowest = data.reduce((best, batch) => !best || batch.students < best.students ? batch : best, null);
-    return { data, total, highest, lowest };
-  }, [batches]);
-
   const statusCounts = useMemo(() => batches.reduce((counts, batch) => {
     const status = String(batch.status || '').trim().toLowerCase();
     if (status === 'ongoing') counts.ongoing += 1;
@@ -424,49 +415,54 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     return counts;
   }, { ongoing: 0, upcoming: 0, completed: 0 }), [batches]);
 
-  const teacherBatchStats = useMemo(() => {
+  const teacherCards = useMemo(() => {
     const teacherRows = new Map();
-    const batchSeries = new Map();
 
     filteredBatches.forEach((batch, index) => {
-      const batchId = String(batch.id ?? index).replace(/[^a-zA-Z0-9_]/g, '_');
-      const batchKey = `batch_${batchId}`;
-      const batchName = batch.batch_name || batch.topic || `Batch ${batch.id ?? index + 1}`;
-      const courseName = String(batch.course_name || '').trim();
-      const batchLabel = courseName && batchName.trim().toLowerCase() !== courseName.toLowerCase()
-        ? `${batchName} · ${courseName}`
-        : batchName;
-      if (!batchSeries.has(batchKey)) {
-        batchSeries.set(batchKey, { key: batchKey, label: batchLabel });
-      }
-
-      const hasAssignedTeacher = Number(batch.instructor_id) > 0;
-      const assignedUser = hasAssignedTeacher
-        ? users.find(person => Number(person.id) === Number(batch.instructor_id))
-        : null;
+      const instructorId = Number(batch.instructor_id);
+      if (!Number.isFinite(instructorId) || instructorId <= 0) return;
+      const assignedUser = users.find(person => Number(person.id) === instructorId);
       const teacherName = String(
         batch.instructor_name ||
         assignedUser?.fullName ||
         assignedUser?.full_name ||
         assignedUser?.username ||
-        (hasAssignedTeacher ? `Teacher ${batch.instructor_id}` : 'Unassigned')
+        `Teacher ${instructorId}`
       ).trim();
-      const teacherKey = hasAssignedTeacher
-        ? `id:${batch.instructor_id}`
-        : `name:${teacherName.toLowerCase()}`;
+      const teacherKey = `id:${instructorId}`;
       if (!teacherRows.has(teacherKey)) {
-        teacherRows.set(teacherKey, { teacher: teacherName });
+        teacherRows.set(teacherKey, {
+          id: instructorId,
+          teacher: teacherName,
+          batches: new Set(),
+          students: new Set(),
+          courses: new Set(),
+          topics: new Set(),
+          batchesWithoutRoster: 0
+        });
       }
-      teacherRows.get(teacherKey)[batchKey] = getBatchStudentCount(batch);
+      const row = teacherRows.get(teacherKey);
+      row.batches.add(String(batch.id ?? index));
+      const roster = getBatchStudentRoster(batch);
+      if (roster.length === 0 && getBatchStudentCount(batch) > 0) {
+        row.batchesWithoutRoster += 1;
+      }
+      roster.forEach(student => row.students.add(student.toLocaleLowerCase()));
+      const course = String(batch.course_name || '').trim();
+      const topic = String(batch.topic || '').trim();
+      if (course) row.courses.add(course);
+      if (topic) row.topics.add(topic);
     });
 
-    const data = Array.from(teacherRows.values())
+    return Array.from(teacherRows.values())
+      .map(row => ({
+        ...row,
+        batches: row.batches.size,
+        students: row.students.size,
+        courses: Array.from(row.courses).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })),
+        topics: Array.from(row.topics).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+      }))
       .sort((a, b) => a.teacher.localeCompare(b.teacher, undefined, { sensitivity: 'base' }));
-    const series = Array.from(batchSeries.values()).map((batch, index) => ({
-      ...batch,
-      color: BATCH_CHART_COLORS[index % BATCH_CHART_COLORS.length]
-    }));
-    return { data, series };
   }, [filteredBatches, users]);
 
   const clearFilters = () => {
@@ -760,67 +756,64 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
       <div className="card section" style={{ margin: '0 0 1.25rem', padding: '1.1rem 1.25rem' }}>
         <div style={{ marginBottom: '1rem' }}>
-          <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Teacher-wise Students by Batch</h3>
+          <h3 style={{ margin: 0, fontSize: '1.05rem' }}>Teacher Overview</h3>
           <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: '0.84rem' }}>
-            Student totals grouped by assigned teacher and their batches. The chart follows the selected filters and refreshes with batch data.
+            Unique students, assigned batches, and courses or topics for each teacher. Results follow the selected filters.
           </p>
         </div>
         {loading && batches.length === 0 ? (
-          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>Loading batch statistics...</div>
+          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>Loading teacher data...</div>
         ) : batches.length === 0 ? (
-          <div style={{ padding: '1.25rem', textAlign: 'center', color: 'var(--muted)' }}>No batch enrollment data is available yet.</div>
+          <div style={{ padding: '1.25rem', textAlign: 'center', color: 'var(--muted)' }}>No batch data is available yet.</div>
+        ) : teacherCards.length === 0 ? (
+          <div style={{ padding: '1.25rem', textAlign: 'center', color: 'var(--muted)' }}>
+            No assigned teacher data matches the selected filters.
+          </div>
         ) : (
-          <>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginBottom: '1rem' }}>
-              {[
-                { label: 'Total students across batches', value: batchEnrollmentStats.total, detail: `${batches.length} batches` },
-                { label: 'Highest-enrolled batch', value: batchEnrollmentStats.highest?.students ?? 0, detail: batchEnrollmentStats.highest?.batch || '—' },
-                { label: 'Lowest-enrolled batch', value: batchEnrollmentStats.lowest?.students ?? 0, detail: batchEnrollmentStats.lowest?.batch || '—' }
-              ].map(stat => (
-                <div key={stat.label} style={{ border: '1px solid var(--line)', borderRadius: '9px', padding: '12px 14px', background: 'var(--card)' }}>
-                  <div style={{ color: 'var(--muted)', fontSize: '0.78rem', marginBottom: '5px' }}>{stat.label}</div>
-                  <div style={{ color: '#0f172a', fontWeight: 700, fontSize: '1.35rem', lineHeight: 1.25 }}>{stat.value}</div>
-                  <div title={stat.detail} style={{ color: '#475569', fontSize: '0.8rem', marginTop: '3px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{stat.detail}</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 250px), 1fr))', gap: '12px' }}>
+            {teacherCards.map(teacher => (
+              <article
+                key={teacher.id}
+                style={{
+                  minWidth: 0,
+                  border: '1px solid var(--line)',
+                  borderRadius: '9px',
+                  padding: '14px',
+                  background: 'var(--card)'
+                }}
+              >
+                <h4 style={{ margin: '0 0 12px', color: '#0f172a', fontSize: '1rem', overflowWrap: 'anywhere' }}>
+                  {teacher.teacher}
+                </h4>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px', marginBottom: '12px' }}>
+                  {[
+                    { label: 'Total students', value: teacher.students },
+                    { label: 'Total batches', value: teacher.batches }
+                  ].map(stat => (
+                    <div key={stat.label} style={{ minWidth: 0, borderRadius: '7px', padding: '10px', background: 'var(--bg, #f8fafc)' }}>
+                      <div style={{ color: 'var(--muted)', fontSize: '0.76rem' }}>{stat.label}</div>
+                      <div style={{ marginTop: '3px', color: '#0f172a', fontWeight: 700, fontSize: '1.25rem' }}>{stat.value}</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            {teacherBatchStats.data.length === 0 ? (
-              <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>
-                No teacher batch data matches the selected filters.
-              </div>
-            ) : (
-              <div aria-label="Students per teacher, categorized by batch" role="img" style={{ width: '100%', overflowX: 'auto', overflowY: 'hidden' }}>
-                <div style={{ width: `max(100%, ${teacherBatchStats.data.length * 150}px)`, height: 430 }}>
-                  <ResponsiveContainer>
-                    <BarChart data={teacherBatchStats.data} margin={{ top: 12, right: 20, left: 4, bottom: 18 }} barCategoryGap="28%">
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis
-                        dataKey="teacher"
-                        interval={0}
-                        tick={{ fontSize: 12 }}
-                        tickFormatter={value => String(value).length > 18 ? `${String(value).slice(0, 17)}…` : value}
-                      />
-                      <YAxis allowDecimals={false} width={44} />
-                      <Tooltip
-                        formatter={(value, name) => [value, name]}
-                        labelFormatter={label => `Teacher: ${label}`}
-                      />
-                      <Legend height={72} wrapperStyle={{ fontSize: '0.78rem' }} />
-                      {teacherBatchStats.series.map(batch => (
-                        <Bar
-                          key={batch.key}
-                          dataKey={batch.key}
-                          name={batch.label}
-                          stackId="students"
-                          fill={batch.color}
-                        />
-                      ))}
-                    </BarChart>
-                  </ResponsiveContainer>
+                <div style={{ display: 'grid', gap: '8px', fontSize: '0.82rem', overflowWrap: 'anywhere' }}>
+                  <div>
+                    <strong style={{ color: '#334155' }}>Courses: </strong>
+                    <span style={{ color: 'var(--muted)' }}>{teacher.courses.join(', ') || 'None'}</span>
+                  </div>
+                  <div>
+                    <strong style={{ color: '#334155' }}>Topics: </strong>
+                    <span style={{ color: 'var(--muted)' }}>{teacher.topics.join(', ') || 'None'}</span>
+                  </div>
                 </div>
-              </div>
-            )}
-          </>
+                {teacher.batchesWithoutRoster > 0 && (
+                  <p style={{ margin: '10px 0 0', color: 'var(--muted)', fontSize: '0.75rem' }}>
+                    {teacher.batchesWithoutRoster} assigned {teacher.batchesWithoutRoster === 1 ? 'batch has' : 'batches have'} no student roster; only identifiable roster entries are counted.
+                  </p>
+                )}
+              </article>
+            ))}
+          </div>
         )}
       </div>
 
