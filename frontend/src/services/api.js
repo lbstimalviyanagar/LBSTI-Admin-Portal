@@ -374,6 +374,12 @@ export const api = {
       body: JSON.stringify(data)
     });
   },
+  async updateStudentBatchAssignment(id, batchId) {
+    return request(`/students/${id}/batch-assignment`, {
+      method: "PATCH",
+      body: { batchId }
+    });
+  },
   async deleteStudent(id) {
     return request(`/students/${id}`, { method: "DELETE" });
   },

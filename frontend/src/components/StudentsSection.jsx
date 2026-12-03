@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Icon from "./Icons";
 import DateRangeFilter from "./DateRangeFilter";
 import api from "../services/api";
@@ -11,7 +11,7 @@ import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, B
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#d0ed57', '#a4de6c'];
 const STATUS_COLORS = { "Active": "#0088FE", "Completed": "#00C49F", "Dropped": "#FF8042" };
 
-export default function StudentsSection({ students = [], enrollments = [], loading, onRefresh, onToast }) {
+export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast }) {
   const [tab, setTab] = useState("dashboard");
   const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
   const [summaryDateRange, setSummaryDateRange] = useState("month");
@@ -19,7 +19,27 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
   const [summaryCustomTo, setSummaryCustomTo] = useState("");
   const addToast = onToast || (() => {});
   const { width: windowWidth, isMobile } = useResponsive();
+  const isAdmin = String(user?.role || "").toLowerCase() === "admin";
   const [courseInsightsMode, setCourseInsightsMode] = useState('auto'); // 'auto' | 'bars' (horizontal rows) | 'columns' (vertical bars)
+  const [batchOptions, setBatchOptions] = useState([]);
+  const [batchOptionsError, setBatchOptionsError] = useState("");
+  const [editingBatchAssignment, setEditingBatchAssignment] = useState(null);
+  const [savingBatchAssignment, setSavingBatchAssignment] = useState(false);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let isMounted = true;
+    api.getBatches()
+      .then(data => {
+        if (isMounted) setBatchOptions(data);
+      })
+      .catch(error => {
+        if (isMounted) {
+          setBatchOptionsError(error.message || "Couldn't load batches for assignment.");
+        }
+      });
+    return () => { isMounted = false; };
+  }, [isAdmin]);
 
   // Search state for Students List tab
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
@@ -344,6 +364,22 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
       onRefresh();
     } catch (err) {
       addToast(err.message || "Failed to update student.", true);
+    }
+  };
+
+  const handleUpdateBatchAssignment = async (studentId) => {
+    if (!editingBatchAssignment || Number(editingBatchAssignment.studentId) !== Number(studentId)) return;
+    setSavingBatchAssignment(true);
+    try {
+      const batchId = editingBatchAssignment.batchId || null;
+      await api.updateStudentBatchAssignment(studentId, batchId);
+      addToast("Student batch assignment updated.");
+      setEditingBatchAssignment(null);
+      await onRefresh();
+    } catch (err) {
+      addToast(err.message || "Failed to update student batch assignment.", true);
+    } finally {
+      setSavingBatchAssignment(false);
     }
   };
 
@@ -953,6 +989,15 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
             </div>
           </div>
 
+          {batchOptionsError && (
+            <div className="banner" role="alert" style={{ margin: "12px 0" }}>
+              <div>
+                <b>Batch assignments unavailable</b>
+                <span>{batchOptionsError}</span>
+              </div>
+            </div>
+          )}
+
           <div className="tbl-scroll">
             <table className="mobile-card-stack">
               <thead>
@@ -963,7 +1008,8 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                   <SortableTh colKey="phone" label="Phone" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="email" label="Email" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th scope="col">Course Name</th>
-                  <th scope="col">Faculty</th>
+                  <th scope="col">Faculty Name &amp; ID</th>
+                  <th scope="col">Batch Timing</th>
                   <SortableTh colKey="remarks" label="Remarks" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th>Actions</th>
@@ -972,7 +1018,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
               <tbody>
                 {sortedStudents.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="10" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                    <td colSpan="11" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       {studentSearchQuery ? (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                           <span>No students found matching "{studentSearchQuery}".</span>
@@ -996,11 +1042,14 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                     const faculty = [...(details?.faculty || [])];
                     const fallbackFaculty = st.facultyName || st.faculty || st.instructorName || st.assignedFaculty;
                     if (!faculty.length && fallbackFaculty) faculty.push(String(fallbackFaculty));
+                    const assignedBatch = st.assignedBatch;
+                    const facultyName = assignedBatch?.facultyName || faculty.join(", ");
+                    const isEditingAssignment = editingBatchAssignment?.studentId === st.id;
 
                     return (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
-                          <td colSpan="10" className="mobile-edit-row">
+                          <td colSpan="11" className="mobile-edit-row">
                             <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                               <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
                               <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
@@ -1020,7 +1069,73 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                             <td data-label="Phone">{st.phone || "–"}</td>
                             <td data-label="Email">{st.email || "–"}</td>
                             <td data-label="Course Name">{courses.length ? courses.join(", ") : "–"}</td>
-                            <td data-label="Faculty">{faculty.length ? faculty.join(", ") : "–"}</td>
+                            <td data-label="Faculty Name & ID">
+                              <div style={{ minWidth: 0 }}>
+                                <div>{facultyName || "–"}</div>
+                                <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                  Faculty ID: {assignedBatch?.facultyCode || "–"}
+                                </small>
+                                {st.batchAssignmentConflict && (
+                                  <small style={{ display: "block", color: "#a16207", marginTop: "4px" }}>
+                                    Multiple existing batch matches. Select the correct batch.
+                                  </small>
+                                )}
+                                {isEditingAssignment && (
+                                  <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                                  <select
+                                    className="select"
+                                    aria-label={`Assign batch to ${st.name}`}
+                                    value={editingBatchAssignment.batchId}
+                                    onChange={event => setEditingBatchAssignment({
+                                      ...editingBatchAssignment,
+                                      batchId: event.target.value
+                                    })}
+                                    disabled={savingBatchAssignment || Boolean(batchOptionsError)}
+                                  >
+                                    <option value="">No batch assigned</option>
+                                    {batchOptions.map(batch => {
+                                      const batchName = batch.batch_name || batch.topic || batch.course_name || `Batch ${batch.id}`;
+                                      const description = [batchName, batch.course_name, batch.batch_time, batch.instructor_name]
+                                        .filter(Boolean)
+                                        .join(" · ");
+                                      return <option key={batch.id} value={String(batch.id)}>{description}</option>;
+                                    })}
+                                  </select>
+                                  <small style={{ color: "var(--muted)" }}>
+                                    Faculty and timing follow the selected batch. Edit those details in Batches.
+                                  </small>
+                                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                    <button
+                                      className="btn primary sm"
+                                      type="button"
+                                      disabled={savingBatchAssignment || Boolean(batchOptionsError)}
+                                      onClick={() => handleUpdateBatchAssignment(st.id)}
+                                    >
+                                      {savingBatchAssignment ? "Saving..." : "Save"}
+                                    </button>
+                                    <button
+                                      className="btn sm"
+                                      type="button"
+                                      disabled={savingBatchAssignment}
+                                      onClick={() => setEditingBatchAssignment(null)}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                            <td data-label="Batch Timing">
+                              <div style={{ minWidth: 0 }}>
+                                <div>{assignedBatch?.batchTime || "–"}</div>
+                                {assignedBatch?.name && (
+                                  <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                    {assignedBatch.name}
+                                  </small>
+                                )}
+                              </div>
+                            </td>
                             <td data-label="Remarks">{st.remarks || "–"}</td>
                             <td data-label="Status">
                               <span className="pill" style={{
@@ -1032,7 +1147,23 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                             </td>
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
+                                <button className="btn sm" onClick={() => {
+                                  setEditingBatchAssignment(null);
+                                  setEditingStudent(st);
+                                }}>Edit</button>
+                                {isAdmin && (
+                                  <button
+                                    className="btn sm"
+                                    type="button"
+                                    disabled={savingBatchAssignment}
+                                    onClick={() => setEditingBatchAssignment({
+                                      studentId: st.id,
+                                      batchId: String(assignedBatch?.id || "")
+                                    })}
+                                  >
+                                    {st.batchAssignmentExplicit || assignedBatch ? "Change batch" : "Assign batch"}
+                                  </button>
+                                )}
                                 <button
                                   className={`btn sm ${String(st.status || "Active").toLowerCase() === "inactive" ? "primary" : ""}`}
                                   type="button"

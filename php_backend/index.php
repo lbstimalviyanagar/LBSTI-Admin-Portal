@@ -308,6 +308,14 @@ if ($route === 'auth/login') {
     $parts = explode("/", $route);
     $id = isset($parts[1]) ? $parts[1] : null;
     if ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
+    elseif (count($parts) === 3 && $parts[2] === "batch-assignment" && ($method === "PUT" || $method === "PATCH")) {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can change student batch assignments."]);
+        } else {
+            updateStudentBatchAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+        }
+    }
     elseif ($method === "GET") getStudents($pdo);
     elseif ($method === "POST") createStudent($pdo, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateStudent($pdo, $id, $body);

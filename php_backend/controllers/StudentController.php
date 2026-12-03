@@ -16,14 +16,156 @@ function normalizeStudent($row) {
     ];
 }
 
+function formatStudentListFacultyCode($facultyId) {
+    return 'STF-' . str_pad((string)(int)$facultyId, 5, '0', STR_PAD_LEFT);
+}
+
+function normalizeStudentBatch($batch) {
+    if (!$batch) return null;
+    $facultyId = (int)($batch['instructor_id'] ?? 0);
+    return [
+        "id" => (int)$batch["id"],
+        "name" => $batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]),
+        "courseName" => $batch["course_name"],
+        "topic" => $batch["topic"],
+        "batchTime" => $batch["batch_time"],
+        "facultyId" => $facultyId > 0 ? $facultyId : null,
+        "facultyCode" => $facultyId > 0 ? formatStudentListFacultyCode($facultyId) : null,
+        "facultyName" => $batch["instructor_name"] ?: ($batch["instructor_username"] ?? null)
+    ];
+}
+
+function studentRosterContains($roster, $student, $uniqueName) {
+    $tokens = array_filter(array_map(function($value) {
+        return strtolower(trim($value));
+    }, preg_split('/[\r\n,]+/', (string)$roster)));
+    $studentId = strtolower(trim((string)($student["student_id"] ?? "")));
+    $recordId = (string)($student["id"] ?? "");
+    $name = strtolower(trim((string)($student["name"] ?? "")));
+
+    foreach ($tokens as $token) {
+        if ($token === $studentId || $token === $recordId) return true;
+    }
+
+    return $uniqueName && $name !== "" && in_array($name, $tokens, true);
+}
+
 function getStudents($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
-    $stmt = $pdo->query("SELECT * FROM students ORDER BY created_at DESC");
-    $data = [];
-    while ($row = $stmt->fetch()) {
-        $data[] = normalizeStudent($row);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
+
+    $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+    $batches = $pdo->query("
+        SELECT b.id, b.batch_name, b.batch_time, b.instructor_id, b.course_name, b.topic, b.students,
+               u.full_name AS instructor_name, u.username AS instructor_username
+        FROM institute_batches b
+        LEFT JOIN portal_users u ON u.id = b.instructor_id
+        ORDER BY b.id ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $assignmentRows = $pdo->query("
+        SELECT student_record_id, batch_id
+        FROM student_batch_assignments
+    ")->fetchAll(PDO::FETCH_ASSOC);
+
+    $assignments = [];
+    foreach ($assignmentRows as $assignment) {
+        $assignments[(string)$assignment["student_record_id"]] = $assignment["batch_id"];
     }
+
+    $batchesById = [];
+    foreach ($batches as $batch) {
+        $batchesById[(string)$batch["id"]] = $batch;
+    }
+
+    $nameCounts = [];
+    foreach ($students as $student) {
+        $name = strtolower(trim((string)$student["name"]));
+        if ($name !== "") $nameCounts[$name] = ($nameCounts[$name] ?? 0) + 1;
+    }
+
+    $data = [];
+    foreach ($students as $student) {
+        $recordId = (string)$student["id"];
+        $hasExplicitAssignment = array_key_exists($recordId, $assignments);
+        $matches = [];
+
+        if ($hasExplicitAssignment) {
+            $batchId = $assignments[$recordId];
+            if ($batchId !== null && isset($batchesById[(string)$batchId])) {
+                $matches[] = $batchesById[(string)$batchId];
+            }
+        } else {
+            $name = strtolower(trim((string)$student["name"]));
+            $uniqueName = $name !== "" && ($nameCounts[$name] ?? 0) === 1;
+            foreach ($batches as $batch) {
+                if (studentRosterContains($batch["students"] ?? "", $student, $uniqueName)) {
+                    $matches[] = $batch;
+                }
+            }
+        }
+
+        $normalized = normalizeStudent($student);
+        $normalized["assignedBatch"] = count($matches) === 1 ? normalizeStudentBatch($matches[0]) : null;
+        $normalized["batchAssignmentConflict"] = !$hasExplicitAssignment && count($matches) > 1;
+        $normalized["batchAssignmentExplicit"] = $hasExplicitAssignment;
+        $data[] = $normalized;
+    }
+
     echo json_encode($data);
+}
+
+function updateStudentBatchAssignment($pdo, $studentId, $body, $user) {
+    ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
+
+    $studentRecordId = filter_var($studentId, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
+    if ($studentRecordId === false) {
+        http_response_code(400);
+        echo json_encode(["message" => "A valid student record ID is required."]);
+        return;
+    }
+
+    $studentStmt = $pdo->prepare("SELECT id FROM students WHERE id = ? LIMIT 1");
+    $studentStmt->execute([$studentRecordId]);
+    if (!$studentStmt->fetchColumn()) {
+        http_response_code(404);
+        echo json_encode(["message" => "Student not found."]);
+        return;
+    }
+
+    $rawBatchId = $body["batchId"] ?? $body["batch_id"] ?? null;
+    $batchId = null;
+    if ($rawBatchId !== null && $rawBatchId !== "") {
+        $validatedBatchId = filter_var($rawBatchId, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
+        if ($validatedBatchId === false) {
+            http_response_code(400);
+            echo json_encode(["message" => "A valid batch ID or an empty assignment is required."]);
+            return;
+        }
+        $batchId = $validatedBatchId;
+        $batchStmt = $pdo->prepare("SELECT id FROM institute_batches WHERE id = ? LIMIT 1");
+        $batchStmt->execute([$batchId]);
+        if (!$batchStmt->fetchColumn()) {
+            http_response_code(404);
+            echo json_encode(["message" => "Batch not found."]);
+            return;
+        }
+    }
+
+    $updatedBy = !empty($user["sub"]) ? (int)$user["sub"] : null;
+    $stmt = $pdo->prepare("
+        INSERT INTO student_batch_assignments (student_record_id, batch_id, updated_by)
+        VALUES (?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            batch_id = VALUES(batch_id),
+            updated_by = VALUES(updated_by),
+            updated_at = CURRENT_TIMESTAMP
+    ");
+    $stmt->execute([$studentRecordId, $batchId, $updatedBy]);
+
+    echo json_encode(["message" => "Student batch assignment updated."]);
 }
 
 function ensureStudentsAndEnrollmentsTables($pdo) {

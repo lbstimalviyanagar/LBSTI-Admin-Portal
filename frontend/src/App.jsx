@@ -719,6 +719,7 @@ export default function App() {
             <StudentsPage
               students={students}
               enrollments={enrollments}
+              user={user}
               loading={loading}
               onRefresh={loadData}
               onToast={addToast}
