@@ -23,6 +23,45 @@ function normalizeEnrollmentStatus(status) {
   return canonicalStatuses[value.toLowerCase()] || value;
 }
 
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        field += character;
+      }
+    } else if (character === '"' && field === "") {
+      quoted = true;
+    } else if (character === ",") {
+      row.push(field);
+      field = "";
+    } else if (character === "\n" || character === "\r") {
+      row.push(field);
+      if (row.some(value => value.trim())) rows.push(row);
+      row = [];
+      field = "";
+      if (character === "\r" && text[index + 1] === "\n") index += 1;
+    } else {
+      field += character;
+    }
+  }
+
+  if (quoted) throw new Error("CSV contains an unclosed quoted field.");
+  row.push(field);
+  if (row.some(value => value.trim())) rows.push(row);
+  return rows;
+}
+
 export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast }) {
   const [tab, setTab] = useState("dashboard");
   const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
@@ -37,6 +76,10 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [batchOptionsError, setBatchOptionsError] = useState("");
   const [editingBatchAssignment, setEditingBatchAssignment] = useState(null);
   const [savingBatchAssignment, setSavingBatchAssignment] = useState(false);
+  const [facultyOptions, setFacultyOptions] = useState([]);
+  const [facultyOptionsError, setFacultyOptionsError] = useState("");
+  const [editingEnrollmentAssignment, setEditingEnrollmentAssignment] = useState(null);
+  const [savingEnrollmentAssignment, setSavingEnrollmentAssignment] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -50,6 +93,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
           setBatchOptionsError(error.message || "Couldn't load batches for assignment.");
         }
       });
+    return () => { isMounted = false; };
+  }, [isAdmin]);
+
+  useEffect(() => {
+      if (!isAdmin) return undefined;
+      let isMounted = true;
+      api.getUsers()
+        .then(users => {
+          if (isMounted) {
+            setFacultyOptions(users.filter(account =>
+              account.isActive && ["teacher", "faculty"].includes(String(account.role || "").toLowerCase())
+            ));
+          }
+        })
+        .catch(error => {
+          if (isMounted) setFacultyOptionsError(error.message || "Couldn't load faculty for schedule assignments.");
+        });
     return () => { isMounted = false; };
   }, [isAdmin]);
 
@@ -115,11 +175,20 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     enrollments.forEach(enrollment => {
       const id = String(enrollment.studentId || "").trim().toLowerCase();
       if (!id) return;
-      const current = details.get(id) || { courses: new Set(), faculty: new Set() };
+      const current = details.get(id) || { courses: new Set(), faculty: new Set(), enrollmentRows: [] };
       if (enrollment.course) current.courses.add(String(enrollment.course).trim());
       const facultyName = enrollment.facultyName || enrollment.faculty ||
-        enrollment.instructorName || enrollment.assignedFaculty || enrollment.assignedTo;
+        enrollment.instructorName || enrollment.assignedFacultyName || enrollment.assignedFaculty || enrollment.assignedTo;
       if (facultyName) current.faculty.add(String(facultyName).trim());
+      current.enrollmentRows.push({
+        id: enrollment.id,
+        enrollmentId: enrollment.enrollmentId,
+        course: enrollment.course,
+        assignedFacultyId: enrollment.assignedFacultyId,
+        assignedFacultyName: enrollment.assignedFacultyName,
+        assignedFacultyCode: enrollment.assignedFacultyCode,
+        assignedBatchTime: enrollment.assignedBatchTime
+      });
       details.set(id, current);
     });
     return details;
@@ -396,6 +465,25 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     }
   };
 
+  const handleUpdateEnrollmentScheduleAssignment = async (enrollmentRecordId) => {
+    if (!editingEnrollmentAssignment) return;
+    setSavingEnrollmentAssignment(true);
+    try {
+      await api.updateEnrollmentScheduleAssignment(
+        enrollmentRecordId,
+        editingEnrollmentAssignment.facultyId,
+        editingEnrollmentAssignment.batchTime
+      );
+      addToast("Enrollment faculty and timing updated.");
+      setEditingEnrollmentAssignment(null);
+      await onRefresh();
+    } catch (err) {
+      addToast(err.message || "Failed to update enrollment faculty and timing.", true);
+    } finally {
+      setSavingEnrollmentAssignment(false);
+    }
+  };
+
   const handleToggleStudentStatus = async (student) => {
     const currentStatus = String(student.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active";
     const nextStatus = currentStatus === "Active" ? "Inactive" : "Active";
@@ -500,6 +588,44 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         onRefresh();
       } catch (err) {
         addToast("Error importing CSV: " + err.message, true);
+      } finally {
+        setImporting(false);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const handleImportScheduleCSV = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setImporting(true);
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const rows = parseCsvRows(String(event.target.result || ""));
+        if (rows.length < 2) throw new Error("File is empty or missing data rows.");
+        const headers = rows[0].map(value => value.replace(/^\uFEFF/, "").trim().toLowerCase());
+        const enrollmentColumn = headers.indexOf("reg");
+        const timeColumn = headers.indexOf("time");
+        const facultyColumn = headers.indexOf("faculty");
+        if (enrollmentColumn < 0 || timeColumn < 0 || facultyColumn < 0) {
+          throw new Error("CSV must include REG, TIME, and FACULTY columns.");
+        }
+
+        const assignments = rows.slice(1).map(row => ({
+          enrollmentId: String(row[enrollmentColumn] || "").trim(),
+          batchTime: String(row[timeColumn] || "").trim(),
+          facultyName: String(row[facultyColumn] || "").trim()
+        })).filter(row => row.enrollmentId || row.batchTime || row.facultyName);
+        if (!assignments.length) throw new Error("No schedule rows were found in the CSV.");
+
+        const result = await api.importEnrollmentScheduleAssignments(assignments);
+        addToast(result?.message || `Imported schedule assignments for ${result?.successCount || 0} enrollments.`, (result?.skippedCount || 0) > 0);
+        await onRefresh();
+      } catch (err) {
+        addToast(`Error importing schedule CSV: ${err.message}`, true);
       } finally {
         setImporting(false);
       }
@@ -999,6 +1125,20 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <button className="btn primary" onClick={() => document.getElementById("import-students").click()} disabled={importing}>
                 <span className="ic"><Icon name="upload" size={16} /></span> Import CSV
               </button>
+              {isAdmin && (
+                <>
+                  <input type="file" id="import-enrollment-schedules" style={{display: "none"}} accept=".csv" onChange={handleImportScheduleCSV} />
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => document.getElementById("import-enrollment-schedules").click()}
+                    disabled={importing}
+                    title="Import REG, TIME, and FACULTY from the schedule sheet"
+                  >
+                    <span className="ic"><Icon name="upload" size={16} /></span> Import Batch Timings
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -1007,6 +1147,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <div>
                 <b>Batch assignments unavailable</b>
                 <span>{batchOptionsError}</span>
+              </div>
+            </div>
+          )}
+          {facultyOptionsError && (
+            <div className="banner" role="alert" style={{ margin: "12px 0" }}>
+              <div>
+                <b>Faculty assignments unavailable</b>
+                <span>{facultyOptionsError}</span>
               </div>
             </div>
           )}
@@ -1055,6 +1203,10 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                     const faculty = [...(details?.faculty || [])];
                     const fallbackFaculty = st.facultyName || st.faculty || st.instructorName || st.assignedFaculty;
                     if (!faculty.length && fallbackFaculty) faculty.push(String(fallbackFaculty));
+                    const enrollmentRows = details?.enrollmentRows || [];
+                    const hasEnrollmentAssignments = enrollmentRows.some(enrollment =>
+                      enrollment.assignedFacultyName || enrollment.assignedBatchTime
+                    );
                     const assignedBatch = st.assignedBatch;
                     const facultyName = assignedBatch?.facultyName || faculty.join(", ");
                     const isEditingAssignment = editingBatchAssignment?.studentId === st.id;
@@ -1081,19 +1233,113 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             <td data-label="Guardian Name">{st.guardianName || "–"}</td>
                             <td data-label="Phone">{st.phone || "–"}</td>
                             <td data-label="Email">{st.email || "–"}</td>
-                            <td data-label="Course Name">{courses.length ? courses.join(", ") : "–"}</td>
+                            <td data-label="Course Name">
+                              {hasEnrollmentAssignments ? (
+                                <div style={{ display: "grid", gap: "6px" }}>
+                                  {enrollmentRows.map(enrollment => (
+                                    <div key={enrollment.id}>
+                                      {enrollment.course || enrollment.enrollmentId || "–"}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : courses.length ? courses.join(", ") : "–"}
+                            </td>
                             <td data-label="Faculty Name & ID">
                               <div style={{ minWidth: 0 }}>
-                                <div>{facultyName || "–"}</div>
-                                <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                  Faculty ID: {assignedBatch?.facultyCode || "–"}
-                                </small>
-                                {st.batchAssignmentConflict && (
+                                {hasEnrollmentAssignments ? (
+                                  <div style={{ display: "grid", gap: "8px" }}>
+                                    {enrollmentRows.map(enrollment => {
+                                      const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === enrollment.id;
+                                      return (
+                                        <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+                                          <div>{enrollment.assignedFacultyName || "–"}</div>
+                                          <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                            Faculty ID: {enrollment.assignedFacultyCode || "–"}
+                                          </small>
+                                          {isAdmin && (
+                                            <button
+                                              className="btn sm"
+                                              type="button"
+                                              style={{ marginTop: "5px" }}
+                                              disabled={savingEnrollmentAssignment}
+                                              onClick={() => setEditingEnrollmentAssignment({
+                                                enrollmentRecordId: enrollment.id,
+                                                facultyId: String(enrollment.assignedFacultyId || ""),
+                                                batchTime: enrollment.assignedBatchTime || ""
+                                              })}
+                                            >
+                                              {enrollment.assignedFacultyId || enrollment.assignedBatchTime ? "Edit assignment" : "Assign faculty"}
+                                            </button>
+                                          )}
+                                          {isEditingSchedule && (
+                                            <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                                              <select
+                                                className="select"
+                                                aria-label={`Assign faculty to enrollment ${enrollment.enrollmentId}`}
+                                                value={editingEnrollmentAssignment.facultyId}
+                                                onChange={event => setEditingEnrollmentAssignment({
+                                                  ...editingEnrollmentAssignment,
+                                                  facultyId: event.target.value
+                                                })}
+                                                disabled={savingEnrollmentAssignment || Boolean(facultyOptionsError)}
+                                              >
+                                                <option value="">Select faculty</option>
+                                                {facultyOptions.map(account => (
+                                                  <option key={account.id} value={String(account.id)}>
+                                                    {account.fullName || account.username}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <input
+                                                className="input"
+                                                aria-label={`Batch time for enrollment ${enrollment.enrollmentId}`}
+                                                value={editingEnrollmentAssignment.batchTime}
+                                                onChange={event => setEditingEnrollmentAssignment({
+                                                  ...editingEnrollmentAssignment,
+                                                  batchTime: event.target.value
+                                                })}
+                                                placeholder="Batch time from sheet"
+                                                maxLength={100}
+                                                disabled={savingEnrollmentAssignment}
+                                              />
+                                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                                <button
+                                                  className="btn primary sm"
+                                                  type="button"
+                                                  disabled={savingEnrollmentAssignment || !editingEnrollmentAssignment.facultyId || !editingEnrollmentAssignment.batchTime.trim() || Boolean(facultyOptionsError)}
+                                                  onClick={() => handleUpdateEnrollmentScheduleAssignment(enrollment.id)}
+                                                >
+                                                  {savingEnrollmentAssignment ? "Saving..." : "Save"}
+                                                </button>
+                                                <button
+                                                  className="btn sm"
+                                                  type="button"
+                                                  disabled={savingEnrollmentAssignment}
+                                                  onClick={() => setEditingEnrollmentAssignment(null)}
+                                                >
+                                                  Cancel
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div>{facultyName || "–"}</div>
+                                    <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                      Faculty ID: {assignedBatch?.facultyCode || "–"}
+                                    </small>
+                                  </>
+                                )}
+                                {!hasEnrollmentAssignments && st.batchAssignmentConflict && (
                                   <small style={{ display: "block", color: "#a16207", marginTop: "4px" }}>
                                     Multiple existing batch matches. Select the correct batch.
                                   </small>
                                 )}
-                                {isEditingAssignment && (
+                                {isEditingAssignment && !hasEnrollmentAssignments && (
                                   <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
                                   <select
                                     className="select"
@@ -1141,11 +1387,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Batch Timing">
                               <div style={{ minWidth: 0 }}>
-                                <div>{assignedBatch?.batchTime || "–"}</div>
-                                {assignedBatch?.name && (
-                                  <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                    {assignedBatch.name}
-                                  </small>
+                                {hasEnrollmentAssignments ? (
+                                  <div style={{ display: "grid", gap: "8px" }}>
+                                    {enrollmentRows.map(enrollment => (
+                                      <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+                                        {enrollment.assignedBatchTime || "–"}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div>{assignedBatch?.batchTime || "–"}</div>
+                                    {assignedBatch?.name && (
+                                      <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                        {assignedBatch.name}
+                                      </small>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </td>
@@ -1164,7 +1422,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                   setEditingBatchAssignment(null);
                                   setEditingStudent(st);
                                 }}>Edit</button>
-                                {isAdmin && (
+                                {isAdmin && !hasEnrollmentAssignments && (
                                   <button
                                     className="btn sm"
                                     type="button"

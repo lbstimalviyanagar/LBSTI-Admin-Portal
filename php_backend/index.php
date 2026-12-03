@@ -324,9 +324,23 @@ if ($route === 'auth/login') {
     require "controllers/EnrollmentController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'students', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($id === "bulk" && $method === "POST") bulkCreateEnrollments($pdo, $body);
+    if ($id === "batch-assignments" && ($parts[2] ?? null) === "import" && $method === "POST") {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can import enrollment schedule assignments."]);
+        } else {
+            importEnrollmentScheduleAssignments($pdo, is_array($body) ? $body : [], $user);
+        }
+    } elseif (isset($parts[2]) && $parts[2] === "schedule-assignment" && is_numeric($id) && ($method === "PUT" || $method === "PATCH")) {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can change enrollment schedule assignments."]);
+        } else {
+            updateEnrollmentScheduleAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+        }
+    } elseif ($id === "bulk" && $method === "POST") bulkCreateEnrollments($pdo, $body);
     elseif ($method === "GET") getEnrollments($pdo);
     elseif ($method === "POST") createEnrollment($pdo, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateEnrollment($pdo, $id, $body);

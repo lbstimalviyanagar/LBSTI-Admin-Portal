@@ -416,6 +416,18 @@ export const api = {
       body: { enrollments }
     });
   },
+  async importEnrollmentScheduleAssignments(assignments) {
+    return request("/enrollments/batch-assignments/import", {
+      method: "POST",
+      body: { assignments }
+    });
+  },
+  async updateEnrollmentScheduleAssignment(id, facultyId, batchTime) {
+    return request(`/enrollments/${id}/schedule-assignment`, {
+      method: "PATCH",
+      body: { facultyId, batchTime }
+    });
+  },
 
   // Users
   async getUsers() {

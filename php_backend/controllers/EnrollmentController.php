@@ -13,6 +13,7 @@ function normalizeEnrollmentStatus($status) {
 }
 
 function normalizeEnrollment($row) {
+    $facultyId = isset($row["assigned_faculty_id"]) ? (int)$row["assigned_faculty_id"] : 0;
     return [
         "id" => (int)$row["id"],
         "enrollmentId" => $row["enrollment_id"],
@@ -24,19 +25,187 @@ function normalizeEnrollment($row) {
         "feeDue" => isset($row["fee_due"]) ? (float)$row["fee_due"] : 0,
         "createdAt" => $row["created_at"],
         "updatedAt" => $row["updated_at"],
-        "studentName" => $row["student_name"] ?? ""
+        "studentName" => $row["student_name"] ?? "",
+        "assignedFacultyId" => $facultyId > 0 ? $facultyId : null,
+        "assignedFacultyName" => $row["assigned_faculty_name"] ?? null,
+        "assignedFacultyCode" => $facultyId > 0 ? "STF-" . str_pad((string)$facultyId, 5, "0", STR_PAD_LEFT) : null,
+        "assignedBatchTime" => $row["assigned_batch_time"] ?? null
     ];
 }
 
 function getEnrollments($pdo) {
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
-    $stmt = $pdo->query("SELECT e.*, s.name as student_name FROM enrollments e LEFT JOIN students s ON s.student_id = e.student_id ORDER BY e.created_at DESC");
+    $stmt = $pdo->query("
+        SELECT e.*, s.name AS student_name,
+               a.faculty_id AS assigned_faculty_id,
+               a.batch_time AS assigned_batch_time,
+               COALESCE(NULLIF(u.full_name, ''), u.username) AS assigned_faculty_name
+        FROM enrollments e
+        LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN portal_users u ON u.id = a.faculty_id
+        ORDER BY e.created_at DESC
+    ");
     $data = [];
     while ($row = $stmt->fetch()) {
         $data[] = normalizeEnrollment($row);
     }
     echo json_encode($data);
+}
+
+function importEnrollmentScheduleAssignments($pdo, $body, $user) {
+    $assignments = $body["assignments"] ?? [];
+    if (!is_array($assignments) || empty($assignments)) {
+        http_response_code(400);
+        echo json_encode(["message" => "No enrollment schedule rows were provided."]);
+        return;
+    }
+    if (count($assignments) > 1000) {
+        http_response_code(400);
+        echo json_encode(["message" => "Import is limited to 1,000 rows at a time."]);
+        return;
+    }
+
+    $facultyRows = $pdo->query("
+        SELECT id, full_name, username
+        FROM portal_users
+        WHERE is_active = 1
+          AND (
+            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
+            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
+          )
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $facultyByName = [];
+    foreach ($facultyRows as $faculty) {
+        foreach ([$faculty["full_name"] ?? "", $faculty["username"] ?? ""] as $name) {
+            $key = strtolower(trim((string)$name));
+            if ($key !== "") $facultyByName[$key][(int)$faculty["id"]] = (int)$faculty["id"];
+        }
+    }
+
+    $rowEnrollmentIds = [];
+    foreach ($assignments as $assignment) {
+        if (is_array($assignment)) {
+            $enrollmentId = trim((string)($assignment["enrollmentId"] ?? ""));
+            if ($enrollmentId !== "") {
+                $normalizedEnrollmentId = strtolower($enrollmentId);
+                $rowEnrollmentIds[$normalizedEnrollmentId] = ($rowEnrollmentIds[$normalizedEnrollmentId] ?? 0) + 1;
+            }
+        }
+    }
+
+    $findEnrollment = $pdo->prepare("
+        SELECT id FROM enrollments
+        WHERE LOWER(TRIM(enrollment_id)) = LOWER(?)
+        LIMIT 1
+    ");
+    $saveAssignment = $pdo->prepare("
+        INSERT INTO enrollment_schedule_assignments (enrollment_record_id, faculty_id, batch_time, updated_by)
+        VALUES (?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            faculty_id = VALUES(faculty_id),
+            batch_time = VALUES(batch_time),
+            updated_by = VALUES(updated_by),
+            updated_at = CURRENT_TIMESTAMP
+    ");
+
+    $updatedBy = !empty($user["sub"]) ? (int)$user["sub"] : null;
+    $success = 0;
+    $skipped = 0;
+    $pdo->beginTransaction();
+    try {
+        foreach ($assignments as $assignment) {
+            if (!is_array($assignment)) {
+                $skipped++;
+                continue;
+            }
+
+            $enrollmentId = trim((string)($assignment["enrollmentId"] ?? ""));
+            $facultyName = trim((string)($assignment["facultyName"] ?? ""));
+            $batchTime = trim((string)($assignment["batchTime"] ?? ""));
+            if ($enrollmentId === "" || $facultyName === "" || $batchTime === ""
+                || strlen($enrollmentId) > 50 || strlen($batchTime) > 100
+                || ($rowEnrollmentIds[strtolower($enrollmentId)] ?? 0) !== 1) {
+                $skipped++;
+                continue;
+            }
+
+            $facultyMatches = array_values($facultyByName[strtolower($facultyName)] ?? []);
+            if (count($facultyMatches) !== 1) {
+                $skipped++;
+                continue;
+            }
+
+            $findEnrollment->execute([$enrollmentId]);
+            $enrollmentRecordId = $findEnrollment->fetchColumn();
+            if ($enrollmentRecordId === false) {
+                $skipped++;
+                continue;
+            }
+
+            $saveAssignment->execute([(int)$enrollmentRecordId, $facultyMatches[0], $batchTime, $updatedBy]);
+            $success++;
+        }
+        $pdo->commit();
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
+    }
+
+    echo json_encode([
+        "successCount" => $success,
+        "skippedCount" => $skipped,
+        "message" => "Imported schedule assignments for {$success} enrollments; skipped {$skipped} unmatched or invalid rows."
+    ]);
+}
+
+function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
+    $enrollmentRecordId = filter_var($id, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
+    $facultyId = filter_var($body["facultyId"] ?? null, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
+    $batchTime = trim((string)($body["batchTime"] ?? ""));
+    if ($enrollmentRecordId === false || $facultyId === false || $batchTime === "" || strlen($batchTime) > 100) {
+        http_response_code(400);
+        echo json_encode(["message" => "A valid enrollment, faculty member, and batch time are required."]);
+        return;
+    }
+
+    $enrollmentStmt = $pdo->prepare("SELECT id FROM enrollments WHERE id = ? LIMIT 1");
+    $enrollmentStmt->execute([$enrollmentRecordId]);
+    if (!$enrollmentStmt->fetchColumn()) {
+        http_response_code(404);
+        echo json_encode(["message" => "Enrollment not found."]);
+        return;
+    }
+
+    $facultyStmt = $pdo->prepare("
+        SELECT id FROM portal_users
+        WHERE id = ? AND is_active = 1
+          AND (
+            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
+            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
+          )
+        LIMIT 1
+    ");
+    $facultyStmt->execute([$facultyId]);
+    if (!$facultyStmt->fetchColumn()) {
+        http_response_code(400);
+        echo json_encode(["message" => "Select an active faculty member."]);
+        return;
+    }
+
+    $updatedBy = !empty($user["sub"]) ? (int)$user["sub"] : null;
+    $stmt = $pdo->prepare("
+        INSERT INTO enrollment_schedule_assignments (enrollment_record_id, faculty_id, batch_time, updated_by)
+        VALUES (?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            faculty_id = VALUES(faculty_id),
+            batch_time = VALUES(batch_time),
+            updated_by = VALUES(updated_by),
+            updated_at = CURRENT_TIMESTAMP
+    ");
+    $stmt->execute([$enrollmentRecordId, $facultyId, $batchTime, $updatedBy]);
+    echo json_encode(["message" => "Enrollment faculty and timing updated."]);
 }
 
 function createEnrollment($pdo, $body) {
