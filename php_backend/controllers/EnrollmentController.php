@@ -1,4 +1,17 @@
 <?php
+function normalizeEnrollmentStatus($status) {
+    $value = trim((string)($status ?? ""));
+    if ($value === "") return "Active";
+    $canonicalStatuses = [
+        "active" => "Active",
+        "completed" => "Completed",
+        "dropped" => "Dropped",
+        "archived" => "Archived"
+    ];
+    $key = strtolower($value);
+    return $canonicalStatuses[$key] ?? $value;
+}
+
 function normalizeEnrollment($row) {
     return [
         "id" => (int)$row["id"],
@@ -6,7 +19,7 @@ function normalizeEnrollment($row) {
         "studentId" => $row["student_id"],
         "doa" => $row["doa"],
         "course" => $row["course"],
-        "status" => $row["status"],
+        "status" => normalizeEnrollmentStatus($row["status"] ?? null),
         "balance" => isset($row["balance"]) ? (float)$row["balance"] : 0,
         "feeDue" => isset($row["fee_due"]) ? (float)$row["fee_due"] : 0,
         "createdAt" => $row["created_at"],
@@ -16,6 +29,8 @@ function normalizeEnrollment($row) {
 }
 
 function getEnrollments($pdo) {
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
     $stmt = $pdo->query("SELECT e.*, s.name as student_name FROM enrollments e LEFT JOIN students s ON s.student_id = e.student_id ORDER BY e.created_at DESC");
     $data = [];
     while ($row = $stmt->fetch()) {

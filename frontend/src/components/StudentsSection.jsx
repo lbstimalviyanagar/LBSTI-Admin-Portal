@@ -11,6 +11,18 @@ import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, B
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#d0ed57', '#a4de6c'];
 const STATUS_COLORS = { "Active": "#0088FE", "Completed": "#00C49F", "Dropped": "#FF8042" };
 
+function normalizeEnrollmentStatus(status) {
+  const value = String(status ?? "").trim();
+  if (!value) return "Active";
+  const canonicalStatuses = {
+    active: "Active",
+    completed: "Completed",
+    dropped: "Dropped",
+    archived: "Archived"
+  };
+  return canonicalStatuses[value.toLowerCase()] || value;
+}
+
 export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast }) {
   const [tab, setTab] = useState("dashboard");
   const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
@@ -127,7 +139,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const enrollmentStatusCounts = useMemo(() => {
     const counts = { active: 0, dropped: 0, completed: 0 };
     summaryEnrollments.forEach(enrollment => {
-      const status = String(enrollment.status || "Active").trim().toLowerCase();
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
       if (status === "active") counts.active += 1;
       if (status === "dropped") counts.dropped += 1;
       if (status === "completed") counts.completed += 1;
@@ -141,7 +153,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       const studentId = String(enrollment.studentId || "").trim().toLowerCase();
       if (!studentId) return;
       ids.enrolled.add(studentId);
-      const status = String(enrollment.status || "Active").trim().toLowerCase();
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
       if (status === "active") ids.active.add(studentId);
       if (status === "dropped") ids.dropped.add(studentId);
       if (status === "completed") ids.completed.add(studentId);
@@ -189,7 +201,8 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       }
 
       // 2. Status filter
-      if (enrollmentStatusFilter !== "All" && String(en.status || "").toLowerCase() !== enrollmentStatusFilter.toLowerCase()) {
+      if (enrollmentStatusFilter !== "All"
+        && normalizeEnrollmentStatus(en.status).toLowerCase() !== normalizeEnrollmentStatus(enrollmentStatusFilter).toLowerCase()) {
         return false;
       }
 
