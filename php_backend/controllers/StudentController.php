@@ -25,6 +25,7 @@ function normalizeStudentBatch($batch) {
     $facultyId = (int)($batch['instructor_id'] ?? 0);
     return [
         "id" => (int)$batch["id"],
+        "batchCode" => $batch["batch_code"] ?? null,
         "name" => $batch["batch_name"] ?: ($batch["topic"] ?: $batch["course_name"]),
         "courseName" => $batch["course_name"],
         "topic" => $batch["topic"],
@@ -57,7 +58,7 @@ function getStudents($pdo) {
 
     $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
     $batches = $pdo->query("
-        SELECT b.id, b.batch_name, b.batch_time, b.instructor_id, b.course_name, b.topic, b.students,
+        SELECT b.id, b.batch_code, b.batch_name, b.batch_time, b.instructor_id, b.course_name, b.topic, b.students,
                u.full_name AS instructor_name, u.username AS instructor_username
         FROM institute_batches b
         LEFT JOIN portal_users u ON u.id = b.instructor_id
@@ -209,7 +210,8 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
 
     $enrCols = [
         "balance" => "DECIMAL(12,2) DEFAULT 0",
-        "fee_due" => "DECIMAL(12,2) DEFAULT 0"
+        "fee_due" => "DECIMAL(12,2) DEFAULT 0",
+        "batch_id" => "BIGINT UNSIGNED DEFAULT NULL"
     ];
     foreach ($enrCols as $col => $def) {
         try {

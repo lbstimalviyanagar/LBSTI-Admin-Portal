@@ -8,12 +8,31 @@ function countBatchStudentRoster($students) {
     return count($items);
 }
 
+function generateNextBatchCode($pdo) {
+    $stmt = $pdo->query("SELECT batch_code FROM institute_batches WHERE batch_code IS NOT NULL AND batch_code != ''");
+    $maxNum = 0;
+    while ($code = $stmt->fetchColumn()) {
+        if (preg_match('/BATCH-?(\d+)/i', (string)$code, $m)) {
+            $num = (int)$m[1];
+            if ($num > $maxNum) $maxNum = $num;
+        }
+    }
+    do {
+        $maxNum++;
+        $candidate = 'BATCH-' . str_pad((string)$maxNum, 3, '0', STR_PAD_LEFT);
+        $chk = $pdo->prepare("SELECT id FROM institute_batches WHERE batch_code = ? LIMIT 1");
+        $chk->execute([$candidate]);
+    } while ($chk->fetchColumn() !== false);
+    return $candidate;
+}
+
 function ensureBatchesTable($pdo) {
     static $initialized = false;
     if ($initialized) return;
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `institute_batches` (
             `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `batch_code` VARCHAR(30) DEFAULT NULL,
             `batch_name` VARCHAR(255) DEFAULT NULL,
             `batch_time` VARCHAR(100) NOT NULL,
             `instructor_id` BIGINT UNSIGNED DEFAULT NULL,
@@ -26,16 +45,35 @@ function ensureBatchesTable($pdo) {
             `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
             PRIMARY KEY (`id`),
+            UNIQUE KEY `uq_batch_code` (`batch_code`),
             KEY `idx_batch_time` (`batch_time`),
             KEY `idx_instructor` (`instructor_id`),
             KEY `idx_course` (`course_name`(100))
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
         try {
-            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `batch_name` VARCHAR(255) DEFAULT NULL AFTER `id`;");
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `batch_code` VARCHAR(30) DEFAULT NULL AFTER `id`;");
+        } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD UNIQUE KEY `uq_batch_code` (`batch_code`);");
+        } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `batch_name` VARCHAR(255) DEFAULT NULL AFTER `batch_code`;");
         } catch (Exception $e) {}
         try {
             $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `students` TEXT DEFAULT NULL AFTER `student_count`;");
+        } catch (Exception $e) {}
+
+        // Backfill missing batch_code for existing batches deterministically by id ASC
+        try {
+            $missingStmt = $pdo->query("SELECT id FROM institute_batches WHERE batch_code IS NULL OR TRIM(batch_code) = '' ORDER BY id ASC");
+            $missingIds = $missingStmt->fetchAll(PDO::FETCH_COLUMN);
+            if (!empty($missingIds)) {
+                $updCode = $pdo->prepare("UPDATE institute_batches SET batch_code = ? WHERE id = ?");
+                foreach ($missingIds as $bid) {
+                    $updCode->execute([generateNextBatchCode($pdo), $bid]);
+                }
+            }
         } catch (Exception $e) {}
 
         $initialized = true;
@@ -108,10 +146,35 @@ function getBatches($pdo) {
         ");
         $stmt->execute($params);
         $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($batches as &$batch) {
-            if (trim((string)($batch['students'] ?? '')) !== '') {
-                $batch['student_count'] = countBatchStudentRoster($batch['students']);
+        $assignedCounts = [];
+        try {
+            $cntStmt = $pdo->query("
+                SELECT batch_id, COUNT(DISTINCT student_record_id) AS cnt
+                FROM student_batch_assignments
+                WHERE batch_id IS NOT NULL
+                GROUP BY batch_id
+            ");
+            while ($r = $cntStmt->fetch(PDO::FETCH_ASSOC)) {
+                $assignedCounts[(string)$r['batch_id']] = (int)$r['cnt'];
             }
+        } catch (Exception $e) {}
+        try {
+            $enrCntStmt = $pdo->query("
+                SELECT batch_id, COUNT(DISTINCT student_id) AS cnt
+                FROM enrollments
+                WHERE batch_id IS NOT NULL
+                GROUP BY batch_id
+            ");
+            while ($r = $enrCntStmt->fetch(PDO::FETCH_ASSOC)) {
+                $bid = (string)$r['batch_id'];
+                $assignedCounts[$bid] = max($assignedCounts[$bid] ?? 0, (int)$r['cnt']);
+            }
+        } catch (Exception $e) {}
+
+        foreach ($batches as &$batch) {
+            $rosterCount = trim((string)($batch['students'] ?? '')) !== '' ? countBatchStudentRoster($batch['students']) : 0;
+            $dbAssignedCount = $assignedCounts[(string)$batch['id']] ?? 0;
+            $batch['student_count'] = max((int)($batch['student_count'] ?? 0), $rosterCount, $dbAssignedCount);
         }
         unset($batch);
 
@@ -263,13 +326,15 @@ function createBatch($pdo, $user, $body) {
             $topic = $batchName;
         }
 
+        $batchCode = generateNextBatchCode($pdo);
         $stmt = $pdo->prepare("
             INSERT INTO institute_batches 
-                (batch_name, batch_time, instructor_id, course_name, topic, student_count, students, status, `date`) 
+                (batch_code, batch_name, batch_time, instructor_id, course_name, topic, student_count, students, status, `date`) 
             VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
+            $batchCode,
             $batchName,
             $batchTime,
             $instructorId,
@@ -424,6 +489,110 @@ function deleteBatch($pdo, $user, $id) {
         $stmt->execute([$id]);
 
         echo json_encode(["ok" => true, "message" => "Batch deleted successfully.", "deletedId" => $id]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}
+
+function getBatchStudents($pdo, $batchIdentifier) {
+    ensureBatchesTable($pdo);
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+
+    try {
+        if (is_numeric($batchIdentifier)) {
+            $stmt = $pdo->prepare("
+                SELECT b.*, u.full_name AS instructor_name
+                FROM institute_batches b
+                LEFT JOIN portal_users u ON u.id = b.instructor_id
+                WHERE b.id = ?
+                LIMIT 1
+            ");
+            $stmt->execute([(int)$batchIdentifier]);
+        } else {
+            $stmt = $pdo->prepare("
+                SELECT b.*, u.full_name AS instructor_name
+                FROM institute_batches b
+                LEFT JOIN portal_users u ON u.id = b.instructor_id
+                WHERE LOWER(TRIM(b.batch_code)) = LOWER(TRIM(?))
+                LIMIT 1
+            ");
+            $stmt->execute([trim((string)$batchIdentifier)]);
+        }
+        $batch = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$batch) {
+            http_response_code(404);
+            echo json_encode(["message" => "Batch not found."]);
+            return;
+        }
+
+        $bid = (int)$batch['id'];
+        $studentsByKey = [];
+
+        // 1. Students linked via enrollments.batch_id
+        try {
+            $enrStmt = $pdo->prepare("
+                SELECT s.id, s.student_id, s.name, s.guardian_name, s.phone, s.email, s.status,
+                       e.enrollment_id, e.course, e.doa, e.status AS enrollment_status
+                FROM enrollments e
+                JOIN students s ON s.student_id = e.student_id
+                WHERE e.batch_id = ?
+                ORDER BY s.name ASC
+            ");
+            $enrStmt->execute([$bid]);
+            while ($row = $enrStmt->fetch(PDO::FETCH_ASSOC)) {
+                $key = 'S_' . $row['student_id'];
+                $studentsByKey[$key] = [
+                    "id" => (int)$row['id'],
+                    "studentId" => $row['student_id'],
+                    "registrationNumber" => $row['enrollment_id'],
+                    "name" => $row['name'],
+                    "guardianName" => $row['guardian_name'],
+                    "phone" => $row['phone'],
+                    "email" => $row['email'],
+                    "course" => $row['course'],
+                    "doa" => $row['doa'],
+                    "status" => $row['status'] ?? 'Active'
+                ];
+            }
+        } catch (Exception $e) {}
+
+        // 2. Students linked via student_batch_assignments
+        try {
+            $sbaStmt = $pdo->prepare("
+                SELECT s.id, s.student_id, s.name, s.guardian_name, s.phone, s.email, s.status,
+                       (SELECT e.enrollment_id FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS enrollment_id,
+                       (SELECT e.course FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS course
+                FROM student_batch_assignments sba
+                JOIN students s ON s.id = sba.student_record_id
+                WHERE sba.batch_id = ?
+                ORDER BY s.name ASC
+            ");
+            $sbaStmt->execute([$bid]);
+            while ($row = $sbaStmt->fetch(PDO::FETCH_ASSOC)) {
+                $key = 'S_' . $row['student_id'];
+                if (!isset($studentsByKey[$key])) {
+                    $studentsByKey[$key] = [
+                        "id" => (int)$row['id'],
+                        "studentId" => $row['student_id'],
+                        "registrationNumber" => $row['enrollment_id'] ?: '',
+                        "name" => $row['name'],
+                        "guardianName" => $row['guardian_name'],
+                        "phone" => $row['phone'],
+                        "email" => $row['email'],
+                        "course" => $row['course'] ?: $batch['course_name'],
+                        "doa" => null,
+                        "status" => $row['status'] ?? 'Active'
+                    ];
+                }
+            }
+        } catch (Exception $e) {}
+
+        echo json_encode([
+            "batch" => $batch,
+            "students" => array_values($studentsByKey)
+        ]);
     } catch (PDOException $e) {
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);

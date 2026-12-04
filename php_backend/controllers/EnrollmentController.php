@@ -29,22 +29,29 @@ function normalizeEnrollment($row) {
         "assignedFacultyId" => $facultyId > 0 ? $facultyId : null,
         "assignedFacultyName" => $row["assigned_faculty_name"] ?? null,
         "assignedFacultyCode" => $facultyId > 0 ? "STF-" . str_pad((string)$facultyId, 5, "0", STR_PAD_LEFT) : null,
-        "assignedBatchTime" => $row["assigned_batch_time"] ?? null
+        "assignedBatchTime" => $row["assigned_batch_time"] ?? ($row["batch_time"] ?? null),
+        "batchRecordId" => !empty($row["batch_id"]) ? (int)$row["batch_id"] : null,
+        "batchCode" => $row["batch_code"] ?? null
     ];
 }
 
 function getEnrollments($pdo) {
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
     $stmt = $pdo->query("
         SELECT e.*, s.name AS student_name,
-               a.faculty_id AS assigned_faculty_id,
-               a.batch_time AS assigned_batch_time,
-               COALESCE(NULLIF(u.full_name, ''), u.username) AS assigned_faculty_name
+               COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
+               COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
+               b.batch_code, b.batch_time
         FROM enrollments e
         LEFT JOIN students s ON s.student_id = e.student_id
         LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
         LEFT JOIN portal_users u ON u.id = a.faculty_id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        LEFT JOIN portal_users bu ON bu.id = b.instructor_id
         ORDER BY e.created_at DESC
     ");
     $data = [];

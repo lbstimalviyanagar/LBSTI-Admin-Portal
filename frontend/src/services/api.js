@@ -594,6 +594,21 @@ export const api = {
   async deleteBatch(id) {
     return request(`/batches/${id}`, { method: "DELETE" });
   },
+  async getBatchStudents(id) {
+    return request(`/batches/${encodeURIComponent(id)}/students`, { method: "GET" });
+  },
+  async previewCsvStudentImport(rows) {
+    return request("/students/import-csv/preview", {
+      method: "POST",
+      body: { rows }
+    });
+  },
+  async commitCsvStudentImport(rows) {
+    return request("/students/import-csv/commit", {
+      method: "POST",
+      body: { rows }
+    });
+  },
 
   // Check Phone Duplicate (Phase 2.2)
   async checkPhone(phone) {

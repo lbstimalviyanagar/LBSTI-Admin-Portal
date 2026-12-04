@@ -80,6 +80,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [facultyOptionsError, setFacultyOptionsError] = useState("");
   const [editingEnrollmentAssignment, setEditingEnrollmentAssignment] = useState(null);
   const [savingEnrollmentAssignment, setSavingEnrollmentAssignment] = useState(false);
+  const [csvImportModal, setCsvImportModal] = useState({
+    open: false,
+    loading: false,
+    committing: false,
+    fileName: "",
+    rawRows: [],
+    preview: null,
+    error: ""
+  });
 
   useEffect(() => {
     if (!isAdmin) return undefined;
@@ -634,6 +643,73 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     e.target.value = "";
   };
 
+  const parseSmartCsvAndPreview = async (csvText, fileName = "CSV") => {
+    setCsvImportModal(prev => ({ ...prev, open: true, loading: true, committing: false, fileName, error: "", preview: null }));
+    try {
+      const rows = parseCsvRows(String(csvText || ""));
+      if (rows.length < 2) throw new Error("CSV file is empty or missing data rows.");
+      const headers = rows[0].map(v => v.replace(/^\uFEFF/, "").trim().toUpperCase());
+      const getIdx = (...names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+
+      const regIdx = getIdx("REG", "ENROLLMENT_ID", "REGISTRATION", "REG NO");
+      const doaIdx = getIdx("DOA", "DATE");
+      const nameIdx = getIdx("NAME", "STUDENT NAME");
+      const guardIdx = getIdx("GUARDIAN", "GUARDIAN NAME", "FATHER NAME");
+      const courseIdx = getIdx("COURSE", "COURSE NAME");
+      const timeIdx = getIdx("TIME", "BATCH TIME", "BATCH TIMING");
+      const phoneIdx = getIdx("PHONE", "MOBILE");
+      const statusIdx = getIdx("STATUS");
+      const facultyIdx = getIdx("FACULTY", "TEACHER", "INSTRUCTOR");
+
+      if (nameIdx < 0 || courseIdx < 0 || timeIdx < 0) {
+        throw new Error("CSV must include NAME, COURSE, and TIME columns (and REG/FACULTY/PHONE/GUARDIAN/STATUS).");
+      }
+
+      const parsed = rows.slice(1).map(r => ({
+        reg: regIdx >= 0 ? String(r[regIdx] || "").trim() : "",
+        doa: doaIdx >= 0 ? String(r[doaIdx] || "").trim() : "",
+        name: nameIdx >= 0 ? String(r[nameIdx] || "").trim() : "",
+        guardian: guardIdx >= 0 ? String(r[guardIdx] || "").trim() : "",
+        course: courseIdx >= 0 ? String(r[courseIdx] || "").trim() : "",
+        time: timeIdx >= 0 ? String(r[timeIdx] || "").trim() : "",
+        phone: phoneIdx >= 0 ? String(r[phoneIdx] || "").trim() : "",
+        status: statusIdx >= 0 ? String(r[statusIdx] || "").trim() : "Active",
+        faculty: facultyIdx >= 0 ? String(r[facultyIdx] || "").trim() : ""
+      })).filter(r => r.reg || r.name || r.course);
+
+      if (!parsed.length) throw new Error("No valid student rows found in CSV.");
+      const preview = await api.previewCsvStudentImport(parsed);
+      setCsvImportModal(prev => ({ ...prev, loading: false, rawRows: parsed, preview }));
+    } catch (err) {
+      setCsvImportModal(prev => ({ ...prev, loading: false, error: err.message || "Failed to analyze CSV." }));
+    }
+  };
+
+  const handleLoadSheet74 = async () => {
+    setCsvImportModal(prev => ({ ...prev, open: true, loading: true, error: "", preview: null, fileName: "BatchTimings-Sheet74.csv" }));
+    try {
+      const res = await fetch("/BatchTimings-Sheet74.csv");
+      if (!res.ok) throw new Error("Could not load BatchTimings-Sheet74.csv");
+      const text = await res.text();
+      await parseSmartCsvAndPreview(text, "BatchTimings-Sheet74.csv");
+    } catch (err) {
+      setCsvImportModal(prev => ({ ...prev, loading: false, error: err.message || "Failed to load Sheet74 CSV." }));
+    }
+  };
+
+  const handleCommitCsvImport = async () => {
+    if (!csvImportModal.rawRows.length) return;
+    setCsvImportModal(prev => ({ ...prev, committing: true, error: "" }));
+    try {
+      const res = await api.commitCsvStudentImport(csvImportModal.rawRows);
+      addToast(res?.message || "CSV import completed successfully.");
+      setCsvImportModal({ open: false, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" });
+      await onRefresh();
+    } catch (err) {
+      setCsvImportModal(prev => ({ ...prev, committing: false, error: err.message || "Failed to commit CSV import." }));
+    }
+  };
+
   // Data Aggregations for Charts
   const courseData = useMemo(() => {
     const courses = {};
@@ -1137,6 +1213,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   >
                     <span className="ic"><Icon name="upload" size={16} /></span> Import Batch Timings
                   </button>
+                  <button
+                    className="btn primary"
+                    type="button"
+                    onClick={() => setCsvImportModal({ open: true, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" })}
+                    disabled={importing}
+                    title="Smart CSV Import with Unique Batch IDs & Duplicate Prevention"
+                  >
+                    <span className="ic"><Icon name="upload" size={16} /></span> Batch &amp; Student CSV Import
+                  </button>
                 </>
               )}
             </div>
@@ -1164,14 +1249,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <thead>
                 <tr>
                   <SortableTh colKey="studentId" label="Student ID" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="name" label="Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Registration Number</th>
+                  <SortableTh colKey="name" label="Student Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="guardianName" label="Guardian Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="phone" label="Phone" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="email" label="Email" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th scope="col">Course Name</th>
-                  <th scope="col">Faculty Name &amp; ID</th>
+                  <th scope="col">Batch ID</th>
                   <th scope="col">Batch Timing</th>
-                  <SortableTh colKey="remarks" label="Remarks" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Faculty Name</th>
+                  <SortableTh colKey="phone" label="Phone Number" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th>Actions</th>
                 </tr>
@@ -1229,12 +1314,21 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                         ) : (
                           <>
                             <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
-                            <td data-label="Name" data-card-primary><strong>{st.name}</strong></td>
+                            <td data-label="Registration Number">
+                              {enrollmentRows.length ? (
+                                <div style={{ display: "grid", gap: "4px" }}>
+                                  {enrollmentRows.map(en => (
+                                    <span key={en.id} style={{ fontWeight: 600, fontSize: "0.84rem", color: "#0f172a" }}>
+                                      {en.enrollmentId || "–"}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : "–"}
+                            </td>
+                            <td data-label="Student Name" data-card-primary><strong>{st.name}</strong></td>
                             <td data-label="Guardian Name">{st.guardianName || "–"}</td>
-                            <td data-label="Phone">{st.phone || "–"}</td>
-                            <td data-label="Email">{st.email || "–"}</td>
                             <td data-label="Course Name">
-                              {hasEnrollmentAssignments ? (
+                              {enrollmentRows.length ? (
                                 <div style={{ display: "grid", gap: "6px" }}>
                                   {enrollmentRows.map(enrollment => (
                                     <div key={enrollment.id}>
@@ -1244,7 +1338,53 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                 </div>
                               ) : courses.length ? courses.join(", ") : "–"}
                             </td>
-                            <td data-label="Faculty Name & ID">
+                            <td data-label="Batch ID">
+                              {enrollmentRows.some(e => e.batchCode) ? (
+                                <div style={{ display: "grid", gap: "4px" }}>
+                                  {enrollmentRows.map(en => (
+                                    <span key={en.id} style={{
+                                      display: "inline-block",
+                                      width: "fit-content",
+                                      fontSize: "0.76rem",
+                                      fontWeight: 700,
+                                      padding: "2px 7px",
+                                      borderRadius: "5px",
+                                      background: en.batchCode ? "#e0e7ff" : "#f1f5f9",
+                                      color: en.batchCode ? "#3730a3" : "#64748b"
+                                    }}>
+                                      {en.batchCode || assignedBatch?.batchCode || "–"}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : assignedBatch?.batchCode ? (
+                                <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
+                                  {assignedBatch.batchCode}
+                                </span>
+                              ) : "–"}
+                            </td>
+                            <td data-label="Batch Timing">
+                              <div style={{ minWidth: 0 }}>
+                                {hasEnrollmentAssignments ? (
+                                  <div style={{ display: "grid", gap: "8px" }}>
+                                    {enrollmentRows.map(enrollment => (
+                                      <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+                                        {enrollment.assignedBatchTime || "–"}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div>{assignedBatch?.batchTime || "–"}</div>
+                                    {assignedBatch?.name && (
+                                      <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                        {assignedBatch.name}
+                                      </small>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                            <td data-label="Faculty Name">
                               <div style={{ minWidth: 0 }}>
                                 {hasEnrollmentAssignments ? (
                                   <div style={{ display: "grid", gap: "8px" }}>
@@ -1354,7 +1494,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                     <option value="">No batch assigned</option>
                                     {batchOptions.map(batch => {
                                       const batchName = batch.batch_name || batch.topic || batch.course_name || `Batch ${batch.id}`;
-                                      const description = [batchName, batch.course_name, batch.batch_time, batch.instructor_name]
+                                      const description = [batch.batch_code, batchName, batch.course_name, batch.batch_time, batch.instructor_name]
                                         .filter(Boolean)
                                         .join(" · ");
                                       return <option key={batch.id} value={String(batch.id)}>{description}</option>;
@@ -1385,29 +1525,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                 )}
                               </div>
                             </td>
-                            <td data-label="Batch Timing">
-                              <div style={{ minWidth: 0 }}>
-                                {hasEnrollmentAssignments ? (
-                                  <div style={{ display: "grid", gap: "8px" }}>
-                                    {enrollmentRows.map(enrollment => (
-                                      <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
-                                        {enrollment.assignedBatchTime || "–"}
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <>
-                                    <div>{assignedBatch?.batchTime || "–"}</div>
-                                    {assignedBatch?.name && (
-                                      <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                        {assignedBatch.name}
-                                      </small>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            </td>
-                            <td data-label="Remarks">{st.remarks || "–"}</td>
+                            <td data-label="Phone Number">{st.phone || "–"}</td>
                             <td data-label="Status">
                               <span className="pill" style={{
                                 color: String(st.status || "Active").toLowerCase() === "inactive" ? "#b91c1c" : "#15803d",
@@ -1676,6 +1794,142 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         </div>
       )}
 
+      {/* Smart CSV & Batch Import Validation Modal */}
+      {csvImportModal.open && (
+        <div
+          className="modal-backdrop"
+          style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}
+          onClick={() => !csvImportModal.committing && setCsvImportModal(prev => ({ ...prev, open: false }))}
+        >
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: "820px", width: "100%", maxHeight: "88vh", display: "flex", flexDirection: "column", background: "#fff", borderRadius: "14px", overflow: "hidden" }}>
+            <div className="modal-head" style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)" }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Batch &amp; Student CSV Import (Zero Duplication)</h3>
+                <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--muted)" }}>
+                  Matches existing students by REG (primary) &amp; Phone+Name (secondary), assigns permanent BATCH-XXX IDs, and validates before saving.
+                </p>
+              </div>
+              <button className="btn close-btn" type="button" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>×</button>
+            </div>
+
+            <div className="modal-body" style={{ padding: "16px 20px", overflowY: "auto", display: "grid", gap: "14px" }}>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  type="file"
+                  id="smart-csv-file-input"
+                  accept=".csv"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const reader = new FileReader();
+                    reader.onload = ev => parseSmartCsvAndPreview(ev.target.result, f.name);
+                    reader.readAsText(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button type="button" className="btn" onClick={() => document.getElementById("smart-csv-file-input").click()} disabled={csvImportModal.loading || csvImportModal.committing}>
+                  <span className="ic"><Icon name="upload" size={15} /></span> Upload CSV File
+                </button>
+                <button type="button" className="btn primary" onClick={handleLoadSheet74} disabled={csvImportModal.loading || csvImportModal.committing}>
+                  Load BatchTimings-Sheet74.csv
+                </button>
+                {csvImportModal.fileName && (
+                  <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>File: <b>{csvImportModal.fileName}</b></span>
+                )}
+              </div>
+
+              {csvImportModal.loading && (
+                <div style={{ padding: "2rem", textAlign: "center", color: "var(--muted)" }}>Analyzing CSV against existing database records...</div>
+              )}
+
+              {csvImportModal.error && (
+                <div className="banner" role="alert">{csvImportModal.error}</div>
+              )}
+
+              {csvImportModal.preview && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                    {[
+                      { label: "Total CSV Rows", value: csvImportModal.preview.summary.totalRows, bg: "#f8fafc", color: "#0f172a" },
+                      { label: "Existing Students Matched", value: csvImportModal.preview.summary.existingStudentsMatched, bg: "#eff6ff", color: "#1d4ed8" },
+                      { label: "New Students to Create", value: csvImportModal.preview.summary.newStudentsToCreate, bg: "#f0fdf4", color: "#15803d" },
+                      { label: "Duplicates Skipped", value: csvImportModal.preview.summary.duplicateRowsInCsv, bg: "#fffbeb", color: "#b45309" },
+                      { label: "Conflicts / Uncertain", value: csvImportModal.preview.summary.conflictingRows, bg: "#fef2f2", color: "#b91c1c" },
+                      { label: "Existing Batches Reused", value: csvImportModal.preview.summary.existingBatchesReused, bg: "#f5f3ff", color: "#6d28d9" },
+                      { label: "New Batches (BATCH-XXX)", value: csvImportModal.preview.summary.newBatchesToCreate, bg: "#ecfeff", color: "#0e7490" }
+                    ].map(stat => (
+                      <div key={stat.label} style={{ padding: "10px 12px", borderRadius: "8px", background: stat.bg, border: "1px solid #e2e8f0" }}>
+                        <div style={{ fontSize: "0.75rem", color: "#64748b" }}>{stat.label}</div>
+                        <div style={{ fontSize: "1.3rem", fontWeight: 700, color: stat.color }}>{stat.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {csvImportModal.preview.conflicts?.length > 0 && (
+                    <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "12px" }}>
+                      <b style={{ color: "#b91c1c", fontSize: "0.86rem" }}>Conflicting / Uncertain Rows (Will Be Skipped Safely):</b>
+                      <ul style={{ margin: "6px 0 0", paddingLeft: "18px", fontSize: "0.82rem", color: "#7f1d1d" }}>
+                        {csvImportModal.preview.conflicts.slice(0, 15).map((c, idx) => (
+                          <li key={idx}>Row {c.rowNumber} ({c.reg || "No REG"} · {c.name}): {c.reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {csvImportModal.preview.batchesPreview?.length > 0 && (
+                    <div>
+                      <h4 style={{ margin: "0 0 8px", fontSize: "0.92rem" }}>Batches Summary ({csvImportModal.preview.batchesPreview.length} Distinct Batches)</h4>
+                      <div style={{ maxHeight: "240px", overflowY: "auto", border: "1px solid var(--line)", borderRadius: "8px" }}>
+                        <table className="table" style={{ width: "100%", fontSize: "0.82rem" }}>
+                          <thead>
+                            <tr>
+                              <th>Batch ID</th>
+                              <th>Course</th>
+                              <th>Timing</th>
+                              <th>Faculty</th>
+                              <th>Students</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {csvImportModal.preview.batchesPreview.map((b, i) => (
+                              <tr key={i}>
+                                <td><b>{b.batchCode}</b></td>
+                                <td>{b.courseName}</td>
+                                <td>{b.batchTime}</td>
+                                <td>{b.facultyName}</td>
+                                <td>{b.studentCount}</td>
+                                <td>
+                                  <span className="pill" style={{ background: b.isNew ? "#dcfce7" : "#eff6ff", color: b.isNew ? "#15803d" : "#1d4ed8" }}>
+                                    {b.isNew ? "New Batch" : "Reuse Existing"}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="modal-footer" style={{ padding: "12px 20px", borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button type="button" className="btn" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>Cancel</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!csvImportModal.preview || csvImportModal.loading || csvImportModal.committing}
+                onClick={handleCommitCsvImport}
+              >
+                {csvImportModal.committing ? "Importing Safely..." : "Confirm & Save Import"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

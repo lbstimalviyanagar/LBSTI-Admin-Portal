@@ -173,6 +173,10 @@ if ($route === 'auth/login') {
         $user['studentId'] = $linkStmt->fetchColumn() ?: null;
     }
     echo json_encode(["ok" => true, "user" => $user]);
+} elseif ($route === 'admin/backup-db' && $method === 'GET') {
+    require 'controllers/BackupController.php';
+    $user = requireAuth($authSecret);
+    exportDatabaseBackup($pdo, $user);
 } elseif (strpos($route, 'enquiries') === 0) {
     require 'controllers/EnquiryController.php';
     $user = requireAuth($authSecret);
@@ -305,9 +309,23 @@ if ($route === 'auth/login') {
     require "controllers/StudentController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'students', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
+    if ($id === "import-csv" && $method === "POST") {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can import student CSV data."]);
+        } else {
+            require "controllers/CsvImportController.php";
+            $sub = $parts[2] ?? 'preview';
+            if ($sub === "commit") {
+                commitCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+            } else {
+                previewCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+            }
+        }
+    }
+    elseif ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
     elseif (count($parts) === 3 && $parts[2] === "batch-assignment" && ($method === "PUT" || $method === "PATCH")) {
         if (strtolower($user['role'] ?? '') !== 'admin') {
             http_response_code(403);
@@ -401,9 +419,11 @@ if ($route === 'auth/login') {
     require "controllers/BatchController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'batches', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
+    $sub = isset($parts[2]) ? $parts[2] : null;
     if ($method === "GET" && ($id === "options" || $id === "filters")) getBatchFilterOptions($pdo);
+    elseif ($method === "GET" && $id && $sub === "students") getBatchStudents($pdo, $id);
     elseif ($method === "GET") getBatches($pdo);
     elseif ($method === "POST") createBatch($pdo, $user, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateBatch($pdo, $user, $id, $body);

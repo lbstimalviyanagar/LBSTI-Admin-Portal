@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import api from '../services/api';
 import Icon from '../components/Icons';
 import { useTableSort } from '../hooks/useTableSort';
@@ -465,6 +466,36 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       .sort((a, b) => a.teacher.localeCompare(b.teacher, undefined, { sensitivity: 'base' }));
   }, [filteredBatches, users]);
 
+  // Bar graph data: number of students taught by each teacher, categorized by their respective batches
+  const teacherBatchChart = useMemo(() => {
+    const teacherMap = new Map();
+    const batchLabels = [];
+    const seenBatchKeys = new Set();
+
+    filteredBatches.forEach((batch, idx) => {
+      const teacherName = String(batch.instructor_name || 'Unassigned').trim() || 'Unassigned';
+      const batchLabel = batch.batch_code
+        ? `${batch.batch_code} (${batch.course_name || batch.batch_name || ''})`
+        : (batch.batch_name || batch.course_name || `Batch ${batch.id || idx + 1}`);
+      const count = getBatchStudentCount(batch);
+
+      if (!teacherMap.has(teacherName)) {
+        teacherMap.set(teacherName, { teacher: teacherName, totalStudents: 0 });
+      }
+      const entry = teacherMap.get(teacherName);
+      entry[batchLabel] = (entry[batchLabel] || 0) + count;
+      entry.totalStudents += count;
+
+      if (!seenBatchKeys.has(batchLabel)) {
+        seenBatchKeys.add(batchLabel);
+        batchLabels.push(batchLabel);
+      }
+    });
+
+    const data = Array.from(teacherMap.values()).sort((a, b) => b.totalStudents - a.totalStudents);
+    return { data, batchLabels };
+  }, [filteredBatches]);
+
   const clearFilters = () => {
     setSearchQuery('');
     setCourseFilter('All');
@@ -505,6 +536,30 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       date: new Date().toISOString().slice(0, 10)
     });
     setIsModalOpen(true);
+  };
+
+  const [batchStudentsModal, setBatchStudentsModal] = useState({ open: false, loading: false, batch: null, students: [], error: '' });
+
+  const openBatchStudentsModal = async (batch) => {
+    setBatchStudentsModal({ open: true, loading: true, batch, students: [], error: '' });
+    try {
+      const res = await api.getBatchStudents(batch.id);
+      setBatchStudentsModal({
+        open: true,
+        loading: false,
+        batch: res?.batch || batch,
+        students: Array.isArray(res?.students) ? res.students : [],
+        error: ''
+      });
+    } catch (err) {
+      setBatchStudentsModal({
+        open: true,
+        loading: false,
+        batch,
+        students: [],
+        error: err.message || 'Failed to load batch students.'
+      });
+    }
   };
 
   const openViewBatch = (batch) => {
@@ -815,6 +870,44 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
             ))}
           </div>
         )}
+
+        {teacherBatchChart.data.length > 0 && (
+          <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--line)' }}>
+            <div style={{ marginBottom: '0.75rem' }}>
+              <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 700, color: '#0f172a' }}>
+                Students Taught per Teacher (Categorized by Batch)
+              </h4>
+              <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--muted)' }}>
+                Stacked breakdown by batch ID &amp; course. Updates automatically with batch changes and filters.
+              </p>
+            </div>
+            <div style={{ width: '100%', overflowX: 'auto' }}>
+              <div style={{ width: `max(100%, ${teacherBatchChart.data.length * 130}px)`, height: 320 }}>
+                <ResponsiveContainer>
+                  <BarChart data={teacherBatchChart.data} margin={{ top: 10, right: 20, left: 4, bottom: 24 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="teacher" tick={{ fontSize: 12 }} />
+                    <YAxis allowDecimals={false} width={40} />
+                    <Tooltip />
+                    {teacherBatchChart.batchLabels.length <= 12 && <Legend />}
+                    {teacherBatchChart.batchLabels.map((bLabel, i) => {
+                      const palette = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#6366f1', '#14b8a6', '#f97316', '#84cc16'];
+                      return (
+                        <Bar
+                          key={bLabel}
+                          dataKey={bLabel}
+                          stackId="teacherBatches"
+                          fill={palette[i % palette.length]}
+                          maxBarSize={54}
+                        />
+                      );
+                    })}
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="card table-container">
@@ -1070,9 +1163,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         </div>
 
                         {/* Batch Name & Course */}
-                        <h4 style={{ margin: '0 0 4px', fontSize: '1.02rem', color: '#0f172a' }}>
-                          {b.batch_name || b.topic || b.course_name}
-                        </h4>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                          {b.batch_code && (
+                            <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
+                              {b.batch_code}
+                            </span>
+                          )}
+                          <h4 style={{ margin: 0, fontSize: '1.02rem', color: '#0f172a' }}>
+                            {b.batch_name || b.topic || b.course_name}
+                          </h4>
+                        </div>
                         <div style={{ color: '#2563eb', fontWeight: 600, fontSize: '0.86rem', marginBottom: '8px' }}>
                           {b.course_name}
                         </div>
@@ -1101,6 +1201,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
                       {/* Action Buttons */}
                       <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #e2e8f0', display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                        <button
+                          className="btn sm"
+                          type="button"
+                          onClick={() => openBatchStudentsModal(b)}
+                          title="View assigned students"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#1d4ed8' }}
+                        >
+                          <span className="ic"><Icon name="users" size={13} /></span>
+                          Students ({b.student_count || 0})
+                        </button>
                         <button
                           className="btn sm"
                           type="button"
@@ -1257,9 +1367,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                                 </td>
                               )}
                               <td data-label="Course & Batch Details" data-card-primary style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                                <strong style={{ display: 'block', fontSize: '0.94rem', color: '#0f172a' }}>
-                                  {batch.course_name}
-                                </strong>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                  {batch.batch_code && (
+                                    <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
+                                      {batch.batch_code}
+                                    </span>
+                                  )}
+                                  <strong style={{ fontSize: '0.94rem', color: '#0f172a' }}>
+                                    {batch.course_name}
+                                  </strong>
+                                </div>
                                 {batch.batch_name && batch.batch_name !== batch.course_name && (
                                   <div style={{ fontSize: '0.85rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
                                     {batch.batch_name}
@@ -1280,7 +1397,15 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                                 {batch.instructor_name || 'Unassigned'}
                               </td>
                               <td data-label="Students" style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                                <span style={{ fontWeight: '600', color: '#1e293b' }}>{batch.student_count || 0}</span>
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  onClick={() => openBatchStudentsModal(batch)}
+                                  title={`View students in ${batch.batch_code || 'batch'}`}
+                                  style={{ fontWeight: '600', color: '#1d4ed8', padding: '3px 9px' }}
+                                >
+                                  {batch.student_count || 0} students
+                                </button>
                               </td>
                               <td data-label="Status" style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
                                 <span style={{
@@ -2063,6 +2188,119 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 style={{ background: '#dc2626', color: '#fff' }}
               >
                 {deletingBatch ? 'Deleting...' : 'Yes, Delete Batch'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* BATCH STUDENTS MODAL (View students by Batch ID)             */}
+      {/* ============================================================ */}
+      {batchStudentsModal.open && (
+        <div
+          className="modal-backdrop"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            backdropFilter: 'blur(2px)',
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+          onClick={() => setBatchStudentsModal({ open: false, loading: false, batch: null, students: [], error: '' })}
+        >
+          <div
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--card, #ffffff)',
+              borderRadius: '14px',
+              width: '100%',
+              maxWidth: '780px',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.12)'
+            }}
+          >
+            <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.1rem' }}>
+                  {batchStudentsModal.batch?.batch_code ? `${batchStudentsModal.batch.batch_code} · ` : ''}
+                  {batchStudentsModal.batch?.batch_name || batchStudentsModal.batch?.course_name || 'Batch Students'}
+                </h3>
+                <div style={{ fontSize: '0.82rem', color: 'var(--muted)', marginTop: '3px' }}>
+                  Course: <b>{batchStudentsModal.batch?.course_name}</b> · Timing: <b>{batchStudentsModal.batch?.batch_time}</b> · Faculty: <b>{batchStudentsModal.batch?.instructor_name || 'Unassigned'}</b>
+                </div>
+              </div>
+              <button
+                className="btn close-btn"
+                type="button"
+                onClick={() => setBatchStudentsModal({ open: false, loading: false, batch: null, students: [], error: '' })}
+              >
+                ×
+              </button>
+            </div>
+            <div className="modal-body" style={{ padding: '16px 20px', overflowY: 'auto' }}>
+              {batchStudentsModal.loading ? (
+                <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--muted)' }}>Loading assigned students...</div>
+              ) : batchStudentsModal.error ? (
+                <div className="banner" role="alert">{batchStudentsModal.error}</div>
+              ) : batchStudentsModal.students.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--muted)' }}>
+                  No students are currently linked to this Batch ID.
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="table" style={{ width: '100%', fontSize: '0.86rem' }}>
+                    <thead>
+                      <tr>
+                        <th>Student ID</th>
+                        <th>Reg. No.</th>
+                        <th>Student Name</th>
+                        <th>Guardian</th>
+                        <th>Phone</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {batchStudentsModal.students.map((st, idx) => (
+                        <tr key={st.studentId || idx}>
+                          <td><b>{st.studentId}</b></td>
+                          <td>{st.registrationNumber || '—'}</td>
+                          <td style={{ fontWeight: 600 }}>{st.name}</td>
+                          <td>{st.guardianName || '—'}</td>
+                          <td>{st.phone || '—'}</td>
+                          <td>
+                            <span className="pill" style={{
+                              background: String(st.status || 'Active').toLowerCase() === 'inactive' ? '#fee2e2' : '#dcfce7',
+                              color: String(st.status || 'Active').toLowerCase() === 'inactive' ? '#b91c1c' : '#15803d'
+                            }}>
+                              {st.status || 'Active'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer" style={{ padding: '12px 20px', borderTop: '1px solid var(--line)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.84rem', color: 'var(--muted)' }}>
+                Total Students: <b>{batchStudentsModal.students.length}</b>
+              </span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setBatchStudentsModal({ open: false, loading: false, batch: null, students: [], error: '' })}
+              >
+                Close
               </button>
             </div>
           </div>
