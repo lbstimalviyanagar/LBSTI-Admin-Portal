@@ -4931,6 +4931,350 @@ td:has(.empty), td:has(.skel) {
   }
 }
 
+.student-attendance-page,
+.student-attendance-page > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.student-attendance-page h2,
+.student-attendance-page h3,
+.student-attendance-page p,
+.student-attendance-page .student-attendance-meta span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.staff-attendance-page .modal input,
+.staff-attendance-page .modal select,
+.staff-attendance-page .modal textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.student-attendance-page .table-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.student-attendance-page .student-attendance-history-picker {
+  flex: 1 1 260px;
+  max-width: 100%;
+  min-width: 0 !important;
+}
+
+.student-attendance-page .student-attendance-meta {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.student-attendance-page .student-attendance-history-stats {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .student-attendance-page .student-attendance-bulk-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .student-attendance-page .student-attendance-bulk-actions .btn {
+    flex: 1 1 140px;
+    justify-content: center;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .student-attendance-page .student-attendance-month-picker {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .student-attendance-page table.student-attendance-table {
+    min-width: 100% !important;
+    width: 100% !important;
+    border-collapse: separate !important;
+    border-spacing: 0 !important;
+  }
+
+  .student-attendance-page table.student-attendance-table thead {
+    display: none !important;
+  }
+
+  .student-attendance-page table.student-attendance-table tbody {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .student-attendance-page table.student-attendance-table tbody tr {
+    display: flex !important;
+    flex-direction: column !important;
+    box-sizing: border-box !important;
+    min-width: 0;
+    max-width: 100%;
+    padding: 14px 16px !important;
+    margin-bottom: 12px !important;
+    border: 1px solid var(--line, #e2e8f0) !important;
+    border-radius: 12px !important;
+    background: #fff !important;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .05) !important;
+  }
+
+  .student-attendance-page table.student-attendance-table tbody tr:last-child {
+    margin-bottom: 0 !important;
+  }
+
+  .student-attendance-page table.student-attendance-table td {
+    display: flex !important;
+    align-items: flex-start !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 10px 0 !important;
+    border: 0 !important;
+    border-bottom: 1px solid #f1f5f9 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+
+  .student-attendance-page table.student-attendance-table td::before {
+    flex: 0 0 auto;
+    margin-right: 12px;
+    color: #475569;
+    font-size: .82rem;
+    font-weight: 700;
+    content: attr(data-label);
+  }
+
+  .student-attendance-page table.student-attendance-table td > * {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    text-align: right !important;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-primary] {
+    order: -1;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    padding: 2px 0 12px !important;
+    text-align: left !important;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-primary]::before {
+    margin: 0 0 4px;
+    color: #64748b;
+    font-size: .72rem;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-primary] > * {
+    text-align: left !important;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-actions] {
+    order: 99;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px;
+    border-bottom: 0 !important;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-actions]::before {
+    margin: 0;
+  }
+
+  .student-attendance-page table.student-attendance-table td[data-card-actions] button {
+    min-width: 0;
+    white-space: normal;
+  }
+
+  .student-attendance-page table.student-attendance-table [data-card-action-grid] {
+    display: grid !important;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    max-width: 260px;
+  }
+
+  .student-attendance-page table.student-attendance-table .input {
+    width: 62% !important;
+    max-width: 62% !important;
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar > * {
+    min-width: 0;
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar > div:last-child {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    margin-left: 0 !important;
+  }
+
+  .staff-attendance-page table.staff-leave-table,
+  .staff-attendance-page .table-container table.mobile-card-stack {
+    min-width: 100% !important;
+    width: 100% !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack thead {
+    display: none !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack tbody {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack tbody tr {
+    display: flex !important;
+    flex-direction: column !important;
+    box-sizing: border-box !important;
+    min-width: 0;
+    max-width: 100%;
+    padding: 14px 16px !important;
+    margin-bottom: 12px !important;
+    border: 1px solid var(--line, #e2e8f0) !important;
+    border-radius: 12px !important;
+    background: #fff !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack tbody tr.empty-row {
+    display: block !important;
+    padding: 24px 16px !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td {
+    display: flex !important;
+    align-items: flex-start !important;
+    justify-content: space-between !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 10px 0 !important;
+    border: 0 !important;
+    border-bottom: 1px solid #f1f5f9 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+
+  .staff-attendance-page table.mobile-card-stack tbody tr.empty-row td {
+    display: block !important;
+    padding: 0 !important;
+    border: 0 !important;
+    text-align: center !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack tbody tr.empty-row td::before {
+    display: none !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td::before {
+    flex: 0 0 auto;
+    margin-right: 12px;
+    color: #475569;
+    font-size: .82rem;
+    font-weight: 700;
+    content: attr(data-label);
+  }
+
+  .staff-attendance-page table.mobile-card-stack td > * {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td[data-card-primary] {
+    order: -1;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    padding: 2px 0 12px !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td[data-card-primary]::before {
+    margin: 0 0 4px;
+    font-size: .72rem;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td[data-card-actions] {
+    order: 99;
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px;
+    border-bottom: 0 !important;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td[data-card-actions] > div,
+  .staff-attendance-page table.mobile-card-stack td[data-card-actions] > span {
+    display: flex !important;
+    flex-wrap: wrap;
+    gap: 6px !important;
+    max-width: 100%;
+  }
+
+  .staff-attendance-page table.mobile-card-stack td[data-card-actions] button {
+    flex: 1 1 100px;
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 600px) {
+  .student-attendance-page .student-attendance-history-stats {
+    width: 100%;
+    gap: 8px !important;
+  }
+
+  .student-attendance-page .student-attendance-history-stats > div {
+    flex: 1 1 110px;
+    min-width: 0;
+  }
+
+  .student-attendance-page .student-attendance-bulk-actions .btn {
+    flex-basis: 100%;
+  }
+
+  .student-attendance-page .student-attendance-month-picker {
+    width: 100%;
+  }
+
+  .student-attendance-page .student-attendance-month-picker .input {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar > div:last-child {
+    flex-wrap: wrap;
+  }
+
+  .staff-attendance-page table.staff-leave-table td[data-label="Actions"] > span {
+    display: flex !important;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .staff-attendance-page .staff-attendance-audit-modal {
+    max-width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (min-width: 421px) and (max-width: 600px) {
+  .staff-attendance-page .staff-attendance-time-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
 .calendar-page,
 .calendar-page > * {
   min-width: 0;

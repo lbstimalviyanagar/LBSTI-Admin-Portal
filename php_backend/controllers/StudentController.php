@@ -1,4 +1,6 @@
 <?php
+
+require_once __DIR__ . '/../helpers/StudentIdentity.php';
 function normalizeStudent($row) {
     return [
         "id" => (int)$row["id"],
@@ -68,10 +70,23 @@ function getStudents($pdo) {
         SELECT student_record_id, batch_id
         FROM student_batch_assignments
     ")->fetchAll(PDO::FETCH_ASSOC);
+    $identityReviewRows = $pdo->query("
+        SELECT canonical_student_record_id, duplicate_student_record_id, reason
+        FROM student_identity_merge_reviews
+        WHERE status = 'pending'
+    ")->fetchAll(PDO::FETCH_ASSOC);
 
     $assignments = [];
     foreach ($assignmentRows as $assignment) {
         $assignments[(string)$assignment["student_record_id"]] = $assignment["batch_id"];
+    }
+    $identityReviews = [];
+    foreach ($identityReviewRows as $review) {
+        foreach ([$review["canonical_student_record_id"], $review["duplicate_student_record_id"]] as $recordId) {
+            if ($recordId !== null) {
+                $identityReviews[(string)$recordId][] = $review["reason"];
+            }
+        }
     }
 
     $batchesById = [];
@@ -110,6 +125,8 @@ function getStudents($pdo) {
         $normalized["assignedBatch"] = count($matches) === 1 ? normalizeStudentBatch($matches[0]) : null;
         $normalized["batchAssignmentConflict"] = !$hasExplicitAssignment && count($matches) > 1;
         $normalized["batchAssignmentExplicit"] = $hasExplicitAssignment;
+        $normalized["identityReview"] = !empty($identityReviews[$recordId]);
+        $normalized["identityReviewReason"] = implode(' ', array_unique($identityReviews[$recordId] ?? []));
         $data[] = $normalized;
     }
 
@@ -229,6 +246,13 @@ function generateNextStudentId($pdo) {
             if ($num > $maxNum) $maxNum = $num;
         }
     }
+    $aliases = $pdo->query("SELECT legacy_student_id FROM student_identity_aliases");
+    while ($row = $aliases->fetch(PDO::FETCH_ASSOC)) {
+        if (preg_match('/(?:S|STU-?)([0-9]+)/i', $row['legacy_student_id'], $m)) {
+            $num = (int)$m[1];
+            if ($num > $maxNum) $maxNum = $num;
+        }
+    }
     do {
         $maxNum++;
         $newId = "S" . $maxNum;
@@ -272,35 +296,62 @@ function createStudent($pdo, $body) {
         die(json_encode(["error" => true, "message" => "Student Name is required."]));
     }
 
-    $cleanName = strtolower($name);
-    $cleanPhone = preg_replace('/[^0-9]/', '', $phone);
-    $cleanEmail = strtolower($email);
+    $cleanName = normalizeStudentIdentityName($name);
+    $cleanPhone = normalizeStudentIdentityPhone($phone);
+    $identityMatches = findStudentIdentityMatches($pdo, $name, $phone);
+    if (count($identityMatches) > 1) {
+        foreach ($identityMatches as $candidate) {
+            recordStudentIdentityReview(
+                $pdo,
+                $candidate,
+                $name,
+                $phone,
+                'manual_registration',
+                'Multiple existing records have the same normalized name and phone; verify the canonical Student ID.'
+            );
+        }
+        http_response_code(409);
+        echo json_encode([
+            "error" => true,
+            "code" => "IDENTITY_REVIEW_REQUIRED",
+            "message" => "Matching student records need admin verification before this registration can continue."
+        ]);
+        return;
+    }
 
-    // 1. Validation check across existing records based on "Name", "Phone", and "Email"
-    $stmt = $pdo->prepare("SELECT * FROM students WHERE LOWER(TRIM(name)) = ?");
-    $stmt->execute([$cleanName]);
-    $candidates = $stmt->fetchAll();
-
-    $matchedStudent = null;
-    foreach ($candidates as $cand) {
-        $candPhone = preg_replace('/[^0-9]/', '', $cand['phone'] ?? '');
-        $candEmail = strtolower(trim($cand['email'] ?? ''));
-
-        // Match Name, Phone, and Email
-        $phoneMatches = ($cleanPhone !== '' && $candPhone !== '' && ($cleanPhone === $candPhone || substr($cleanPhone, -10) === substr($candPhone, -10)))
-                        || ($cleanPhone === '' && $candPhone === '');
-        $emailMatches = ($cleanEmail !== '' && $candEmail !== '' && $cleanEmail === $candEmail)
-                        || ($cleanEmail === '' && $candEmail === '');
-
-        if ($phoneMatches && $emailMatches) {
-            $matchedStudent = $cand;
-            break;
+    $matchedStudent = $identityMatches[0] ?? null;
+    if (!$matchedStudent) {
+        $nameCandidates = findStudentNameCandidates($pdo, $name);
+        if ($nameCandidates) {
+            foreach ($nameCandidates as $candidate) {
+                recordStudentIdentityReview(
+                    $pdo,
+                    $candidate,
+                    $name,
+                    $phone,
+                    'manual_registration',
+                    'A similar name exists with different or missing phone information; verify before creating another record.'
+                );
+            }
+            http_response_code(409);
+            echo json_encode([
+                "error" => true,
+                "code" => "IDENTITY_REVIEW_REQUIRED",
+                "message" => "A similar student record exists. Admin verification is required before creating another record."
+            ]);
+            return;
         }
     }
 
-    // 2. If a record exactly matches an existing student's Name, Phone, and Email:
     if ($matchedStudent) {
         $existingStudentId = $matchedStudent['student_id'];
+        if ($cleanName !== '' && $cleanPhone !== '') {
+            $identityKey = hash('sha256', $cleanName . '||' . $cleanPhone);
+            $pdo->prepare("
+                INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                VALUES (?, ?, ?)
+            ")->execute([$identityKey, (int)$matchedStudent['id'], $existingStudentId]);
+        }
 
         if (!empty($course)) {
             // Check if student already enrolled in this exact course
@@ -370,6 +421,49 @@ function createStudent($pdo, $body) {
         $finalStudentId = generateNextStudentId($pdo);
     }
 
+    $identityKey = ($cleanName !== '' && $cleanPhone !== '')
+        ? hash('sha256', $cleanName . '||' . $cleanPhone)
+        : null;
+    if ($identityKey !== null) {
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare("
+                INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                VALUES (?, NULL, NULL)
+            ")->execute([$identityKey]);
+            $keyStmt = $pdo->prepare("
+                SELECT student_record_id
+                FROM student_identity_keys
+                WHERE identity_key = ?
+                FOR UPDATE
+            ");
+            $keyStmt->execute([$identityKey]);
+            $identityOwner = $keyStmt->fetchColumn();
+            if ($identityOwner !== false && $identityOwner !== null) {
+                $pdo->commit();
+                return createStudent($pdo, $body);
+            }
+
+            $concurrentMatches = findStudentIdentityMatches($pdo, $name, $phone);
+            if ($concurrentMatches) {
+                $pdo->prepare("
+                    UPDATE student_identity_keys
+                    SET student_record_id = ?, student_id = ?
+                    WHERE identity_key = ?
+                ")->execute([
+                    (int)$concurrentMatches[0]['id'],
+                    $concurrentMatches[0]['student_id'],
+                    $identityKey
+                ]);
+                $pdo->commit();
+                return createStudent($pdo, $body);
+            }
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            throw $e;
+        }
+    }
+
     $now = date("Y-m-d H:i:s");
     $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
     $stmt->execute([$finalStudentId, $name, $guardianName, $phone, $email, $remarks, $now, $now]);
@@ -383,6 +477,15 @@ function createStudent($pdo, $body) {
         $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $now, $now]);
     }
 
+    if ($identityKey !== null) {
+        $pdo->prepare("
+            UPDATE student_identity_keys
+            SET student_record_id = ?, student_id = ?
+            WHERE identity_key = ? AND student_record_id IS NULL
+        ")->execute([(int)$newDbId, $finalStudentId, $identityKey]);
+        $pdo->commit();
+    }
+
     $stmt = $pdo->prepare("SELECT * FROM students WHERE id = ?");
     $stmt->execute([$newDbId]);
     http_response_code(201);
@@ -392,7 +495,7 @@ function createStudent($pdo, $body) {
 
 function updateStudent($pdo, $id, $body) {
     ensureStudentsAndEnrollmentsTables($pdo);
-    $currentStmt = $pdo->prepare("SELECT student_id FROM students WHERE id = ? LIMIT 1");
+    $currentStmt = $pdo->prepare("SELECT * FROM students WHERE id = ? LIMIT 1");
     $currentStmt->execute([$id]);
     $current = $currentStmt->fetch(PDO::FETCH_ASSOC);
     if (!$current) {
@@ -405,6 +508,47 @@ function updateStudent($pdo, $id, $body) {
         http_response_code(409);
         echo json_encode(["message" => "Student ID cannot be changed because historical records are linked to it."]);
         return;
+    }
+
+    $nextName = array_key_exists("name", $body) ? trim((string)$body["name"]) : (string)$current["name"];
+    $nextPhone = array_key_exists("phone", $body) ? trim((string)$body["phone"]) : (string)($current["phone"] ?? "");
+    $identityChanged = normalizeStudentIdentityName($nextName) !== normalizeStudentIdentityName($current["name"])
+        || normalizeStudentIdentityPhone($nextPhone) !== normalizeStudentIdentityPhone($current["phone"] ?? "");
+    if ($identityChanged) {
+        $exactMatches = array_values(array_filter(
+            findStudentIdentityMatches($pdo, $nextName, $nextPhone),
+            function($candidate) use ($id) {
+                return (int)$candidate["id"] !== (int)$id;
+            }
+        ));
+        $nameMatches = array_values(array_filter(
+            findStudentNameCandidates($pdo, $nextName),
+            function($candidate) use ($id) {
+                return (int)$candidate["id"] !== (int)$id;
+            }
+        ));
+        if ($exactMatches || $nameMatches) {
+            $reviewCandidates = $exactMatches ?: $nameMatches;
+            foreach ($reviewCandidates as $candidate) {
+                recordStudentIdentityReview(
+                    $pdo,
+                    $candidate,
+                    $nextName,
+                    $nextPhone,
+                    "student_profile_update",
+                    $exactMatches
+                        ? "A profile update matches another student identity; verify the canonical Student ID before changing identity fields."
+                        : "A profile update has a similar name with different or missing phone information; verify before changing identity fields."
+                );
+            }
+            http_response_code(409);
+            echo json_encode([
+                "error" => true,
+                "code" => "IDENTITY_REVIEW_REQUIRED",
+                "message" => "The updated name and phone may match another student. Admin verification is required."
+            ]);
+            return;
+        }
     }
 
     $updates = [];
@@ -444,8 +588,50 @@ function updateStudent($pdo, $id, $body) {
         $params[] = $now;
         $params[] = $id;
         $sql = "UPDATE students SET " . implode(", ", $updates) . " WHERE id = ?";
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
+        if ($identityChanged) {
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare("DELETE FROM student_identity_keys WHERE student_record_id = ?")
+                    ->execute([(int)$id]);
+                $identityName = normalizeStudentIdentityName($nextName);
+                $identityPhone = normalizeStudentIdentityPhone($nextPhone);
+                if ($identityName !== "" && $identityPhone !== "") {
+                    $identityKey = hash("sha256", $identityName . "||" . $identityPhone);
+                    $pdo->prepare("
+                        INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                        VALUES (?, NULL, NULL)
+                    ")->execute([$identityKey]);
+                    $identityLock = $pdo->prepare("
+                        SELECT student_record_id FROM student_identity_keys
+                        WHERE identity_key = ? FOR UPDATE
+                    ");
+                    $identityLock->execute([$identityKey]);
+                    $identityOwner = $identityLock->fetchColumn();
+                    if ($identityOwner !== false && $identityOwner !== null && (int)$identityOwner !== (int)$id) {
+                        $pdo->rollBack();
+                        http_response_code(409);
+                        echo json_encode([
+                            "error" => true,
+                            "code" => "IDENTITY_REVIEW_REQUIRED",
+                            "message" => "The student identity changed while this profile was being updated. Please retry after verification."
+                        ]);
+                        return;
+                    }
+                    $pdo->prepare("
+                        UPDATE student_identity_keys
+                        SET student_record_id = ?, student_id = ?
+                        WHERE identity_key = ?
+                    ")->execute([(int)$id, $current["student_id"], $identityKey]);
+                }
+                $pdo->prepare($sql)->execute($params);
+                $pdo->commit();
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
+        } else {
+            $pdo->prepare($sql)->execute($params);
+        }
     }
     
     $stmt = $pdo->prepare("SELECT * FROM students WHERE id = ?");
@@ -487,6 +673,7 @@ function bulkCreateStudents($pdo, $body) {
     $now = date("Y-m-d H:i:s");
     $existingStudent = $pdo->prepare("SELECT id FROM students WHERE student_id = ? LIMIT 1");
     $insertStudent = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    $seenIdentityKeys = [];
     $pdo->beginTransaction();
     foreach ($students as $st) {
         if (!is_array($st)) {
@@ -500,6 +687,63 @@ function bulkCreateStudents($pdo, $body) {
             $errors[] = "A student row is missing a name.";
             continue;
         }
+        $phone = trim((string)($st["phone"] ?? ""));
+        $nameKey = normalizeStudentIdentityName($name);
+        $phoneKey = normalizeStudentIdentityPhone($phone);
+        $identityKey = ($nameKey !== '' && $phoneKey !== '')
+            ? hash('sha256', $nameKey . '||' . $phoneKey)
+            : null;
+        if ($identityKey !== null && isset($seenIdentityKeys[$identityKey])) {
+            $skipped++;
+            continue;
+        }
+
+        $identityMatches = findStudentIdentityMatches($pdo, $name, $phone);
+        if (count($identityMatches) > 1) {
+            foreach ($identityMatches as $candidate) {
+                recordStudentIdentityReview(
+                    $pdo,
+                    $candidate,
+                    $name,
+                    $phone,
+                    'bulk_student_import',
+                    'Multiple existing records have the same normalized name and phone; verify the canonical Student ID.'
+                );
+            }
+            $skipped++;
+            $errors[] = "Student '{$name}' matches multiple existing records and needs admin verification.";
+            continue;
+        }
+        if (count($identityMatches) === 1) {
+            $candidate = $identityMatches[0];
+            if ($identityKey !== null) {
+                $pdo->prepare("
+                    INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                    VALUES (?, ?, ?)
+                ")->execute([$identityKey, (int)$candidate['id'], $candidate['student_id']]);
+                $seenIdentityKeys[$identityKey] = true;
+            }
+            $skipped++;
+            continue;
+        }
+
+        $nameCandidates = findStudentNameCandidates($pdo, $name);
+        if ($nameCandidates) {
+            foreach ($nameCandidates as $candidate) {
+                recordStudentIdentityReview(
+                    $pdo,
+                    $candidate,
+                    $name,
+                    $phone,
+                    'bulk_student_import',
+                    'A similar name exists with different or missing phone information; verify before creating another record.'
+                );
+            }
+            $skipped++;
+            $errors[] = "Student '{$name}' has a possible identity match that needs admin verification.";
+            continue;
+        }
+
         $studentId = trim($st["studentId"] ?? "");
         if ($studentId === "" || strtolower($studentId) === "autofilled") {
             $studentId = generateNextStudentId($pdo);
@@ -510,10 +754,43 @@ function bulkCreateStudents($pdo, $body) {
                 $skipped++;
                 continue;
             }
-            $insertStudent->execute([$studentId, $name, $st["guardianName"] ?? "", $st["phone"] ?? "", $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
+            if ($identityKey !== null) {
+                $pdo->prepare("
+                    INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                    VALUES (?, NULL, NULL)
+                ")->execute([$identityKey]);
+                $identityLock = $pdo->prepare("
+                    SELECT student_record_id
+                    FROM student_identity_keys
+                    WHERE identity_key = ?
+                    FOR UPDATE
+                ");
+                $identityLock->execute([$identityKey]);
+                $identityOwner = $identityLock->fetchColumn();
+                if ($identityOwner !== false && $identityOwner !== null) {
+                    $seenIdentityKeys[$identityKey] = true;
+                    $skipped++;
+                    continue;
+                }
+            }
+            $insertStudent->execute([$studentId, $name, $st["guardianName"] ?? "", $phone, $st["email"] ?? "", $st["remarks"] ?? "", $now, $now]);
+            if ($identityKey !== null) {
+                $pdo->prepare("
+                    UPDATE student_identity_keys
+                    SET student_record_id = ?, student_id = ?
+                    WHERE identity_key = ? AND student_record_id IS NULL
+                ")->execute([(int)$pdo->lastInsertId(), $studentId, $identityKey]);
+                $seenIdentityKeys[$identityKey] = true;
+            }
             $success++;
         } catch (Exception $e) {
             error_log("Student import failed for {$studentId}: " . $e->getMessage());
+            if ($identityKey !== null) {
+                $pdo->prepare("
+                    DELETE FROM student_identity_keys
+                    WHERE identity_key = ? AND student_record_id IS NULL
+                ")->execute([$identityKey]);
+            }
             $skipped++;
             $errors[] = "Unable to import student {$studentId}; existing records were not modified.";
         }

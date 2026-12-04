@@ -445,7 +445,7 @@ export default function StudentAttendancePage({ user, onToast }) {
       {/* TAB 1: Daily Attendance Sheet */}
       {activeTab === 'record' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
             <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem', borderLeft: '4px solid #2563eb' }}>
               <span style={{ fontSize: '0.85rem', color: '#64748b' }}>Total Student Attendance</span>
               <strong style={{ display: 'block', marginTop: '0.35rem', fontSize: '1.75rem', color: '#0f172a' }}>
@@ -466,7 +466,7 @@ export default function StudentAttendancePage({ user, onToast }) {
           
           {/* Top Control & Filter Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem', alignItems: 'end' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '0.85rem', alignItems: 'end' }}>
               <div>
                 <label className="label">Attendance Date</label>
                 <input
@@ -523,7 +523,7 @@ export default function StudentAttendancePage({ user, onToast }) {
             {/* Quick Action Buttons & Summary Counters */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: '1rem' }}>
               {/* Counters */}
-              <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'center', flexWrap: 'wrap', fontSize: '0.9rem' }}>
+              <div className="student-attendance-counters" style={{ display: 'flex', gap: '1.25rem', alignItems: 'center', flexWrap: 'wrap', fontSize: '0.9rem' }}>
                 <span style={{ color: '#475569' }}>Total Enrolled: <b>{dayStats.total}</b></span>
                 <span style={{ color: '#047857' }}>● Present: <b>{dayStats.present}</b></span>
                 <span style={{ color: '#b91c1c' }}>● Absent: <b>{dayStats.absent}</b></span>
@@ -537,7 +537,7 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
 
               {/* Batch Controls */}
-              <div style={{ display: 'flex', gap: '0.6rem' }}>
+              <div className="student-attendance-bulk-actions" style={{ display: 'flex', gap: '0.6rem' }}>
                 <button
                   type="button"
                   className="btn"
@@ -580,7 +580,7 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
             ) : (
               <div className="table-wrap">
-                <table className="table mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <table className="table mobile-card-stack student-attendance-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', textAlign: 'left', fontSize: '0.85rem', color: '#475569' }}>
                       <th style={{ padding: '0.85rem 1rem', width: '50px' }}>#</th>
@@ -757,7 +757,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                 </p>
               </div>
 
-              <div style={{ minWidth: '260px' }}>
+              <div className="student-attendance-history-picker" style={{ minWidth: '260px' }}>
                 <select
                   className="select"
                   value={selectedStudentForHistory?.id || ''}
@@ -783,7 +783,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
                   <div>
                     <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 700, color: '#0f172a' }}>{selectedStudentForHistory.name}</h2>
-                    <div style={{ display: 'flex', gap: '1rem', marginTop: '0.35rem', fontSize: '0.85rem', color: '#475569' }}>
+                    <div className="student-attendance-meta" style={{ display: 'flex', gap: '1rem', marginTop: '0.35rem', fontSize: '0.85rem', color: '#475569' }}>
                       <span><b>Course:</b> {selectedStudentForHistory.course}</span>
                       <span><b>Batch:</b> {selectedStudentForHistory.batchTime}</span>
                       <span><b>Phone:</b> {selectedStudentForHistory.phone || '–'}</span>
@@ -791,7 +791,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                   </div>
 
                   {studentHistoryStats && (
-                    <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+                    <div className="student-attendance-history-stats" style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
                       <div style={{ textAlign: 'center', padding: '0.5rem 1rem', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                         <span style={{ fontSize: '0.75rem', color: '#64748b', display: 'block' }}>Total Sessions</span>
                         <b style={{ fontSize: '1.1rem', color: '#0f172a' }}>{studentHistoryStats.total}</b>
@@ -830,7 +830,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                   </div>
                 ) : (
                   <div className="table-wrap">
-                    <table className="table mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                    <table className="table mobile-card-stack student-attendance-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                       <thead>
                         <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', textAlign: 'left', fontSize: '0.85rem', color: '#475569' }}>
                           <th style={{ padding: '0.85rem 1rem' }}>Date</th>
@@ -903,7 +903,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                 </p>
               </div>
 
-              <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+              <div className="student-attendance-month-picker" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
                 <label className="label" style={{ margin: 0 }}>Select Month:</label>
                 <input
                   type="month"
@@ -929,7 +929,7 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
             ) : (
               <div className="table-wrap">
-                <table className="table mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <table className="table mobile-card-stack student-attendance-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', textAlign: 'left', fontSize: '0.85rem', color: '#475569' }}>
                       <th style={{ padding: '0.85rem 1rem' }}>Student Name</th>

@@ -2,13 +2,10 @@
 
 require_once __DIR__ . '/StudentController.php';
 require_once __DIR__ . '/BatchController.php';
+require_once __DIR__ . '/../helpers/StudentIdentity.php';
 
 function csvNormalizePhone($phone) {
-    $digits = preg_replace('/\D+/', '', (string)$phone);
-    if (strlen($digits) > 10) {
-        $digits = substr($digits, -10);
-    }
-    return $digits;
+    return normalizeStudentIdentityPhone($phone);
 }
 
 function csvNormalizeDate($raw) {
@@ -32,12 +29,14 @@ function csvResolveFacultyMap($pdo) {
     $rows = $pdo->query("
         SELECT id, full_name, username, role
         FROM portal_users
-        WHERE (full_name IS NOT NULL AND TRIM(full_name) != '')
-           OR (username IS NOT NULL AND TRIM(username) != '')
+        WHERE is_active = 1
+          AND (
+            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
+            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
+          )
     ")->fetchAll(PDO::FETCH_ASSOC);
 
     $exact = [];
-    $firstToken = [];
     $namesById = [];
     foreach ($rows as $r) {
         $id = (int)$r['id'];
@@ -48,17 +47,12 @@ function csvResolveFacultyMap($pdo) {
             $k = strtolower(trim((string)$cand));
             if ($k !== '') {
                 $exact[$k][$id] = $id;
-                $parts = preg_split('/\s+/', $k);
-                if (!empty($parts[0])) {
-                    $firstToken[$parts[0]][$id] = $id;
-                }
             }
         }
     }
 
     return [
         'exact' => $exact,
-        'firstToken' => $firstToken,
         'namesById' => $namesById
     ];
 }
@@ -68,13 +62,6 @@ function csvMatchFacultyId($facultyName, $facultyMap) {
     if ($key === '') return null;
     if (isset($facultyMap['exact'][$key]) && count($facultyMap['exact'][$key]) === 1) {
         return array_values($facultyMap['exact'][$key])[0];
-    }
-    if (isset($facultyMap['firstToken'][$key]) && count($facultyMap['firstToken'][$key]) === 1) {
-        return array_values($facultyMap['firstToken'][$key])[0];
-    }
-    $parts = preg_split('/\s+/', $key);
-    if (!empty($parts[0]) && isset($facultyMap['firstToken'][$parts[0]]) && count($facultyMap['firstToken'][$parts[0]]) === 1) {
-        return array_values($facultyMap['firstToken'][$parts[0]])[0];
     }
     return null;
 }
@@ -99,7 +86,7 @@ function analyzeCsvStudentImport($pdo, $rows) {
     foreach ($existingStudents as $st) {
         $studentsByStudentId[strtolower(trim((string)$st['student_id']))] = $st;
         $p = csvNormalizePhone($st['phone'] ?? '');
-        $n = strtolower(trim((string)($st['name'] ?? '')));
+        $n = normalizeStudentIdentityName($st['name'] ?? '');
         if ($p !== '' && $n !== '') {
             $studentsByPhoneName[$p . '||' . $n][] = $st;
         }
@@ -115,7 +102,7 @@ function analyzeCsvStudentImport($pdo, $rows) {
             $enrollmentsByReg[$regKey] = $enr;
         }
         $scKey = strtolower(trim((string)$enr['student_id'])) . '||' . strtolower(trim((string)$enr['course']));
-        $enrollmentsByStudentCourse[$scKey] = $enr;
+        $enrollmentsByStudentCourse[$scKey][] = $enr;
     }
 
     // Load existing batches
@@ -127,8 +114,10 @@ function analyzeCsvStudentImport($pdo, $rows) {
     ")->fetchAll(PDO::FETCH_ASSOC);
 
     $batchesByKey = [];
+    $batchesById = [];
     $maxBatchNum = 0;
     foreach ($existingBatches as $b) {
+        $batchesById[(string)$b['id']] = $b;
         if (preg_match('/BATCH-?(\d+)/i', (string)($b['batch_code'] ?? ''), $m)) {
             $num = (int)$m[1];
             if ($num > $maxBatchNum) $maxBatchNum = $num;
@@ -144,10 +133,28 @@ function analyzeCsvStudentImport($pdo, $rows) {
         }
     }
 
+    $enrollmentAssignmentRows = $pdo->query("
+        SELECT e.id, e.batch_id, a.faculty_id AS schedule_faculty_id,
+               a.batch_time AS schedule_batch_time, b.batch_time,
+               b.instructor_id AS batch_faculty_id,
+               COALESCE(NULLIF(u.full_name, ''), u.username) AS batch_faculty_name
+        FROM enrollments e
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        LEFT JOIN portal_users u ON u.id = b.instructor_id
+    ")->fetchAll(PDO::FETCH_ASSOC);
+    $enrollmentAssignmentsById = [];
+    foreach ($enrollmentAssignmentRows as $assignment) {
+        $enrollmentAssignmentsById[(string)$assignment['id']] = $assignment;
+    }
+
     $seenCsvRegs = [];
     $seenCsvNamePhoneCourse = [];
     $plannedBatches = [];
     $analyzedRows = [];
+    $csvStudentsByIdentity = [];
+    $csvPhonesByName = [];
+    $newStudentIdentitySequence = 0;
     $conflicts = [];
 
     $stats = [
@@ -178,7 +185,7 @@ function analyzeCsvStudentImport($pdo, $rows) {
         $stats['totalRows']++;
 
         $cleanPhone = csvNormalizePhone($phone);
-        $cleanName = strtolower($name);
+        $cleanName = normalizeStudentIdentityName($name);
         $cleanCourse = strtolower($course);
         $regKey = strtolower($reg);
 
@@ -226,6 +233,22 @@ function analyzeCsvStudentImport($pdo, $rows) {
 
         if ($regKey !== '' && isset($enrollmentsByReg[$regKey])) {
             $matchedEnrollment = $enrollmentsByReg[$regKey];
+            if (strtolower(trim((string)$matchedEnrollment['course'])) !== $cleanCourse) {
+                $stats['conflictingRows']++;
+                $reason = "REG {$reg} belongs to course '{$matchedEnrollment['course']}', but CSV has '{$course}'";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
             $sidKey = strtolower(trim((string)$matchedEnrollment['student_id']));
             if (isset($studentsByStudentId[$sidKey])) {
                 $matchedStudent = $studentsByStudentId[$sidKey];
@@ -274,6 +297,149 @@ function analyzeCsvStudentImport($pdo, $rows) {
             }
         }
 
+        if ($matchedStudent && $matchMethod === 'REG' && $cleanPhone !== ''
+            && csvNormalizePhone($matchedStudent['phone'] ?? '') !== ''
+            && csvNormalizePhone($matchedStudent['phone'] ?? '') !== $cleanPhone) {
+            $stats['conflictingRows']++;
+            $reason = "REG {$reg} matches an existing student, but the CSV phone number conflicts with the database.";
+            $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+            $analyzedRows[] = [
+                'rowNumber' => $rowNum,
+                'reg' => $reg,
+                'name' => $name,
+                'course' => $course,
+                'time' => $time,
+                'faculty' => $faculty,
+                'action' => 'conflict',
+                'reason' => $reason
+            ];
+            continue;
+        }
+
+        $identityKey = ($cleanName !== '' && $cleanPhone !== '')
+            ? $cleanName . '||' . $cleanPhone
+            : '';
+        $newStudentKey = null;
+        $isFirstCsvStudent = false;
+        $priorCsvStudent = $identityKey !== '' ? ($csvStudentsByIdentity[$identityKey] ?? null) : null;
+        if ($matchedStudent) {
+            if ($priorCsvStudent && (
+                $priorCsvStudent['newStudentKey'] !== null
+                || (string)$priorCsvStudent['studentId'] !== (string)$matchedStudent['student_id']
+            )) {
+                $stats['conflictingRows']++;
+                $reason = "Rows with the same normalized name and phone resolve to different existing students.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+            if ($identityKey !== '') {
+                $csvStudentsByIdentity[$identityKey] = [
+                    'studentId' => (string)$matchedStudent['student_id'],
+                    'newStudentKey' => null
+                ];
+            }
+        } elseif ($priorCsvStudent) {
+            if ($priorCsvStudent['newStudentKey'] !== null) {
+                $newStudentKey = $priorCsvStudent['newStudentKey'];
+                $matchMethod = 'CSV+NAME+PHONE';
+            } else {
+                $matchedStudent = $studentsByStudentId[strtolower(trim((string)$priorCsvStudent['studentId']))] ?? null;
+                if (!$matchedStudent) {
+                    $stats['conflictingRows']++;
+                    $reason = "The existing student associated with this identity could not be found.";
+                    $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                    $analyzedRows[] = [
+                        'rowNumber' => $rowNum,
+                        'reg' => $reg,
+                        'name' => $name,
+                        'course' => $course,
+                        'time' => $time,
+                        'faculty' => $faculty,
+                        'action' => 'conflict',
+                        'reason' => $reason
+                    ];
+                    continue;
+                }
+            }
+        } else {
+            $nameMatches = array_values(array_filter($existingStudents, function($student) use ($cleanName) {
+                return normalizeStudentIdentityName($student['name'] ?? '') === $cleanName;
+            }));
+            if ($nameMatches) {
+                $stats['conflictingRows']++;
+                $reason = "A similar existing student name has different or missing phone information; admin verification is required.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+            if ($identityKey !== '') {
+                $newStudentKey = 'csv-student-' . (++$newStudentIdentitySequence);
+                $csvStudentsByIdentity[$identityKey] = [
+                    'studentId' => null,
+                    'newStudentKey' => $newStudentKey
+                ];
+                $isFirstCsvStudent = true;
+            }
+        }
+
+        if ($matchedEnrollment && (!$matchedStudent
+            || strtolower(trim((string)$matchedEnrollment['student_id'])) !== strtolower(trim((string)$matchedStudent['student_id'])))) {
+            $stats['conflictingRows']++;
+            $reason = "REG {$reg} and the matched student identify different existing records.";
+            $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+            $analyzedRows[] = [
+                'rowNumber' => $rowNum,
+                'reg' => $reg,
+                'name' => $name,
+                'course' => $course,
+                'time' => $time,
+                'faculty' => $faculty,
+                'action' => 'conflict',
+                'reason' => $reason
+            ];
+            continue;
+        }
+
+        $priorPhonesForName = $csvPhonesByName[$cleanName] ?? [];
+        $hasMissingPhoneVariant = array_key_exists('', $priorPhonesForName);
+        if (!$matchedStudent && $cleanName !== ''
+            && (($cleanPhone === '' && !empty($priorPhonesForName)) || ($cleanPhone !== '' && $hasMissingPhoneVariant))) {
+            $stats['conflictingRows']++;
+            $reason = "Rows with the same name have missing or different phone information; admin verification is required.";
+            $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+            $analyzedRows[] = [
+                'rowNumber' => $rowNum,
+                'reg' => $reg,
+                'name' => $name,
+                'course' => $course,
+                'time' => $time,
+                'faculty' => $faculty,
+                'action' => 'conflict',
+                'reason' => $reason
+            ];
+            continue;
+        }
+        if ($cleanName !== '') $csvPhonesByName[$cleanName][$cleanPhone] = true;
+
         // If REG is missing and no secondary match was found, do not auto-create uncertain match unless phone & name exist
         if ($reg === '' && !$matchedStudent && $cleanPhone === '') {
             $stats['conflictingRows']++;
@@ -292,11 +458,153 @@ function analyzeCsvStudentImport($pdo, $rows) {
             continue;
         }
 
+        if ($matchedStudent && !$matchedEnrollment) {
+            $scKey = strtolower(trim((string)$matchedStudent['student_id'])) . '||' . $cleanCourse;
+            $courseEnrollments = $enrollmentsByStudentCourse[$scKey] ?? [];
+            if (count($courseEnrollments) === 1) {
+                $matchedEnrollment = $courseEnrollments[0];
+                $matchMethod = 'STUDENT+COURSE';
+            } elseif (count($courseEnrollments) > 1) {
+                $stats['conflictingRows']++;
+                $reason = "Multiple existing enrollments match Student ID {$matchedStudent['student_id']} and course '{$course}'; skipped for safety.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+        }
+
         // 3. Resolve Batch (Course + Time + Faculty)
         $facultyId = csvMatchFacultyId($faculty, $facultyMap);
+        if ($faculty !== '' && $facultyId === null) {
+            if ($isFirstCsvStudent && $identityKey !== '') {
+                unset($csvStudentsByIdentity[$identityKey]);
+            }
+            $stats['conflictingRows']++;
+            $reason = "Faculty '{$faculty}' could not be matched uniquely to an active faculty record.";
+            $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+            $analyzedRows[] = [
+                'rowNumber' => $rowNum,
+                'reg' => $reg,
+                'name' => $name,
+                'course' => $course,
+                'time' => $time,
+                'faculty' => $faculty,
+                'action' => 'conflict',
+                'reason' => $reason
+            ];
+            continue;
+        }
+        $existingEnrollmentAssignment = $matchedEnrollment
+            ? ($enrollmentAssignmentsById[(string)$matchedEnrollment['id']] ?? null)
+            : null;
+        if ($existingEnrollmentAssignment) {
+            $existingTime = trim((string)($existingEnrollmentAssignment['schedule_batch_time']
+                ?: $existingEnrollmentAssignment['batch_time']));
+            $existingFacultyId = (int)($existingEnrollmentAssignment['schedule_faculty_id']
+                ?: $existingEnrollmentAssignment['batch_faculty_id']);
+            if ($existingTime !== '' && csvNormalizeBatchTime($existingTime) !== csvNormalizeBatchTime($time)) {
+                $stats['conflictingRows']++;
+                $reason = "REG {$reg} already has batch timing '{$existingTime}', which conflicts with CSV timing '{$time}'.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+            if ($facultyId !== null && $existingFacultyId > 0 && $facultyId !== $existingFacultyId) {
+                $stats['conflictingRows']++;
+                $reason = "REG {$reg} is already assigned to a different faculty member than the CSV.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+            if ($facultyId === null && $existingFacultyId > 0) {
+                $facultyId = $existingFacultyId;
+                $faculty = $existingEnrollmentAssignment['batch_faculty_name'] ?? '';
+            }
+            if (!empty($existingEnrollmentAssignment['batch_id'])
+                && !isset($batchesById[(string)$existingEnrollmentAssignment['batch_id']])) {
+                $stats['conflictingRows']++;
+                $reason = "REG {$reg} points to a batch record that no longer exists.";
+                $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+                $analyzedRows[] = [
+                    'rowNumber' => $rowNum,
+                    'reg' => $reg,
+                    'name' => $name,
+                    'course' => $course,
+                    'time' => $time,
+                    'faculty' => $faculty,
+                    'action' => 'conflict',
+                    'reason' => $reason
+                ];
+                continue;
+            }
+        }
         $bKey = csvBuildBatchKey($course, $time, $facultyId, $faculty);
 
-        if (isset($batchesByKey[$bKey])) {
+        $linkedBatch = $existingEnrollmentAssignment && !empty($existingEnrollmentAssignment['batch_id'])
+            ? $batchesById[(string)$existingEnrollmentAssignment['batch_id']]
+            : null;
+        if ($linkedBatch
+            && strtolower(trim((string)$linkedBatch['course_name'])) !== strtolower(trim($course))) {
+            $stats['conflictingRows']++;
+            $reason = "REG {$reg} is linked to a batch for a different course.";
+            $conflicts[] = ['rowNumber' => $rowNum, 'reg' => $reg, 'name' => $name, 'reason' => $reason];
+            $analyzedRows[] = [
+                'rowNumber' => $rowNum,
+                'reg' => $reg,
+                'name' => $name,
+                'course' => $course,
+                'time' => $time,
+                'faculty' => $faculty,
+                'action' => 'conflict',
+                'reason' => $reason
+            ];
+            continue;
+        }
+        if ($linkedBatch) {
+            $batchInfo = $linkedBatch;
+            $batchCode = $batchInfo['batch_code'];
+            $isNewBatch = false;
+            if (!isset($plannedBatches[$bKey])) {
+                $plannedBatches[$bKey] = [
+                    'batchId' => (int)$batchInfo['id'],
+                    'batchCode' => $batchCode,
+                    'courseName' => $batchInfo['course_name'],
+                    'batchTime' => $batchInfo['batch_time'],
+                    'facultyId' => $batchInfo['instructor_id'] ? (int)$batchInfo['instructor_id'] : null,
+                    'facultyName' => $batchInfo['instructor_name'] ?: ($faculty ?: 'Unassigned'),
+                    'isNew' => false,
+                    'studentCount' => 0
+                ];
+                $stats['existingBatchesReused']++;
+            }
+        } elseif (isset($batchesByKey[$bKey])) {
             $batchInfo = $batchesByKey[$bKey];
             $batchCode = $batchInfo['batch_code'];
             $isNewBatch = false;
@@ -337,16 +645,21 @@ function analyzeCsvStudentImport($pdo, $rows) {
         // Determine action
         if ($matchedStudent) {
             $stats['existingStudentsMatched']++;
-            $scKey = strtolower(trim((string)$matchedStudent['student_id'])) . '||' . $cleanCourse;
-            $needsEnrollment = !$matchedEnrollment && !isset($enrollmentsByStudentCourse[$scKey]);
+            $needsEnrollment = !$matchedEnrollment;
             if ($needsEnrollment) {
                 $stats['newEnrollmentsToCreate']++;
             }
             $action = $needsEnrollment ? 'existing_student_new_enrollment' : 'existing_update';
         } else {
-            $stats['newStudentsToCreate']++;
+            if ($newStudentKey === null) {
+                $newStudentKey = 'csv-student-' . (++$newStudentIdentitySequence);
+                $isFirstCsvStudent = true;
+            }
+            if ($isFirstCsvStudent) {
+                $stats['newStudentsToCreate']++;
+            }
             $stats['newEnrollmentsToCreate']++;
-            $action = 'new_student';
+            $action = $isFirstCsvStudent ? 'new_student' : 'existing_student_new_enrollment';
         }
 
         $analyzedRows[] = [
@@ -362,10 +675,15 @@ function analyzeCsvStudentImport($pdo, $rows) {
             'faculty' => $faculty,
             'facultyId' => $facultyId,
             'batchKey' => $bKey,
+            'batchId' => $linkedBatch ? (int)$linkedBatch['id'] : null,
+            'existingBatchId' => $matchedEnrollment && !empty($matchedEnrollment['batch_id'])
+                ? (int)$matchedEnrollment['batch_id']
+                : null,
             'batchCode' => $batchCode,
             'matchedStudentId' => $matchedStudent ? $matchedStudent['student_id'] : null,
             'matchedStudentRecordId' => $matchedStudent ? (int)$matchedStudent['id'] : null,
             'matchedEnrollmentRecordId' => $matchedEnrollment ? (int)$matchedEnrollment['id'] : null,
+            'newStudentKey' => $newStudentKey,
             'matchMethod' => $matchMethod,
             'action' => $action
         ];
@@ -398,7 +716,7 @@ function previewCsvStudentImport($pdo, $body, $user) {
         'summary' => $analysis['summary'],
         'batchesPreview' => $analysis['batchesPreview'],
         'conflicts' => $analysis['conflicts'],
-        'rows' => array_slice($analysis['rows'], 0, 200)
+        'rows' => $analysis['rows']
     ]);
 }
 
@@ -491,13 +809,16 @@ function commitCsvStudentImport($pdo, $body, $user) {
 
         $affectedBatchIds = [];
         $batchRosterNames = [];
+        $newStudentsByKey = [];
 
         foreach ($analysis['rows'] as $row) {
             if ($row['action'] === 'duplicate_csv' || $row['action'] === 'conflict') {
                 continue;
             }
 
-            $batchId = $batchIdByKey[$row['batchKey']] ?? null;
+            $batchId = !empty($row['batchId'])
+                ? (int)$row['batchId']
+                : ($batchIdByKey[$row['batchKey']] ?? null);
             if (!$batchId) continue;
             $affectedBatchIds[$batchId] = true;
             $batchRosterNames[$batchId][] = $row['name'];
@@ -506,7 +827,10 @@ function commitCsvStudentImport($pdo, $body, $user) {
             $studentId = $row['matchedStudentId'];
             $status = in_array($row['status'], ['Active', 'Inactive'], true) ? $row['status'] : 'Active';
 
-            if ($row['action'] === 'new_student') {
+            if ($row['newStudentKey'] !== null && isset($newStudentsByKey[$row['newStudentKey']])) {
+                $studentRecordId = $newStudentsByKey[$row['newStudentKey']]['recordId'];
+                $studentId = $newStudentsByKey[$row['newStudentKey']]['studentId'];
+            } elseif ($row['action'] === 'new_student') {
                 $studentId = generateNextStudentId($pdo);
                 $insertStudent->execute([
                     $studentId,
@@ -519,7 +843,11 @@ function commitCsvStudentImport($pdo, $body, $user) {
                 ]);
                 $studentRecordId = (int)$pdo->lastInsertId();
                 $createdStudents++;
-            } else {
+                $newStudentsByKey[$row['newStudentKey']] = [
+                    'recordId' => $studentRecordId,
+                    'studentId' => $studentId
+                ];
+            } elseif (!empty($studentRecordId)) {
                 // Existing student: only fill missing guardian/phone without overwriting existing data
                 $updateStudentMissing->execute([
                     $row['guardian'], $row['guardian'],
@@ -528,6 +856,34 @@ function commitCsvStudentImport($pdo, $body, $user) {
                     $studentRecordId
                 ]);
                 $updatedStudents++;
+            } else {
+                throw new RuntimeException("CSV student identity key {$row['newStudentKey']} was not created before its enrollment row.");
+            }
+
+            $identityName = normalizeStudentIdentityName($row['name']);
+            $identityPhone = normalizeStudentIdentityPhone($row['phone']);
+            if ($identityName !== '' && $identityPhone !== '') {
+                $identityHash = hash('sha256', $identityName . '||' . $identityPhone);
+                $pdo->prepare("
+                    INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                    VALUES (?, NULL, NULL)
+                ")->execute([$identityHash]);
+                $identityOwnerStmt = $pdo->prepare("
+                    SELECT student_record_id
+                    FROM student_identity_keys
+                    WHERE identity_key = ?
+                    FOR UPDATE
+                ");
+                $identityOwnerStmt->execute([$identityHash]);
+                $identityOwner = $identityOwnerStmt->fetchColumn();
+                if ($identityOwner !== false && $identityOwner !== null && (int)$identityOwner !== (int)$studentRecordId) {
+                    throw new RuntimeException("Student identity changed after preview; no CSV rows were committed.");
+                }
+                $pdo->prepare("
+                    UPDATE student_identity_keys
+                    SET student_record_id = ?, student_id = ?
+                    WHERE identity_key = ?
+                ")->execute([(int)$studentRecordId, $studentId, $identityHash]);
             }
 
             // Link student_batch_assignments
@@ -538,15 +894,21 @@ function commitCsvStudentImport($pdo, $body, $user) {
             // Enrollment handling
             $enrollmentRecordId = $row['matchedEnrollmentRecordId'];
             if ($enrollmentRecordId) {
-                $updateEnrollmentBatch->execute([$batchId, $now, $enrollmentRecordId]);
+                if (empty($row['existingBatchId'])) {
+                    $updateEnrollmentBatch->execute([$batchId, $now, $enrollmentRecordId]);
+                }
             } else {
                 $enrCode = $row['reg'] !== '' ? $row['reg'] : generateNextEnrollmentId($pdo);
                 // Ensure enrollment_id uniqueness
-                $chkEnr = $pdo->prepare("SELECT id FROM enrollments WHERE enrollment_id = ? LIMIT 1");
+                $chkEnr = $pdo->prepare("SELECT id, student_id, course FROM enrollments WHERE enrollment_id = ? LIMIT 1");
                 $chkEnr->execute([$enrCode]);
-                $existingEnrId = $chkEnr->fetchColumn();
-                if ($existingEnrId !== false) {
-                    $enrollmentRecordId = (int)$existingEnrId;
+                $existingEnrollment = $chkEnr->fetch(PDO::FETCH_ASSOC);
+                if ($existingEnrollment) {
+                    if (strtolower(trim((string)$existingEnrollment['student_id'])) !== strtolower(trim((string)$studentId))
+                        || strtolower(trim((string)$existingEnrollment['course'])) !== strtolower(trim((string)$row['course']))) {
+                        throw new RuntimeException("Enrollment ID {$enrCode} now points to a different student or course.");
+                    }
+                    $enrollmentRecordId = (int)$existingEnrollment['id'];
                     $updateEnrollmentBatch->execute([$batchId, $now, $enrollmentRecordId]);
                 } else {
                     $insertEnrollment->execute([

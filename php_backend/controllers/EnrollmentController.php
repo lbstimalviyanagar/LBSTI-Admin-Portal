@@ -1,4 +1,6 @@
 <?php
+
+require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
 function normalizeEnrollmentStatus($status) {
     $value = trim((string)($status ?? ""));
     if ($value === "") return "Active";
@@ -62,6 +64,11 @@ function getEnrollments($pdo) {
 }
 
 function importEnrollmentScheduleAssignments($pdo, $body, $user) {
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
+
     $assignments = $body["assignments"] ?? [];
     if (!is_array($assignments) || empty($assignments)) {
         http_response_code(400);
@@ -103,9 +110,14 @@ function importEnrollmentScheduleAssignments($pdo, $body, $user) {
     }
 
     $findEnrollment = $pdo->prepare("
-        SELECT id FROM enrollments
+        SELECT id, course FROM enrollments
         WHERE LOWER(TRIM(enrollment_id)) = LOWER(?)
         LIMIT 1
+    ");
+    $linkEnrollmentBatch = $pdo->prepare("
+        UPDATE enrollments
+        SET batch_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND batch_id IS NULL
     ");
     $saveAssignment = $pdo->prepare("
         INSERT INTO enrollment_schedule_assignments (enrollment_record_id, faculty_id, batch_time, updated_by)
@@ -145,13 +157,18 @@ function importEnrollmentScheduleAssignments($pdo, $body, $user) {
             }
 
             $findEnrollment->execute([$enrollmentId]);
-            $enrollmentRecordId = $findEnrollment->fetchColumn();
-            if ($enrollmentRecordId === false) {
+            $enrollment = $findEnrollment->fetch(PDO::FETCH_ASSOC);
+            if (!$enrollment) {
                 $skipped++;
                 continue;
             }
 
-            $saveAssignment->execute([(int)$enrollmentRecordId, $facultyMatches[0], $batchTime, $updatedBy]);
+            $enrollmentRecordId = (int)$enrollment["id"];
+            $saveAssignment->execute([$enrollmentRecordId, $facultyMatches[0], $batchTime, $updatedBy]);
+            $batchId = findEnrollmentBatchId($pdo, $enrollment["course"], $facultyMatches[0], $batchTime);
+            if ($batchId !== null) {
+                $linkEnrollmentBatch->execute([$batchId, $enrollmentRecordId]);
+            }
             $success++;
         }
         $pdo->commit();
@@ -168,6 +185,11 @@ function importEnrollmentScheduleAssignments($pdo, $body, $user) {
 }
 
 function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
+
     $enrollmentRecordId = filter_var($id, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
     $facultyId = filter_var($body["facultyId"] ?? null, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
     $batchTime = trim((string)($body["batchTime"] ?? ""));
@@ -177,9 +199,10 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
         return;
     }
 
-    $enrollmentStmt = $pdo->prepare("SELECT id FROM enrollments WHERE id = ? LIMIT 1");
+    $enrollmentStmt = $pdo->prepare("SELECT id, course, batch_id FROM enrollments WHERE id = ? LIMIT 1");
     $enrollmentStmt->execute([$enrollmentRecordId]);
-    if (!$enrollmentStmt->fetchColumn()) {
+    $enrollment = $enrollmentStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$enrollment) {
         http_response_code(404);
         echo json_encode(["message" => "Enrollment not found."]);
         return;
@@ -202,6 +225,7 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
     }
 
     $updatedBy = !empty($user["sub"]) ? (int)$user["sub"] : null;
+    $batchId = findEnrollmentBatchId($pdo, $enrollment["course"], $facultyId, $batchTime);
     $stmt = $pdo->prepare("
         INSERT INTO enrollment_schedule_assignments (enrollment_record_id, faculty_id, batch_time, updated_by)
         VALUES (?, ?, ?, ?)
@@ -212,6 +236,13 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
             updated_at = CURRENT_TIMESTAMP
     ");
     $stmt->execute([$enrollmentRecordId, $facultyId, $batchTime, $updatedBy]);
+    if ($batchId !== null && empty($enrollment["batch_id"])) {
+        $linkBatch = $pdo->prepare("
+            UPDATE enrollments SET batch_id = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND batch_id IS NULL
+        ");
+        $linkBatch->execute([$batchId, $enrollmentRecordId]);
+    }
     echo json_encode(["message" => "Enrollment faculty and timing updated."]);
 }
 

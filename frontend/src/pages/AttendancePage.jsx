@@ -2042,7 +2042,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
           onClick={(e) => { if (e.target === e.currentTarget) setShowAuditModal(false); }}
         >
           <div
-            className="modal"
+            className="modal staff-attendance-audit-modal"
             style={{
               background: '#fff',
               borderRadius: '12px',

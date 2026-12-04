@@ -196,7 +196,9 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         assignedFacultyId: enrollment.assignedFacultyId,
         assignedFacultyName: enrollment.assignedFacultyName,
         assignedFacultyCode: enrollment.assignedFacultyCode,
-        assignedBatchTime: enrollment.assignedBatchTime
+        assignedBatchTime: enrollment.assignedBatchTime,
+        batchRecordId: enrollment.batchRecordId,
+        batchCode: enrollment.batchCode
       });
       details.set(id, current);
     });
@@ -552,9 +554,9 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     reader.onload = async (evt) => {
       try {
         const text = evt.target.result;
-        const rows = text.split("\n").map(r => r.split(","));
+        const rows = parseCsvRows(String(text || ""));
         if (rows.length < 2) throw new Error("File empty or missing headers");
-        const headers = rows[0].map(h => h.trim().toLowerCase());
+        const headers = rows[0].map(h => h.replace(/^\uFEFF/, "").trim().toLowerCase());
         
         const data = rows.slice(1).filter(r => r.some(value => value.trim())).map(r => {
           const obj = {};
@@ -682,18 +684,6 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       setCsvImportModal(prev => ({ ...prev, loading: false, rawRows: parsed, preview }));
     } catch (err) {
       setCsvImportModal(prev => ({ ...prev, loading: false, error: err.message || "Failed to analyze CSV." }));
-    }
-  };
-
-  const handleLoadSheet74 = async () => {
-    setCsvImportModal(prev => ({ ...prev, open: true, loading: true, error: "", preview: null, fileName: "BatchTimings-Sheet74.csv" }));
-    try {
-      const res = await fetch("/BatchTimings-Sheet74.csv");
-      if (!res.ok) throw new Error("Could not load BatchTimings-Sheet74.csv");
-      const text = await res.text();
-      await parseSmartCsvAndPreview(text, "BatchTimings-Sheet74.csv");
-    } catch (err) {
-      setCsvImportModal(prev => ({ ...prev, loading: false, error: err.message || "Failed to load Sheet74 CSV." }));
     }
   };
 
@@ -1325,7 +1315,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                 </div>
                               ) : "–"}
                             </td>
-                            <td data-label="Student Name" data-card-primary><strong>{st.name}</strong></td>
+                            <td data-label="Student Name" data-card-primary>
+                              <strong>{st.name}</strong>
+                              {st.identityReview && (
+                                <small
+                                  title={st.identityReviewReason}
+                                  style={{ display: "block", color: "#a16207", marginTop: "3px" }}
+                                >
+                                  Identity review required
+                                </small>
+                              )}
+                            </td>
                             <td data-label="Guardian Name">{st.guardianName || "–"}</td>
                             <td data-label="Course Name">
                               {enrollmentRows.length ? (
@@ -1339,42 +1339,45 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               ) : courses.length ? courses.join(", ") : "–"}
                             </td>
                             <td data-label="Batch ID">
-                              {enrollmentRows.some(e => e.batchCode) ? (
+                              {enrollmentRows.length ? (
                                 <div style={{ display: "grid", gap: "4px" }}>
-                                  {enrollmentRows.map(en => (
-                                    <span key={en.id} style={{
-                                      display: "inline-block",
-                                      width: "fit-content",
-                                      fontSize: "0.76rem",
-                                      fontWeight: 700,
-                                      padding: "2px 7px",
-                                      borderRadius: "5px",
-                                      background: en.batchCode ? "#e0e7ff" : "#f1f5f9",
-                                      color: en.batchCode ? "#3730a3" : "#64748b"
-                                    }}>
-                                      {en.batchCode || assignedBatch?.batchCode || "–"}
-                                    </span>
-                                  ))}
+                                  {enrollmentRows.map(en => {
+                                    const batchId = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
+                                    return (
+                                      <span key={en.id} style={{
+                                        display: "inline-block",
+                                        width: "fit-content",
+                                        fontSize: "0.76rem",
+                                        fontWeight: 700,
+                                        padding: "2px 7px",
+                                        borderRadius: "5px",
+                                        background: batchId ? "#e0e7ff" : "#f1f5f9",
+                                        color: batchId ? "#3730a3" : "#64748b"
+                                      }}>
+                                        {batchId || "Not Assigned"}
+                                      </span>
+                                    );
+                                  })}
                                 </div>
                               ) : assignedBatch?.batchCode ? (
                                 <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
                                   {assignedBatch.batchCode}
                                 </span>
-                              ) : "–"}
+                              ) : assignedBatch?.id ? `#${assignedBatch.id}` : "Not Assigned"}
                             </td>
                             <td data-label="Batch Timing">
                               <div style={{ minWidth: 0 }}>
-                                {hasEnrollmentAssignments ? (
+                                {enrollmentRows.length ? (
                                   <div style={{ display: "grid", gap: "8px" }}>
                                     {enrollmentRows.map(enrollment => (
                                       <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
-                                        {enrollment.assignedBatchTime || "–"}
+                                        {enrollment.assignedBatchTime || "Not Assigned"}
                                       </div>
                                     ))}
                                   </div>
                                 ) : (
                                   <>
-                                    <div>{assignedBatch?.batchTime || "–"}</div>
+                                    <div>{assignedBatch?.batchTime || "Not Assigned"}</div>
                                     {assignedBatch?.name && (
                                       <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
                                         {assignedBatch.name}
@@ -1386,15 +1389,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Faculty Name">
                               <div style={{ minWidth: 0 }}>
-                                {hasEnrollmentAssignments ? (
+                                {enrollmentRows.length ? (
                                   <div style={{ display: "grid", gap: "8px" }}>
                                     {enrollmentRows.map(enrollment => {
                                       const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === enrollment.id;
                                       return (
                                         <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
-                                          <div>{enrollment.assignedFacultyName || "–"}</div>
+                                          <div>{enrollment.assignedFacultyName || "Not Assigned"}</div>
                                           <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                            Faculty ID: {enrollment.assignedFacultyCode || "–"}
+                                            Faculty ID: {enrollment.assignedFacultyCode || "Not Assigned"}
                                           </small>
                                           {isAdmin && (
                                             <button
@@ -1468,9 +1471,9 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                   </div>
                                 ) : (
                                   <>
-                                    <div>{facultyName || "–"}</div>
+                                    <div>{facultyName || "Not Assigned"}</div>
                                     <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                      Faculty ID: {assignedBatch?.facultyCode || "–"}
+                                      Faculty ID: {assignedBatch?.facultyCode || "Not Assigned"}
                                     </small>
                                   </>
                                 )}
@@ -1831,9 +1834,6 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 <button type="button" className="btn" onClick={() => document.getElementById("smart-csv-file-input").click()} disabled={csvImportModal.loading || csvImportModal.committing}>
                   <span className="ic"><Icon name="upload" size={15} /></span> Upload CSV File
                 </button>
-                <button type="button" className="btn primary" onClick={handleLoadSheet74} disabled={csvImportModal.loading || csvImportModal.committing}>
-                  Load BatchTimings-Sheet74.csv
-                </button>
                 {csvImportModal.fileName && (
                   <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>File: <b>{csvImportModal.fileName}</b></span>
                 )}
@@ -1864,6 +1864,60 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                         <div style={{ fontSize: "1.3rem", fontWeight: 700, color: stat.color }}>{stat.value}</div>
                       </div>
                     ))}
+                  </div>
+
+                  <div>
+                    <h4 style={{ margin: "0 0 8px", fontSize: "0.92rem" }}>
+                      Student Match Preview ({csvImportModal.preview.rows?.length || 0} rows)
+                    </h4>
+                    <div style={{ maxHeight: "320px", overflow: "auto", border: "1px solid var(--line)", borderRadius: "8px" }}>
+                      <table className="table" style={{ width: "100%", minWidth: "720px", fontSize: "0.8rem" }}>
+                        <thead>
+                          <tr>
+                            <th>REG</th>
+                            <th>Student</th>
+                            <th>Course</th>
+                            <th>Timing</th>
+                            <th>Faculty</th>
+                            <th>Match / Result</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(csvImportModal.preview.rows || []).map((row, index) => {
+                            const isConflict = row.action === "conflict";
+                            const isDuplicate = row.action === "duplicate_csv";
+                            const isNewStudent = row.action === "new_student";
+                            const result = isConflict
+                              ? "Conflict — skipped"
+                              : isDuplicate
+                                ? "Duplicate CSV row — skipped"
+                                : isNewStudent
+                                  ? "New student + enrollment"
+                                  : row.action === "existing_student_new_enrollment"
+                                    ? row.matchMethod === "CSV+NAME+PHONE"
+                                      ? "Same CSV identity + new enrollment"
+                                      : "Matched student + new enrollment"
+                                    : "Matched existing enrollment";
+                            const match = row.matchMethod || (isNewStudent ? "No existing student" : "No match data");
+                            return (
+                              <tr key={`${row.rowNumber || index}-${row.reg || ""}`}>
+                                <td>{row.reg || "Not provided"}</td>
+                                <td>{row.name || "Not provided"}</td>
+                                <td>{row.course || "Not provided"}</td>
+                                <td>{row.time || "Not provided"}</td>
+                                <td>{row.faculty || "Not assigned"}</td>
+                                <td style={{ color: isConflict ? "#b91c1c" : isDuplicate ? "#92400e" : "#334155" }}>
+                                  <b>{result}</b>
+                                  <small style={{ display: "block", marginTop: "3px", color: "var(--muted)" }}>
+                                    {row.reason || match}
+                                  </small>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
 
                   {csvImportModal.preview.conflicts?.length > 0 && (
