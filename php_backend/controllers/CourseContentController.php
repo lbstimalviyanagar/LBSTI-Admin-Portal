@@ -45,6 +45,7 @@ function ensureCourseContentTables($pdo) {
             `file_url` LONGTEXT DEFAULT NULL,
             `file_size` INT DEFAULT NULL,
             `file_type` VARCHAR(100) DEFAULT NULL,
+            `resource_id` BIGINT UNSIGNED DEFAULT NULL,
             `created_by` VARCHAR(190) DEFAULT 'Admin',
             `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -64,6 +65,7 @@ function ensureCourseContentTables($pdo) {
             `file_url` LONGTEXT DEFAULT NULL,
             `file_size` INT DEFAULT NULL,
             `file_type` VARCHAR(100) DEFAULT NULL,
+            `resource_id` BIGINT UNSIGNED DEFAULT NULL,
             `created_by` VARCHAR(190) DEFAULT 'Admin',
             `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
             `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -88,12 +90,22 @@ function ensureCourseContentTables($pdo) {
             }
         } catch (Exception $eCol) {}
 
+        foreach (['course_syllabus', 'course_notes'] as $table) {
+            $resourceColumn = $pdo->query("SHOW COLUMNS FROM `{$table}` LIKE 'resource_id'");
+            if (!$resourceColumn || $resourceColumn->rowCount() === 0) {
+                $pdo->exec("ALTER TABLE `{$table}` ADD COLUMN `resource_id` BIGINT UNSIGNED DEFAULT NULL AFTER `file_type`");
+            }
+        }
+
         // Seed courses from existing courses if empty
         $count = $pdo->query("SELECT COUNT(*) FROM courses")->fetchColumn();
         if ($count == 0) {
             seedDefaultCourses($pdo);
         }
-    } catch (Exception $e) {}
+    } catch (Exception $e) {
+        error_log("Course content schema setup failed: " . $e->getMessage());
+        throw $e;
+    }
 }
 
 function seedDefaultCourses($pdo) {
@@ -514,19 +526,25 @@ function createCourseSyllabus($pdo, $body, $user = null) {
     $fileUrl = trim($body['file_url'] ?? $body['fileUrl'] ?? '');
     $fileSize = (int)($body['file_size'] ?? $body['fileSize'] ?? 0);
     $fileType = trim($body['file_type'] ?? $body['fileType'] ?? '');
+    $resourceId = isset($body['resource_id']) && $body['resource_id'] !== '' ? (int)$body['resource_id'] : null;
 
-    // Validate size limit (max 10MB)
-    if ($fileSize > 10 * 1024 * 1024) {
+    // Match the course-material upload limit.
+    if ($fileSize > 20 * 1024 * 1024) {
         http_response_code(400);
-        echo json_encode(["message" => "File size exceeds permitted 10MB limit."]);
+        echo json_encode(["message" => "File size exceeds permitted 20MB limit."]);
         return;
     }
 
     $createdBy = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO course_syllabus (course_id, title, version, summary, file_name, file_url, file_size, file_type, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$courseId, $title, $version, $summary, $fileName, $fileUrl, $fileSize, $fileType, $createdBy]);
+        if ($resourceId !== null && !courseResourceBelongsToCourse($pdo, $courseId, $resourceId)) {
+            http_response_code(400);
+            echo json_encode(["message" => "The uploaded file does not belong to this course."]);
+            return;
+        }
+        $stmt = $pdo->prepare("INSERT INTO course_syllabus (course_id, title, version, summary, file_name, file_url, file_size, file_type, resource_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$courseId, $title, $version, $summary, $fileName, $fileUrl, $fileSize, $fileType, $resourceId, $createdBy]);
         $id = $pdo->lastInsertId();
 
         $f = $pdo->prepare("SELECT cs.*, c.name as course_name FROM course_syllabus cs JOIN courses c ON c.id = cs.course_id WHERE cs.id = ?");
@@ -576,6 +594,24 @@ function updateCourseSyllabus($pdo, $id, $body) {
     if (isset($body['file_type']) || isset($body['fileType'])) {
         $fields[] = "file_type = ?";
         $params[] = trim($body['file_type'] ?? $body['fileType']);
+    }
+    if (array_key_exists('resource_id', $body)) {
+        $resourceId = $body['resource_id'] === null || $body['resource_id'] === '' ? null : (int)$body['resource_id'];
+        if ($resourceId !== null) {
+            $courseId = (int)($body['course_id'] ?? $body['courseId'] ?? 0);
+            if (!$courseId) {
+                $courseStmt = $pdo->prepare("SELECT course_id FROM course_syllabus WHERE id = ?");
+                $courseStmt->execute([$id]);
+                $courseId = (int)$courseStmt->fetchColumn();
+            }
+            if (!courseResourceBelongsToCourse($pdo, $courseId, $resourceId)) {
+                http_response_code(400);
+                echo json_encode(["message" => "The uploaded file does not belong to this course."]);
+                return;
+            }
+        }
+        $fields[] = "resource_id = ?";
+        $params[] = $resourceId;
     }
 
     if (empty($fields)) {
@@ -647,12 +683,18 @@ function createCourseNotes($pdo, $body, $user = null) {
     $fileUrl = trim($body['file_url'] ?? $body['fileUrl'] ?? '');
     $fileSize = (int)($body['file_size'] ?? $body['fileSize'] ?? 0);
     $fileType = trim($body['file_type'] ?? $body['fileType'] ?? '');
+    $resourceId = isset($body['resource_id']) && $body['resource_id'] !== '' ? (int)$body['resource_id'] : null;
 
     $createdBy = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO course_notes (course_id, title, module_name, topic, notes_content, file_name, file_url, file_size, file_type, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$courseId, $title, $moduleName, $topic, $notesContent, $fileName, $fileUrl, $fileSize, $fileType, $createdBy]);
+        if ($resourceId !== null && !courseResourceBelongsToCourse($pdo, $courseId, $resourceId)) {
+            http_response_code(400);
+            echo json_encode(["message" => "The uploaded file does not belong to this course."]);
+            return;
+        }
+        $stmt = $pdo->prepare("INSERT INTO course_notes (course_id, title, module_name, topic, notes_content, file_name, file_url, file_size, file_type, resource_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$courseId, $title, $moduleName, $topic, $notesContent, $fileName, $fileUrl, $fileSize, $fileType, $resourceId, $createdBy]);
         $id = $pdo->lastInsertId();
 
         $f = $pdo->prepare("SELECT cn.*, c.name as course_name FROM course_notes cn JOIN courses c ON c.id = cn.course_id WHERE cn.id = ?");
@@ -706,6 +748,24 @@ function updateCourseNotes($pdo, $id, $body) {
     if (isset($body['file_type']) || isset($body['fileType'])) {
         $fields[] = "file_type = ?";
         $params[] = trim($body['file_type'] ?? $body['fileType']);
+    }
+    if (array_key_exists('resource_id', $body)) {
+        $resourceId = $body['resource_id'] === null || $body['resource_id'] === '' ? null : (int)$body['resource_id'];
+        if ($resourceId !== null) {
+            $courseId = (int)($body['course_id'] ?? $body['courseId'] ?? 0);
+            if (!$courseId) {
+                $courseStmt = $pdo->prepare("SELECT course_id FROM course_notes WHERE id = ?");
+                $courseStmt->execute([$id]);
+                $courseId = (int)$courseStmt->fetchColumn();
+            }
+            if (!courseResourceBelongsToCourse($pdo, $courseId, $resourceId)) {
+                http_response_code(400);
+                echo json_encode(["message" => "The uploaded file does not belong to this course."]);
+                return;
+            }
+        }
+        $fields[] = "resource_id = ?";
+        $params[] = $resourceId;
     }
 
     if (empty($fields)) {
@@ -773,6 +833,14 @@ function ensureCourseResourceTable($pdo) {
         error_log("Course resource table setup failed: " . $e->getMessage());
         throw $e;
     }
+}
+
+function courseResourceBelongsToCourse($pdo, $courseId, $resourceId) {
+    if (!$courseId || !$resourceId) return false;
+    ensureCourseResourceTable($pdo);
+    $stmt = $pdo->prepare("SELECT id FROM course_resources WHERE id = ? AND course_id = ?");
+    $stmt->execute([$resourceId, $courseId]);
+    return (bool)$stmt->fetchColumn();
 }
 
 function getCourseResources($pdo) {
@@ -956,15 +1024,23 @@ function deleteCourseResource($pdo, $user, $id) {
         return;
     }
     try {
-        $stmt = $pdo->prepare("DELETE FROM course_resources WHERE id = ?");
-        $stmt->execute([$id]);
-        if (!$stmt->rowCount()) {
+        $pdo->beginTransaction();
+        $exists = $pdo->prepare("SELECT id FROM course_resources WHERE id = ?");
+        $exists->execute([$id]);
+        if (!$exists->fetchColumn()) {
+            $pdo->rollBack();
             http_response_code(404);
             echo json_encode(["message" => "Course material not found."]);
             return;
         }
+        $pdo->prepare("UPDATE course_syllabus SET resource_id = NULL, file_name = NULL, file_size = NULL, file_type = NULL WHERE resource_id = ?")->execute([$id]);
+        $pdo->prepare("UPDATE course_notes SET resource_id = NULL, file_name = NULL, file_size = NULL, file_type = NULL WHERE resource_id = ?")->execute([$id]);
+        $stmt = $pdo->prepare("DELETE FROM course_resources WHERE id = ?");
+        $stmt->execute([$id]);
+        $pdo->commit();
         echo json_encode(["ok" => true, "deletedId" => $id]);
     } catch (PDOException $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
     }

@@ -100,9 +100,13 @@ export default function CourseContentPage({ user, onToast }) {
 
   const [showSyllabusModal, setShowSyllabusModal] = useState(false);
   const [syllabusFormData, setSyllabusFormData] = useState({ id: null, title: 'Standard Syllabus', version: '1.0', document_url: '', description: '' });
+  const [syllabusUploadFile, setSyllabusUploadFile] = useState(null);
+  const [savingSyllabus, setSavingSyllabus] = useState(false);
 
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [noteFormData, setNoteFormData] = useState({ id: null, title: '', topic: '', content: '', attachment_url: '', file_type: '' });
+  const [noteUploadFile, setNoteUploadFile] = useState(null);
+  const [savingNote, setSavingNote] = useState(false);
 
   // Load all courses
   const loadCourses = useCallback(async () => {
@@ -430,15 +434,33 @@ export default function CourseContentPage({ user, onToast }) {
       if (onToast) onToast('Syllabus title is required', true);
       return;
     }
+    if (syllabusUploadFile && syllabusUploadFile.size > 20 * 1024 * 1024) {
+      if (onToast) onToast('Syllabus files must not exceed 20 MB.', true);
+      return;
+    }
     const documentUrl = normalizeDocumentUrl(syllabusFormData.document_url);
-    if (syllabusFormData.document_url.trim() && !documentUrl) {
+    if (!syllabusUploadFile && syllabusFormData.document_url.trim() && !documentUrl) {
       if (onToast) onToast('Enter a valid HTTP or HTTPS document URL', true);
       return;
     }
+    setSavingSyllabus(true);
+    let uploadedFileId = null;
     try {
+      const uploadedResource = syllabusUploadFile
+        ? await api.uploadCourseResource({
+            courseId: selectedCourseId,
+            title: `${syllabusFormData.title.trim()} - ${syllabusUploadFile.name}`,
+            file: syllabusUploadFile
+          })
+        : null;
+      uploadedFileId = uploadedResource?.id || null;
       const payload = {
         ...syllabusFormData,
-        document_url: documentUrl,
+        document_url: syllabusUploadFile ? '' : documentUrl,
+        file_name: uploadedResource?.file_name || (documentUrl ? '' : syllabusFormData.file_name || ''),
+        file_size: uploadedResource?.file_size || (documentUrl ? 0 : syllabusFormData.file_size || 0),
+        file_type: uploadedResource?.file_type || (documentUrl ? '' : syllabusFormData.file_type || ''),
+        resource_id: uploadedResource?.id || (documentUrl ? null : syllabusFormData.resource_id || null),
         course_id: selectedCourseId
       };
       if (syllabusFormData.id) {
@@ -448,10 +470,15 @@ export default function CourseContentPage({ user, onToast }) {
         await api.createCourseSyllabus(payload);
         if (onToast) onToast('Syllabus added');
       }
+      setSyllabusUploadFile(null);
       setShowSyllabusModal(false);
-      loadCourseData(selectedCourseId);
+      await loadCourseData(selectedCourseId);
     } catch (err) {
-      if (onToast) onToast(err.message || 'Failed to save syllabus', true);
+      if (onToast) onToast(uploadedFileId
+        ? `The file uploaded but the syllabus could not be saved; it remains in Uploaded Files. ${err.message || ''}`.trim()
+        : err.message || 'Failed to save syllabus.', true);
+    } finally {
+      setSavingSyllabus(false);
     }
   };
 
@@ -473,15 +500,33 @@ export default function CourseContentPage({ user, onToast }) {
       if (onToast) onToast('Note title is required', true);
       return;
     }
+    if (noteUploadFile && noteUploadFile.size > 20 * 1024 * 1024) {
+      if (onToast) onToast('Note attachments must not exceed 20 MB.', true);
+      return;
+    }
     const attachmentUrl = normalizeDocumentUrl(noteFormData.attachment_url);
-    if (noteFormData.attachment_url.trim() && !attachmentUrl) {
+    if (!noteUploadFile && noteFormData.attachment_url.trim() && !attachmentUrl) {
       if (onToast) onToast('Enter a valid HTTP or HTTPS resource URL', true);
       return;
     }
+    setSavingNote(true);
+    let uploadedFileId = null;
     try {
+      const uploadedResource = noteUploadFile
+        ? await api.uploadCourseResource({
+            courseId: selectedCourseId,
+            title: `${noteFormData.title.trim()} - ${noteUploadFile.name}`,
+            file: noteUploadFile
+          })
+        : null;
+      uploadedFileId = uploadedResource?.id || null;
       const payload = {
         ...noteFormData,
-        attachment_url: attachmentUrl,
+        attachment_url: noteUploadFile ? '' : attachmentUrl,
+        file_name: uploadedResource?.file_name || (attachmentUrl ? '' : noteFormData.file_name || ''),
+        file_size: uploadedResource?.file_size || (attachmentUrl ? 0 : noteFormData.file_size || 0),
+        file_type: uploadedResource?.file_type || (attachmentUrl ? '' : noteFormData.file_type || ''),
+        resource_id: uploadedResource?.id || (attachmentUrl ? null : noteFormData.resource_id || null),
         course_id: selectedCourseId
       };
       if (noteFormData.id) {
@@ -491,10 +536,15 @@ export default function CourseContentPage({ user, onToast }) {
         await api.createCourseNotes(payload);
         if (onToast) onToast('Note added');
       }
+      setNoteUploadFile(null);
       setShowNoteModal(false);
-      loadCourseData(selectedCourseId);
+      await loadCourseData(selectedCourseId);
     } catch (err) {
-      if (onToast) onToast(err.message || 'Failed to save note', true);
+      if (onToast) onToast(uploadedFileId
+        ? `The file uploaded but the note could not be saved; it remains in Uploaded Files. ${err.message || ''}`.trim()
+        : err.message || 'Failed to save note.', true);
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -512,7 +562,7 @@ export default function CourseContentPage({ user, onToast }) {
   return (
     <div className="course-content-page" style={{ paddingBottom: '3rem' }}>
       {/* Page Header */}
-      <div className="page-head" style={{ marginBottom: '1.25rem' }}>
+      <div className="page-head course-content-page-head" style={{ marginBottom: '1.25rem' }}>
         <div>
           <h2>Course Content & Syllabus</h2>
           <p>Manage courses, syllabus documents, curriculum modules, and study notes.</p>
@@ -543,10 +593,10 @@ export default function CourseContentPage({ user, onToast }) {
       </div>
 
       {/* Main Two-Column Layout */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 340px) 1fr', gap: '1.5rem', alignItems: 'start' }}>
+      <div className="course-content-layout" style={{ display: 'grid', gap: '1.5rem', alignItems: 'start' }}>
         
         {/* Left Column: Course Directory */}
-        <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
+        <div className="card section course-content-directory" style={{ margin: 0, padding: '1.25rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
             <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 600 }}>Course Directory</h3>
             <span style={{ fontSize: '0.85rem', color: '#64748b' }}>{filteredCourses.length} courses</span>
@@ -577,7 +627,7 @@ export default function CourseContentPage({ user, onToast }) {
           </div>
 
           {/* Course List Scrollable */}
-          <div style={{ maxHeight: 'calc(100vh - 280px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.4rem', paddingRight: '0.25rem' }}>
+          <div className="course-content-course-list" style={{ maxHeight: 'calc(100vh - 280px)', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.4rem', paddingRight: '0.25rem' }}>
             {loading ? (
               <div style={{ padding: '2rem 1rem', textAlign: 'center', color: '#64748b' }}>
                 <div className="spinner" style={{ margin: '0 auto 0.5rem' }} />
@@ -645,7 +695,7 @@ export default function CourseContentPage({ user, onToast }) {
         </div>
 
         {/* Right Column: Course Detail, Modules, Syllabus, Notes */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        <div className="course-content-details" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           
           {/* Header Card for Selected Course */}
           {selectedCourse ? (
@@ -704,7 +754,7 @@ export default function CourseContentPage({ user, onToast }) {
               </div>
 
               {/* Course Detail Tabs */}
-              <div className="tabs" role="tablist" style={{ marginTop: '1.25rem', borderBottom: '1px solid #e2e8f0' }}>
+              <div className="tabs course-content-tabs" role="tablist" style={{ marginTop: '1.25rem', borderBottom: '1px solid #e2e8f0' }}>
                 <button
                   className="tab"
                   role="tab"
@@ -753,7 +803,7 @@ export default function CourseContentPage({ user, onToast }) {
           {/* Tab 1: Modules & Topics */}
           {selectedCourse && activeTab === 'modules' && (
             <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div className="course-content-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 600 }}>Curriculum Modules & Topics</h3>
                   <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>
@@ -807,7 +857,7 @@ export default function CourseContentPage({ user, onToast }) {
                     const modNo = m.content_order || m.module_no || (idx + 1);
                     const modFiles = courseResources.filter(r => String(r.module_id) === String(m.id));
                     return (
-                    <div
+                    <div className="course-content-module-row"
                       key={m.id || idx}
                       style={{
                         padding: '1rem 1.15rem',
@@ -881,7 +931,7 @@ export default function CourseContentPage({ user, onToast }) {
                         )}
                       </div>
 
-                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                      <div className="course-content-actions" style={{ display: 'flex', gap: '0.4rem' }}>
                         <button
                           className="btn"
                           type="button"
@@ -923,7 +973,7 @@ export default function CourseContentPage({ user, onToast }) {
           {/* Tab 2: Syllabus Documents */}
           {selectedCourse && activeTab === 'syllabus' && (
             <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div className="course-content-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 600 }}>Syllabus Documents</h3>
                   <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>
@@ -936,6 +986,7 @@ export default function CourseContentPage({ user, onToast }) {
                   style={{ fontSize: '0.85rem', padding: '0.4rem 0.8rem' }}
                   onClick={() => {
                     setSyllabusFormData({ id: null, title: `${selectedCourse.name} Full Syllabus`, version: 'v2026.1', document_url: '', description: '' });
+                    setSyllabusUploadFile(null);
                     setShowSyllabusModal(true);
                   }}
                 >
@@ -959,6 +1010,7 @@ export default function CourseContentPage({ user, onToast }) {
                     type="button"
                     onClick={() => {
                       setSyllabusFormData({ id: null, title: `${selectedCourse.name} Syllabus`, version: '1.0', document_url: '', description: '' });
+                      setSyllabusUploadFile(null);
                       setShowSyllabusModal(true);
                     }}
                   >
@@ -966,11 +1018,12 @@ export default function CourseContentPage({ user, onToast }) {
                   </button>
                 </div>
               ) : (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '1rem' }}>
+                <div className="course-content-syllabus-grid" style={{ display: 'grid', gap: '1rem' }}>
                   {syllabusList.map((syl) => {
                     const documentUrl = normalizeDocumentUrl(syl.document_url);
                     const fileDetails = getResourceFileDetails(syl, documentUrl);
                     const fileSize = formatResourceFileSize(syl.file_size);
+                    const uploadedResource = courseResources.find(resource => String(resource.id) === String(syl.resource_id));
                     return (
                     <div
                       key={syl.id}
@@ -1014,7 +1067,19 @@ export default function CourseContentPage({ user, onToast }) {
                       </div>
 
                       <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: '0.35rem', paddingTop: '0.6rem', borderTop: '1px solid #f1f5f9' }}>
-                        {documentUrl && fileDetails.isFile && (
+                        {uploadedResource && (
+                          <>
+                            <button type="button" className="btn" style={{ fontSize: '0.8rem', padding: '0.3rem 0.6rem' }} onClick={() => handleOpenCourseResource(uploadedResource)}>
+                              <span className="ic"><Icon name="eye" size={13} /></span>
+                              View / Preview
+                            </button>
+                            <button type="button" className="btn primary" style={{ fontSize: '0.8rem', padding: '0.3rem 0.6rem' }} onClick={() => handleOpenCourseResource(uploadedResource, true)}>
+                              <span className="ic"><Icon name="download" size={13} /></span>
+                              Download
+                            </button>
+                          </>
+                        )}
+                        {!uploadedResource && documentUrl && fileDetails.isFile && (
                           <>
                           <a
                             href={documentUrl}
@@ -1037,7 +1102,7 @@ export default function CourseContentPage({ user, onToast }) {
                           </a>
                           </>
                         )}
-                        {documentUrl && !fileDetails.isFile && (
+                        {!uploadedResource && documentUrl && !fileDetails.isFile && (
                           <a
                             href={documentUrl}
                             target="_blank"
@@ -1049,13 +1114,16 @@ export default function CourseContentPage({ user, onToast }) {
                             Open Link
                           </a>
                         )}
-                        {syl.document_url && !documentUrl && (
+                        {!uploadedResource && syl.document_url && !documentUrl && (
                           <span style={{ fontSize: '0.8rem', color: '#b91c1c' }}>Invalid document URL</span>
                         )}
-                        {syl.file_name && !documentUrl && (
+                        {!uploadedResource && syl.resource_id && (
+                          <span style={{ fontSize: '0.8rem', color: '#b91c1c', marginRight: 'auto' }}>Uploaded file is unavailable.</span>
+                        )}
+                        {!uploadedResource && syl.file_name && !documentUrl && !syl.resource_id && (
                           <span style={{ fontSize: '0.8rem', color: '#b91c1c', marginRight: 'auto' }}>File information exists, but its link is unavailable.</span>
                         )}
-                        {!syl.document_url && !syl.file_name && (
+                        {!syl.document_url && !syl.file_name && !uploadedResource && (
                           <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontStyle: 'italic', marginRight: 'auto' }}>No document attached</span>
                         )}
                         <div style={{ display: 'flex', gap: '0.35rem' }}>
@@ -1064,7 +1132,8 @@ export default function CourseContentPage({ user, onToast }) {
                             type="button"
                             style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem' }}
                             onClick={() => {
-                              setSyllabusFormData({ ...syl });
+                              setSyllabusFormData({ ...syl, document_url: syl.resource_id ? '' : syl.document_url || '' });
+                              setSyllabusUploadFile(null);
                               setShowSyllabusModal(true);
                             }}
                             title="Edit syllabus"
@@ -1093,7 +1162,7 @@ export default function CourseContentPage({ user, onToast }) {
           {/* Tab 3: Study Notes & Materials */}
           {selectedCourse && activeTab === 'notes' && (
             <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div className="course-content-section-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 600 }}>Study Notes & Learning Resources</h3>
                   <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>
@@ -1106,6 +1175,7 @@ export default function CourseContentPage({ user, onToast }) {
                   style={{ fontSize: '0.85rem', padding: '0.4rem 0.8rem' }}
                   onClick={() => {
                     setNoteFormData({ id: null, title: '', topic: '', content: '', attachment_url: '', file_type: '' });
+                    setNoteUploadFile(null);
                     setShowNoteModal(true);
                   }}
                 >
@@ -1129,6 +1199,7 @@ export default function CourseContentPage({ user, onToast }) {
                     type="button"
                     onClick={() => {
                       setNoteFormData({ id: null, title: `${selectedCourse.name} Quick Notes`, topic: 'Overview', content: '', attachment_url: '', file_type: '' });
+                      setNoteUploadFile(null);
                       setShowNoteModal(true);
                     }}
                   >
@@ -1141,6 +1212,7 @@ export default function CourseContentPage({ user, onToast }) {
                     const attachmentUrl = normalizeDocumentUrl(note.attachment_url);
                     const fileDetails = getResourceFileDetails(note, attachmentUrl);
                     const fileSize = formatResourceFileSize(note.file_size);
+                    const uploadedResource = courseResources.find(resource => String(resource.id) === String(note.resource_id));
                     return (
                     <div
                       key={note.id}
@@ -1170,7 +1242,19 @@ export default function CourseContentPage({ user, onToast }) {
                         </div>
 
                         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '0.35rem' }}>
-                          {attachmentUrl && fileDetails.isFile && (
+                          {uploadedResource && (
+                            <>
+                              <button type="button" className="btn" style={{ padding: '0.3rem 0.6rem', fontSize: '0.8rem' }} onClick={() => handleOpenCourseResource(uploadedResource)} title="Open attachment">
+                                <span className="ic"><Icon name="eye" size={13} /></span>
+                                View
+                              </button>
+                              <button type="button" className="btn primary" style={{ padding: '0.3rem 0.6rem', fontSize: '0.8rem' }} onClick={() => handleOpenCourseResource(uploadedResource, true)} title="Download attachment">
+                                <span className="ic"><Icon name="download" size={13} /></span>
+                                Download
+                              </button>
+                            </>
+                          )}
+                          {!uploadedResource && attachmentUrl && fileDetails.isFile && (
                             <>
                             <a
                               href={attachmentUrl}
@@ -1195,7 +1279,7 @@ export default function CourseContentPage({ user, onToast }) {
                             </a>
                             </>
                           )}
-                          {attachmentUrl && !fileDetails.isFile && (
+                          {!uploadedResource && attachmentUrl && !fileDetails.isFile && (
                             <a
                               href={attachmentUrl}
                               target="_blank"
@@ -1213,7 +1297,8 @@ export default function CourseContentPage({ user, onToast }) {
                             type="button"
                             style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem' }}
                             onClick={() => {
-                              setNoteFormData({ ...note });
+                              setNoteFormData({ ...note, attachment_url: note.resource_id ? '' : note.attachment_url || '' });
+                              setNoteUploadFile(null);
                               setShowNoteModal(true);
                             }}
                             title="Edit note"
@@ -1240,10 +1325,13 @@ export default function CourseContentPage({ user, onToast }) {
                           {fileSize && <span>· {fileSize}</span>}
                         </div>
                       )}
-                      {note.attachment_url && !attachmentUrl && (
+                      {!uploadedResource && note.attachment_url && !attachmentUrl && (
                         <div style={{ fontSize: '0.8rem', color: '#b91c1c' }}>The saved resource URL is invalid.</div>
                       )}
-                      {note.file_name && !attachmentUrl && (
+                      {!uploadedResource && note.resource_id && (
+                        <div style={{ fontSize: '0.8rem', color: '#b91c1c' }}>Uploaded file is unavailable.</div>
+                      )}
+                      {!uploadedResource && note.file_name && !attachmentUrl && !note.resource_id && (
                         <div style={{ fontSize: '0.8rem', color: '#b91c1c' }}>File information exists, but its link is unavailable.</div>
                       )}
                       {note.content && (
@@ -1280,7 +1368,7 @@ export default function CourseContentPage({ user, onToast }) {
 
               {isAdmin && (
                 <form onSubmit={handleUploadMaterial} className="card" style={{ padding: '1rem', marginBottom: '1rem', border: '1px solid #dbeafe', background: '#f8fbff' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+                  <div className="course-content-upload-grid" style={{ display: 'grid', gap: '0.75rem', alignItems: 'end' }}>
                     <div>
                       <label className="label" htmlFor="course-resource-file">File *</label>
                       <input
@@ -1384,7 +1472,7 @@ export default function CourseContentPage({ user, onToast }) {
             setShowCourseModal(false);
           }
         }}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-head">
               <h3>{courseFormData.id ? 'Edit Course' : 'Add New Course'}</h3>
               <button className="btn close-btn" type="button" onClick={() => { setCourseUploadFile(null); setShowCourseModal(false); }} disabled={savingCourse}>×</button>
@@ -1581,7 +1669,7 @@ export default function CourseContentPage({ user, onToast }) {
       {/* Modal: Add/Edit Syllabus */}
       {showSyllabusModal && (
         <div className="modal-backdrop" onClick={() => setShowSyllabusModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
             <div className="modal-head">
               <h3>{syllabusFormData.id ? 'Edit Syllabus' : 'Attach Syllabus Document'}</h3>
               <button className="btn close-btn" onClick={() => setShowSyllabusModal(false)}>×</button>
@@ -1620,8 +1708,22 @@ export default function CourseContentPage({ user, onToast }) {
                     placeholder="example.com/syllabus.pdf or /uploads/syllabus.pdf"
                   />
                   <small style={{ color: '#64748b', fontSize: '0.78rem', display: 'block', marginTop: '0.25rem' }}>
-                    Provide a direct link or upload path to the PDF / document file.
+                    Paste a direct link, or choose a file below.
                   </small>
+                </div>
+                <div>
+                  <label className="label" htmlFor="syllabus-file-upload">Upload Syllabus File</label>
+                  <input
+                    id="syllabus-file-upload"
+                    className="input"
+                    type="file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.zip,.mp4"
+                    onChange={(event) => setSyllabusUploadFile(event.target.files?.[0] || null)}
+                  />
+                  <small style={{ color: '#64748b', fontSize: '0.78rem', display: 'block', marginTop: '0.25rem' }}>
+                    Accepted documents and media · Maximum 20 MB. Selecting a file uses it instead of the link.
+                  </small>
+                  {syllabusUploadFile && <small style={{ display: 'block', marginTop: '0.25rem', color: '#0369a1', overflowWrap: 'anywhere' }}>{syllabusUploadFile.name}</small>}
                 </div>
                 <div>
                   <label className="label">Description / Remarks</label>
@@ -1635,8 +1737,8 @@ export default function CourseContentPage({ user, onToast }) {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setShowSyllabusModal(false)}>Cancel</button>
-                <button type="submit" className="btn primary">Save Syllabus</button>
+                <button type="button" className="btn" onClick={() => setShowSyllabusModal(false)} disabled={savingSyllabus}>Cancel</button>
+                <button type="submit" className="btn primary" disabled={savingSyllabus}>{savingSyllabus ? 'Saving...' : 'Save Syllabus'}</button>
               </div>
             </form>
           </div>
@@ -1646,7 +1748,7 @@ export default function CourseContentPage({ user, onToast }) {
       {/* Modal: Add/Edit Notes */}
       {showNoteModal && (
         <div className="modal-backdrop" onClick={() => setShowNoteModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
             <div className="modal-head">
               <h3>{noteFormData.id ? 'Edit Study Note' : 'Add Study Note'}</h3>
               <button className="btn close-btn" onClick={() => setShowNoteModal(false)}>×</button>
@@ -1695,10 +1797,24 @@ export default function CourseContentPage({ user, onToast }) {
                     placeholder="example.com/document.pdf or /uploads/document.pdf"
                   />
                 </div>
+                <div>
+                  <label className="label" htmlFor="note-file-upload">Upload Note Attachment</label>
+                  <input
+                    id="note-file-upload"
+                    className="input"
+                    type="file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp,.txt,.csv,.zip,.mp4"
+                    onChange={(event) => setNoteUploadFile(event.target.files?.[0] || null)}
+                  />
+                  <small style={{ color: '#64748b', fontSize: '0.78rem', display: 'block', marginTop: '0.25rem' }}>
+                    Accepted documents and media · Maximum 20 MB. Selecting a file uses it instead of the link.
+                  </small>
+                  {noteUploadFile && <small style={{ display: 'block', marginTop: '0.25rem', color: '#0369a1', overflowWrap: 'anywhere' }}>{noteUploadFile.name}</small>}
+                </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn" onClick={() => setShowNoteModal(false)}>Cancel</button>
-                <button type="submit" className="btn primary">Save Note</button>
+                <button type="button" className="btn" onClick={() => setShowNoteModal(false)} disabled={savingNote}>Cancel</button>
+                <button type="submit" className="btn primary" disabled={savingNote}>{savingNote ? 'Saving...' : 'Save Note'}</button>
               </div>
             </form>
           </div>

@@ -6058,3 +6058,175 @@ td:has(.empty), td:has(.skel) {
     padding: 14px;
   }
 }
+
+.course-content-page,
+.course-content-layout,
+.course-content-directory,
+.course-content-details,
+.course-content-details > *,
+.course-content-page .card {
+  min-width: 0;
+}
+
+.course-content-page {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.course-content-page-head {
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.course-content-page-head .controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.course-content-layout {
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+}
+
+.course-content-course-list {
+  overscroll-behavior: contain;
+}
+
+.course-content-tabs {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+
+.course-content-tabs .tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.course-content-section-head {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.course-content-section-head > div {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.course-content-syllabus-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+
+.course-content-upload-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+}
+
+.course-content-module-row > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.course-content-actions {
+  flex: 0 0 auto;
+}
+
+.course-content-modal {
+  width: min(540px, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 1.5rem);
+  overflow-y: auto;
+}
+
+.course-content-modal input,
+.course-content-modal textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .course-content-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem !important;
+  }
+
+  .course-content-course-list {
+    max-height: min(42vh, 360px) !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .course-content-page-head {
+    flex-direction: column;
+  }
+
+  .course-content-page-head .controls {
+    width: 100%;
+  }
+
+  .course-content-page-head .controls .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .course-content-directory,
+  .course-content-details > .card {
+    padding: 1rem !important;
+  }
+
+  .course-content-section-head {
+    align-items: flex-start !important;
+  }
+
+  .course-content-section-head > .btn {
+    flex: 0 0 auto;
+  }
+
+  .course-content-module-row {
+    flex-wrap: wrap;
+    padding: 0.85rem !important;
+  }
+
+  .course-content-actions {
+    margin-left: auto;
+  }
+
+  .course-content-modal {
+    width: calc(100vw - 1rem);
+    max-height: calc(100vh - 1rem);
+  }
+}
+
+@media (max-width: 480px) {
+  .course-content-page-head .controls .btn,
+  .course-content-section-head > .btn {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .course-content-course-list {
+    max-height: 34vh !important;
+  }
+
+  .course-content-directory {
+    padding: 0.85rem !important;
+  }
+
+  .course-content-syllabus-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .course-content-modal .modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .course-content-modal .modal-footer .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
