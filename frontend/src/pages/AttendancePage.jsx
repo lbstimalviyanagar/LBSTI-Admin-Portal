@@ -858,7 +858,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
   return (
     <div className="page-section staff-attendance-page">
       {/* Page Header */}
-      <div className="page-head">
+      <div className="page-head staff-attendance-page-head">
         <div>
           <h2>Staff Attendance</h2>
           <p>
@@ -867,7 +867,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
           : 'Track your attendance, request leave, and review your attendance history.'}
           </p>
         </div>
-        <div className="controls">
+        <div className="controls staff-attendance-actions">
           {/* Admin Management Buttons */}
           {isAdmin && (
             <>
@@ -941,8 +941,8 @@ export default function AttendancePage({ user, users = [], onToast }) {
         </div>
       </div>
 
-      <div className="card section" style={{ marginBottom: '1.25rem', padding: '1.1rem 1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '0.8rem' }}>
+      <div className="card section staff-attendance-leave-card" style={{ marginBottom: '1.25rem', padding: '1.1rem 1.25rem' }}>
+        <div className="staff-attendance-leave-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '0.8rem' }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '1rem' }}>{isAdmin ? 'Staff Leave Requests' : 'My Leave Requests'}</h3>
             <p style={{ margin: '3px 0 0', color: 'var(--muted)', fontSize: '0.82rem' }}>
@@ -961,7 +961,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
             No leave requests yet.
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
+          <div className="staff-attendance-leave-table-wrap" style={{ overflowX: 'auto' }}>
               <table className="table mobile-card-stack staff-leave-table">
               <thead>
                 <tr>
@@ -1130,7 +1130,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
           )}
 
           {/* Quick Refresh & Result Count */}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div className="staff-attendance-result-tools" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.86rem', color: 'var(--muted)', fontWeight: '600' }}>
               {hasActiveFilters
                 ? `Showing ${filteredRecords.length} of ${records.length} records`

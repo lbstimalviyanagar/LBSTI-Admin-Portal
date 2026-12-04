@@ -631,7 +631,7 @@ export default function DashboardPage({
 
           {/* Card 5: Staff Attendance Today */}
           <div
-            className="kpi-card"
+            className="kpi-card dashboard-staff-attendance-card"
             style={{
               background: '#fff',
               border: '1px solid #e2e8f0',

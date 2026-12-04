@@ -6230,3 +6230,190 @@ td:has(.empty), td:has(.skel) {
     justify-content: center;
   }
 }
+
+.expense-analysis-section,
+.expense-chart-grid,
+.expense-chart-card,
+.expense-monthly-chart-card,
+.expense-chart-container {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.expense-analysis-section {
+  width: 100%;
+}
+
+.expense-chart-card {
+  overflow: hidden;
+}
+
+.expense-chart-title {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.expense-chart-title h4,
+.expense-chart-title span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.expense-chart-container {
+  width: 100%;
+  min-height: 240px;
+}
+
+.expense-chart-container .recharts-wrapper,
+.expense-chart-container .recharts-surface {
+  max-width: 100%;
+}
+
+.expense-report-selectors {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.expense-report-selectors label,
+.expense-report-selectors .select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dashboard-metric-grid {
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)) !important;
+}
+
+.dashboard-metric-grid > .kpi-card {
+  min-width: 0;
+}
+
+.dashboard-staff-attendance-card > div:last-child {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dashboard-staff-attendance-card > div:last-child span {
+  flex: 1 1 85px;
+  overflow-wrap: anywhere;
+}
+
+.staff-attendance-page-head {
+  gap: 1rem;
+}
+
+.staff-attendance-page .page-head .staff-attendance-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: 8px;
+  flex: 1 1 520px;
+  min-width: 0;
+}
+
+.staff-attendance-page .page-head .staff-attendance-actions .btn {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: center;
+  white-space: normal;
+}
+
+.staff-attendance-leave-card,
+.staff-attendance-leave-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.staff-attendance-leave-card {
+  overflow: hidden;
+}
+
+.staff-attendance-leave-heading > div {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.staff-attendance-leave-heading .btn {
+  flex: 0 0 auto;
+}
+
+.staff-attendance-page .staff-attendance-toolbar {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 10px !important;
+}
+
+.staff-attendance-page .staff-attendance-toolbar .search {
+  grid-column: span 2;
+}
+
+.staff-attendance-page .staff-attendance-result-tools {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin-left: 0 !important;
+  justify-content: flex-end;
+}
+
+@media (max-width: 1100px) {
+  .expense-chart-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .expense-monthly-chart-card,
+  .expense-category-report,
+  .expense-monthly-table-wrap {
+    margin-inline: 14px;
+  }
+}
+
+@media (max-width: 760px) {
+  .expense-chart-grid {
+    padding-inline: 12px;
+  }
+
+  .expense-chart-card {
+    padding: 12px;
+  }
+
+  .expense-monthly-chart-card,
+  .expense-category-report,
+  .expense-monthly-table-wrap {
+    margin-inline: 12px;
+  }
+
+  .staff-attendance-leave-card {
+    padding: 1rem !important;
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar .search {
+    grid-column: 1 / -1;
+  }
+
+  .staff-attendance-page .staff-attendance-result-tools {
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 600px) {
+  .staff-attendance-page .page-head .staff-attendance-actions {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+    flex-basis: 100%;
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .staff-attendance-page .staff-attendance-toolbar .search {
+    grid-column: auto;
+  }
+
+  .staff-attendance-page .staff-attendance-result-tools {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .dashboard-staff-attendance-card > div:last-child {
+    justify-content: flex-start !important;
+  }
+}

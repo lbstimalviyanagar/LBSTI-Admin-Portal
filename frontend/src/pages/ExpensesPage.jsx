@@ -613,7 +613,7 @@ export default function ExpensesPage({ onToast }) {
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={reportCategories} margin={{ top: 12, right: 12, left: 8, bottom: 30 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" interval={0} angle={-24} textAnchor="end" height={58} tick={{ fontSize: 10 }} />
+                      <XAxis dataKey="name" interval="preserveStartEnd" angle={-28} textAnchor="end" height={64} tick={{ fontSize: 10 }} />
                       <YAxis tickFormatter={value => `₹${Number(value).toLocaleString('en-IN')}`} width={72} tick={{ fontSize: 10 }} />
                       <Tooltip content={chartTooltip} />
                       <Bar dataKey="amount" name="Amount spent" radius={[5, 5, 0, 0]}>
