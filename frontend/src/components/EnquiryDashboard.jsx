@@ -33,7 +33,10 @@ import {
   MON,
   STANDARDIZED_SOURCES,
   normalizeLeadSource,
-  canonicalCounselorName
+  normalizeStatus,
+  canonicalCounselorName,
+  getTelUrl,
+  getWhatsAppUrl
 } from '../utils/helpers';
 
 export default function EnquiryDashboard({
@@ -42,6 +45,8 @@ export default function EnquiryDashboard({
   dashRangeKind = "all",
   dashFrom = "",
   dashTo = "",
+  showTrendRangeFilters = false,
+  showRecentLeads = true,
   onOpenEdit,
   onConfirmAdmission,
   onDrillIntoTable,
@@ -50,14 +55,14 @@ export default function EnquiryDashboard({
   const { width: windowWidth, isMobile, isTablet } = useResponsive();
   const [courseViewMode, setCourseViewMode] = useState('auto'); // 'auto' | 'bars' (horizontal rows) | 'columns' (vertical bars)
   const [activeSourceFilter, setActiveSourceFilter] = useState(null);
+  const [trendDays, setTrendDays] = useState(30);
 
   const handleSourceClick = (sourceName) => {
-    setActiveSourceFilter(prev => {
-      if (prev && String(prev).trim().toLowerCase() === String(sourceName).trim().toLowerCase()) {
-        return null;
-      }
-      return sourceName;
-    });
+    const nextSource = activeSourceFilter && String(activeSourceFilter).trim().toLowerCase() === String(sourceName).trim().toLowerCase()
+      ? null
+      : sourceName;
+    setActiveSourceFilter(nextSource);
+    if (!showRecentLeads) onDrillIntoTable({ source: nextSource || 'All' });
   };
 
   const r = rangeOf(dashRangeKind, dashFrom, dashTo);
@@ -65,11 +70,14 @@ export default function EnquiryDashboard({
   const today = sod(new Date());
 
   const total = list.length;
-  const openLeads = list.filter(e => OPEN_STATUSES.includes(e.status));
-  const active = openLeads.filter(e => e.assignedTo).length;
-  const dropped = list.filter(e => e.status === "Dropped").length;
-  const confirmed = list.filter(e => e.status === "Confirmed").length;
-  const inCounseling = list.filter(e => e.status === "Counseling Scheduled" || e.status === "Counseling done").length;
+  const openLeads = list.filter(e => OPEN_STATUSES.includes(normalizeStatus(e.status)));
+  const active = openLeads.length;
+  const dropped = list.filter(e => normalizeStatus(e.status) === "Lost / Closed").length;
+  const confirmed = list.filter(e => normalizeStatus(e.status) === "Admission Confirmed").length;
+  const inCounseling = list.filter(e => {
+    const ns = normalizeStatus(e.status);
+    return ns === "In Discussion" || ns === "Campus Visit Booked";
+  }).length;
   const pending = openLeads.filter(isPendingFU);
   const overdue = pending.filter(e => {
     const d = parseDate(e.followUpDate);
@@ -94,45 +102,65 @@ export default function EnquiryDashboard({
 
   // Calculate bucket points for the LineChart
   const getBuckets = () => {
-    const tomorrow = addDays(today, 1);
-    if (dashRangeKind === "today") {
-      const c = Array(24).fill(0);
+    if (!showTrendRangeFilters) {
+      const tomorrow = addDays(today, 1);
+      if (dashRangeKind === "today") {
+        const counts = Array(24).fill(0);
+        list.forEach(e => {
+          const d = parseDate(e.inquiryDate || e.createdAt);
+          if (d) counts[d.getHours()]++;
+        });
+        return counts.map((v, hour) => {
+          const label = `${hour % 12 || 12}${hour < 12 ? ' AM' : ' PM'}`;
+          return { v, label, full: label };
+        });
+      }
+
+      let start = r.start;
+      if (!start) {
+        const dates = list.map(e => parseDate(e.inquiryDate || e.createdAt)).filter(Boolean);
+        start = dates.length ? sod(new Date(Math.min(...dates))) : addDays(tomorrow, -30);
+      }
+      let end = r.end && r.end < tomorrow ? r.end : tomorrow;
+      if (end <= start) end = addDays(start, 1);
+
+      const span = dayDiff(start, end);
+      const weekly = span > 62;
+      const bucketCount = weekly ? Math.ceil(span / 7) : span;
+      const counts = Array(bucketCount).fill(0);
       list.forEach(e => {
-        const d = parseDate(e.createdAt);
-        if (d) c[d.getHours()]++;
+        const d = parseDate(e.inquiryDate || e.createdAt);
+        if (!d) return;
+        const index = Math.floor(dayDiff(start, d) / (weekly ? 7 : 1));
+        if (index >= 0 && index < bucketCount) counts[index]++;
       });
-      return c.map((v, h) => {
-        const l = `${h % 12 || 12}${h < 12 ? ' AM' : ' PM'}`;
-        return { v, label: l, full: l };
+
+      return counts.map((v, index) => {
+        const d = addDays(start, index * (weekly ? 7 : 1));
+        return {
+          v,
+          label: fmtShort(d),
+          full: weekly ? `Week of ${fmtShort(d)}` : `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`
+        };
       });
     }
 
-    let start = r.start;
-    if (!start) {
-      const ds = list.map(e => parseDate(e.createdAt)).filter(Boolean);
-      start = ds.length ? sod(new Date(Math.min(...ds))) : addDays(tomorrow, -30);
-    }
-    let end = r.end && r.end < tomorrow ? r.end : tomorrow;
-    if (end <= start) end = addDays(start, 1);
+    const start = addDays(today, 1 - trendDays);
+    const counts = Array(trendDays).fill(0);
 
-    const span = dayDiff(start, end);
-    const weekly = span > 62;
-    const n = weekly ? Math.ceil(span / 7) : span;
-    const c = Array(n).fill(0);
-
-    list.forEach(e => {
-      const d = parseDate(e.createdAt);
+    enquiries.forEach(e => {
+      const d = parseDate(e.inquiryDate || e.createdAt);
       if (!d) return;
-      const i = Math.floor(dayDiff(start, d) / (weekly ? 7 : 1));
-      if (i >= 0 && i < n) c[i]++;
+      const index = dayDiff(start, sod(d));
+      if (index >= 0 && index < trendDays) counts[index]++;
     });
 
-    return c.map((v, i) => {
-      const d = addDays(start, i * (weekly ? 7 : 1));
+    return counts.map((v, i) => {
+      const d = addDays(start, i);
       return {
         v,
         label: fmtShort(d),
-        full: weekly ? `Week of ${fmtShort(d)}` : `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`
+        full: `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}`
       };
     });
   };
@@ -161,7 +189,8 @@ export default function EnquiryDashboard({
   const byStatusMap = {};
   STATUSES.forEach(s => { byStatusMap[s] = 0; });
   list.forEach(e => {
-    byStatusMap[e.status] = (byStatusMap[e.status] || 0) + 1;
+    const s = normalizeStatus(e.status);
+    byStatusMap[s] = (byStatusMap[s] || 0) + 1;
   });
   const statusItems = STATUSES.map(s => ({
     name: s,
@@ -187,7 +216,7 @@ export default function EnquiryDashboard({
 
   // Filtered recent leads (filtered by activeSourceFilter when clicked on chart)
   const displayedLeads = useMemo(() => {
-    const pool = list.length > 0 ? list : enquiries;
+    const pool = list;
     let filteredList = pool;
 
     if (activeSourceFilter) {
@@ -223,63 +252,107 @@ export default function EnquiryDashboard({
           ))
         ) : (
           <>
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => onDrillIntoTable({ dashboardCategory: 'all' })}
+              title="Show all enquiries in the selected date range"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="users" size={20} /></span>
                 <span className="stat-label">Total enquiries</span>
               </div>
               <div className="stat-val">{total}</div>
               <div className="stat-sub">{totalSub}</div>
-            </div>
+            </button>
 
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => onDrillIntoTable({ dashboardCategory: 'active' })}
+              title="Show active enquiries"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="userCheck" size={20} /></span>
-                <span className="stat-label">Active / assigned</span>
+                <span className="stat-label">Active Enquiries</span>
               </div>
               <div className="stat-val">{active}</div>
               <div className="stat-sub">
-                {openLeads.length ? `of ${openLeads.length} open leads` : "No open leads"}
+                {openLeads.length ? "Open leads" : "No open leads"}
               </div>
-            </div>
+            </button>
 
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => onDrillIntoTable({ dashboardCategory: 'dropped' })}
+              title="Show dropped enquiries"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="userX" size={20} /></span>
-                <span className="stat-label">Dropped</span>
+                <span className="stat-label">Dropped Enquiries</span>
               </div>
               <div className="stat-val">{dropped}</div>
               <div className="stat-sub">
                 {total ? `${Math.round((dropped / total) * 100)}% of enquiries` : "No enquiries yet"}
               </div>
-            </div>
+            </button>
 
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => onDrillIntoTable({ dashboardCategory: 'confirmed' })}
+              title="Show confirmed enquiries"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="award" size={20} /></span>
-                <span className="stat-label">Confirmed admissions</span>
+                <span className="stat-label">Confirmed Enquiries</span>
               </div>
               <div className="stat-val">{confirmed}</div>
               <div className="stat-sub">
                 {inCounseling} in counseling{total ? ` · ${Math.round((confirmed / total) * 1000) / 10}% conversion` : ""}
               </div>
-            </div>
+            </button>
 
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => onDrillIntoTable({ dashboardCategory: 'pending' })}
+              title="Show enquiries with pending follow-ups"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="clock" size={20} /></span>
-                <span className="stat-label">Pending follow-ups</span>
+                <span className="stat-label">Pending Enquiries</span>
               </div>
               <div className="stat-val">{pending.length}</div>
               <div className="stat-sub">
                 {overdue ? <span className="overdue">{overdue} overdue</span> : "None overdue"}
               </div>
-            </div>
+            </button>
           </>
         )}
       </div>
 
+      {!showRecentLeads && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '18px' }}>
+          <button
+            className="btn"
+            type="button"
+            onClick={() => onDrillIntoTable({
+              dashboardCategory: 'all',
+              source: 'All',
+              dateKind: 'all',
+              from: '',
+              to: ''
+            })}
+          >
+            View all <Icon name="chevR" size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Recent Leads Table Card */}
+      {showRecentLeads && (
       <div className="card section" id="dashboard-recent-leads">
         <div className="card-head">
           <div>
@@ -331,7 +404,12 @@ export default function EnquiryDashboard({
             <button
               className="btn sm"
               type="button"
-              onClick={() => onDrillIntoTable(activeSourceFilter ? { source: activeSourceFilter } : {})}
+              onClick={() => onDrillIntoTable({
+                source: activeSourceFilter || 'All',
+                dateKind: 'all',
+                from: '',
+                to: ''
+              })}
             >
               View all <Icon name="chevR" size={16} />
             </button>
@@ -411,7 +489,7 @@ export default function EnquiryDashboard({
               )}
             </div>
           ) : (
-            <table>
+            <table className="mobile-card-stack">
               <thead>
                 <tr>
                   <th scope="col">Student</th>
@@ -431,7 +509,7 @@ export default function EnquiryDashboard({
                   const isOverdue = d && dayDiff(new Date(), d) < 0;
                   return (
                     <tr key={e.id}>
-                      <td>
+                      <td data-label="Student" data-card-primary>
                         <button
                           className="person"
                           type="button"
@@ -446,18 +524,18 @@ export default function EnquiryDashboard({
                           </span>
                         </button>
                       </td>
-                      <td>{e.course || "–"}</td>
-                      <td>{e.phone}</td>
-                      <td>{normalizeLeadSource(e.source)}</td>
-                      <td>
+                      <td data-label="Course">{e.course || "–"}</td>
+                      <td data-label="Phone">{e.phone}</td>
+                      <td data-label="Source">{normalizeLeadSource(e.source)}</td>
+                      <td data-label="Status">
                         <span className={`pill s-${slug(e.status)}`}>
                           {e.status}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Counselor">
                         {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
                       </td>
-                      <td>
+                      <td data-label="Follow-up">
                         {!OPEN_STATUSES.includes(e.status) ? (
                           <span className="muted">–</span>
                         ) : !d ? (
@@ -468,9 +546,53 @@ export default function EnquiryDashboard({
                           fmtDay(d)
                         )}
                       </td>
-                      <td>{fmtDay(e.createdAt)}</td>
-                      <td>
+                      <td data-label="Created">{fmtDay(e.createdAt)}</td>
+                      <td data-label="Action" data-card-actions>
                         <div className="acts">
+                          {getTelUrl(e.phone) ? (
+                            <a
+                              className="btn sm icon"
+                              href={getTelUrl(e.phone)}
+                              title={`Call ${e.name} (${e.phone})`}
+                              aria-label={`Call ${e.name}`}
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Icon name="phone" size={15} />
+                            </a>
+                          ) : (
+                            <button
+                              className="btn sm icon"
+                              type="button"
+                              disabled
+                              title="No valid phone number"
+                              aria-label={`Call ${e.name} unavailable`}
+                            >
+                              <Icon name="phone" size={15} />
+                            </button>
+                          )}
+                          {getWhatsAppUrl(e.phone) ? (
+                            <a
+                              className="btn sm icon"
+                              href={getWhatsAppUrl(e.phone, `Hello ${e.name || ''}, greetings from LBSTI!`)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`WhatsApp ${e.name}`}
+                              aria-label={`WhatsApp ${e.name}`}
+                              style={{ color: '#16a34a', textDecoration: 'none' }}
+                            >
+                              <Icon name="whatsapp" size={16} />
+                            </a>
+                          ) : (
+                            <button
+                              className="btn sm icon"
+                              type="button"
+                              disabled
+                              title="No valid phone number"
+                              aria-label={`WhatsApp ${e.name} unavailable`}
+                            >
+                              <Icon name="whatsapp" size={16} />
+                            </button>
+                          )}
                           <button
                             className="btn sm"
                             type="button"
@@ -499,13 +621,38 @@ export default function EnquiryDashboard({
           )}
         </div>
       </div>
+      )}
 
       {/* Analytics Charts Grid */}
-      {total > 0 ? (
+      {total > 0 || (showTrendRangeFilters && enquiries.length > 0) ? (
         <div className="charts-grid">
           <div className="card chart-card">
-            <h3>Inquiry Trends</h3>
-            <p>New enquiries · {rangeLabels[dashRangeKind]}</p>
+            {showTrendRangeFilters ? (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <h3>Inquiry Trends</h3>
+                  <p>New enquiries · Last {trendDays} days</p>
+                </div>
+                <div className="chart-mode-toggle" role="group" aria-label="Inquiry trend date range">
+                  {[7, 30, 90].map(days => (
+                    <button
+                      key={days}
+                      type="button"
+                      className={`chart-mode-btn ${trendDays === days ? 'active' : ''}`}
+                      aria-pressed={trendDays === days}
+                      onClick={() => setTrendDays(days)}
+                    >
+                      {days}D
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                <h3>Inquiry Trends</h3>
+                <p>New enquiries · {rangeLabels[dashRangeKind]}</p>
+              </>
+            )}
             <div style={{ width: '100%', height: isMobile ? 260 : 300 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={getBuckets()} margin={{ top: 20, right: isMobile ? 15 : 35, left: isMobile ? -15 : 0, bottom: 20 }}>

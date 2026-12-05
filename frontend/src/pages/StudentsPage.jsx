@@ -5,16 +5,19 @@ import StudentsSection from '../components/StudentsSection';
 export default function StudentsPage({
   students,
   enrollments,
+  user,
   loading,
-  onRefresh
+  onRefresh,
+  onToast
 }) {
   return (
     <StudentsSection
       students={students}
       enrollments={enrollments}
+      user={user}
       loading={loading}
       onRefresh={onRefresh}
+      onToast={onToast}
     />
   );
 }
-

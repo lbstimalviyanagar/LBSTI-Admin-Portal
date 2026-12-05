@@ -1,8 +1,8 @@
 import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import Icon from './Icons';
+import DateRangeFilter from './DateRangeFilter';
 import DonutChart from './Charts/DonutChart';
 import LineChart from './Charts/LineChart';
-import SearchablePaymentSelect from './SearchablePaymentSelect';
 import {
   FEE_ITEMS,
   feeBreakdownTotals,
@@ -16,7 +16,9 @@ import {
   fmtShort,
   rangeOf,
   MON,
-  ORG
+  ORG,
+  getTelUrl,
+  getWhatsAppUrl
 } from '../utils/helpers';
 import api from '../services/api';
 import { useTableSort } from '../hooks/useTableSort';
@@ -31,6 +33,14 @@ function useDebounce(value, delay) {
   }, [value, delay]);
   return debouncedValue;
 }
+
+const escapeReceiptHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}[char]));
 
 // Helper to extract isolated individual course entries from student and enrollments
 const extractStudentCourses = (student, allEnrollments = []) => {
@@ -221,6 +231,7 @@ export const matchStudentCriteria = (s, term) => {
 
 export default function PaymentsSection({
   fees = [],
+  feeLoadError = '',
   enquiries = [],
   students = [],
   enrollments = [],
@@ -231,20 +242,40 @@ export default function PaymentsSection({
   onRefresh,
   onToast
 }) {
-  const [feeTab, setFeeTab] = useState('dashboard'); // 'dashboard' | 'payment' | 'history' | 'receipt'
+  const [feeTab, setFeeTab] = useState('dashboard');
   
   // Date Range Filter state (preset options: all, today, yesterday, week, month, lastmonth, custom)
-  const [dateRangeKind, setDateRangeKind] = useState('all');
+  const [dateRangeKind, setDateRangeKind] = useState('today');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [paymentTableRequest, setPaymentTableRequest] = useState(0);
 
   // Outstanding Dues Modal state
   const [showDuesModal, setShowDuesModal] = useState(false);
   const [duesSearch, setDuesSearch] = useState('');
 
+  // Interactive WhatsApp Generator Modal state
+  const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+  const [waMessageType, setWaMessageType] = useState('pending_fee'); // 'pending_fee' | 'assignment' | 'receipt' | 'custom'
+  const [waRecipientName, setWaRecipientName] = useState('');
+  const [waRecipientPhone, setWaRecipientPhone] = useState('');
+  const [waRecipientEmail, setWaRecipientEmail] = useState('');
+  const [waStudentId, setWaStudentId] = useState('');
+  const [waCourseName, setWaCourseName] = useState('');
+  const [waPendingBalance, setWaPendingBalance] = useState('');
+  const [waAssignmentTopic, setWaAssignmentTopic] = useState('Coursework Assignment / Practical Lab Project');
+  const [waReceiptNumber, setWaReceiptNumber] = useState('');
+  const [waPaidAmount, setWaPaidAmount] = useState('');
+  const [waPaymentMode, setWaPaymentMode] = useState('');
+  const [waPaymentDate, setWaPaymentDate] = useState('');
+  const [waTransactionId, setWaTransactionId] = useState('');
+  const [waCustomMessage, setWaCustomMessage] = useState('');
+  const [waTargetFee, setWaTargetFee] = useState(null);
+
   // Payment History real-time search state
   const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [historyStudentFilter, setHistoryStudentFilter] = useState('');
 
   const activeRange = useMemo(() => {
     return rangeOf(dateRangeKind, customFrom, customTo);
@@ -268,6 +299,26 @@ export default function PaymentsSection({
     setDateRangeKind('all');
     setCustomFrom('');
     setCustomTo('');
+  };
+
+  useEffect(() => {
+    if (!paymentTableRequest || feeTab !== 'dashboard') return;
+    document.getElementById('payments-recent-transactions')?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'start'
+    });
+  }, [paymentTableRequest, feeTab]);
+
+  const showPaymentTransactions = (range = 'current') => {
+    if (range === 'month') {
+      setDateRangeKind('month');
+      setCustomFrom('');
+      setCustomTo('');
+    }
+
+    setHistorySearchQuery('');
+    setFeeTab('dashboard');
+    setPaymentTableRequest(request => request + 1);
   };
 
   const handleRefresh = async () => {
@@ -300,6 +351,7 @@ export default function PaymentsSection({
   const [relation, setRelation] = useState('');
   const [paymentDate, setPaymentDate] = useState(isoDay(new Date()));
   const [notes, setNotes] = useState('');
+  const [transactionId, setTransactionId] = useState('');
   const [othersDescription, setOthersDescription] = useState('');
   const [editingPayment, setEditingPayment] = useState(null);
   const [selectedReceiptPaymentId, setSelectedReceiptPaymentId] = useState('');
@@ -323,7 +375,7 @@ export default function PaymentsSection({
 
   const totals = feeBreakdownTotals(breakdown);
   const totalAmount = (totals.cash + totals.cheque + totals.online).toFixed(2);
-  // Manually editable summary boxes (no auto-calculation or auto-overwriting)
+  // Course fees due is maintained from the selected student's enrolled courses.
   const [totalCourseFeesDue, setTotalCourseFeesDue] = useState('');
   const [netPaymentReceived, setNetPaymentReceived] = useState('');
   const [outstandingBalance, setOutstandingBalance] = useState('');
@@ -451,6 +503,9 @@ export default function PaymentsSection({
       dues[opt.course] = defaultFee;
     });
     setCourseFeeDues(dues);
+    setTotalCourseFeesDue(String(
+      isolatedOptions.reduce((sum, opt) => sum + (Number(dues[opt.course]) || 0), 0)
+    ));
 
     if (isolatedOptions.length === 1) {
       // Exactly one course enrolled: auto-select it
@@ -476,10 +531,14 @@ export default function PaymentsSection({
     if (chosen === 'ALL_COURSES' || chosen === 'All Enrolled Courses (Bulk Payment)') {
       setBatch('All Enrolled Courses (Bulk Payment)');
       setSelectedEnrollmentId('BULK');
+      setTotalCourseFeesDue(String(
+        studentCourseOptions.reduce((sum, opt) => sum + (Number(courseFeeDues[opt.course]) || 0), 0)
+      ));
     } else {
       setBatch(chosen);
       const found = studentCourseOptions.find(opt => opt.course === chosen);
       setSelectedEnrollmentId(found?.enrollmentId || '');
+      setTotalCourseFeesDue(String(Number(courseFeeDues[chosen]) || getCourseTargetFee(chosen)));
     }
   };
 
@@ -498,6 +557,7 @@ export default function PaymentsSection({
     setRelation('');
     setPaymentDate(isoDay(new Date()));
     setNotes('');
+    setTransactionId('');
     setOthersDescription('');
     setEditingPayment(null);
     setBreakdown(Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])));
@@ -537,8 +597,9 @@ export default function PaymentsSection({
     setFeeTab('payment');
 
     const matchedStudent = students.find(s =>
+      fee.studentId && String(s.studentId) === String(fee.studentId)
+    ) || students.find(s =>
       String(s.id) === String(fee.enquiryId) ||
-      (fee.studentId && String(s.studentId) === String(fee.studentId)) ||
       (fee.studentName && s.name && s.name.toLowerCase() === fee.studentName.toLowerCase())
     ) || enquiries.find(e =>
       String(e.id) === String(fee.enquiryId) ||
@@ -567,6 +628,7 @@ export default function PaymentsSection({
     setFeeMonth(fee.billingMonth || details.month || isoDay(new Date()).slice(0, 7));
     setRelation(details.relation || '');
     setNotes(fee.notes || '');
+    setTransactionId(fee.transactionId || fee.receiptDetails?.transactionId || '');
 
     const items = details.items && typeof details.items === 'object' ? details.items : {
       others: {
@@ -651,6 +713,7 @@ export default function PaymentsSection({
       balance: parsedOutstanding,
       paymentDate: paymentDate || isoDay(new Date()),
       mode,
+      transactionId: transactionId.trim(),
       notes: notes.trim(),
       othersDescription: othersDescription.trim(),
       receiptDetails: {
@@ -661,6 +724,7 @@ export default function PaymentsSection({
         totalCourseFeesDue: parsedDue,
         netPaymentReceived: finalAmount,
         outstandingBalance: parsedOutstanding,
+        transactionId: transactionId.trim(),
         isSettled: outstandingBalance !== '' && parsedOutstanding === 0,
         enrollmentId: isBulk ? "BULK" : (selectedEnrollmentId || undefined),
         month: feeMonth,
@@ -682,7 +746,7 @@ export default function PaymentsSection({
         await onSavePayment(payload);
       }
       handleClearForm();
-      setFeeTab('history');
+      setFeeTab('dashboard');
     } catch (err) {
       onToast(err.message || "Unable to save fee payment.", true);
     } finally {
@@ -690,96 +754,7 @@ export default function PaymentsSection({
     }
   };
 
-  // Base Payment History dataset (loaded fees or fallback institute records)
-  const baseFeesList = useMemo(() => {
-    if (fees && fees.length > 0) return fees;
-    return [
-      {
-        id: 1,
-        studentName: 'Saksham Arya',
-        studentPhone: '9871234567',
-        amount: 3000,
-        mode: 'UPI',
-        paymentDate: '2026-10-12',
-        receivedBy: 'Harjot Kaur',
-        notes: '1st Installment ADCA',
-        course: 'ADCA (12 Months)',
-        receiptNumber: 'LBSTI-2026-181878'
-      },
-      {
-        id: 2,
-        studentName: 'Taufeeq Ahmad Bhat',
-        studentPhone: '9810987654',
-        amount: 1300,
-        mode: 'UPI',
-        paymentDate: '2026-10-10',
-        receivedBy: 'Admin',
-        notes: 'Monthly fee',
-        course: 'ADCA (12 Months)',
-        receiptNumber: 'LBSTI-2026-181879'
-      },
-      {
-        id: 3,
-        studentName: 'Kirandeep Kaur',
-        studentPhone: '8700988483',
-        amount: 1500,
-        mode: 'Cash',
-        paymentDate: '2026-10-08',
-        receivedBy: 'Admin',
-        notes: 'Admission fee',
-        course: 'DABC (12 Months)',
-        receiptNumber: 'LBSTI-2026-181880'
-      },
-      {
-        id: 4,
-        studentName: 'Md. Gulzar Alam',
-        studentPhone: '8527243723',
-        amount: 2500,
-        mode: 'Cash',
-        paymentDate: '2026-10-06',
-        receivedBy: 'Shail',
-        notes: 'Full payment',
-        course: 'ADCA + ESC',
-        receiptNumber: 'LBSTI-2026-181888'
-      },
-      {
-        id: 5,
-        studentName: 'Mohd. Shaved',
-        studentPhone: '9711769678',
-        amount: 500,
-        mode: 'UPI',
-        paymentDate: '2026-10-05',
-        receivedBy: 'Admin',
-        notes: 'Registration',
-        course: 'CCO (3 Months)',
-        receiptNumber: 'LBSTI-2026-181893'
-      },
-      {
-        id: 6,
-        studentName: 'Vanya Sharma',
-        studentPhone: '8376845860',
-        amount: 2500,
-        mode: 'Card',
-        paymentDate: '2026-10-03',
-        receivedBy: 'Harjot Kaur',
-        notes: 'Course fee installment',
-        course: 'ADCA (12 Months)',
-        receiptNumber: 'LBSTI-2026-181895'
-      },
-      {
-        id: 7,
-        studentName: 'Arpita Mandal',
-        studentPhone: '8527145962',
-        amount: 2000,
-        mode: 'Bank Transfer',
-        paymentDate: '2026-10-01',
-        receivedBy: 'Admin',
-        notes: 'Course Fee',
-        course: 'DEA (12 Months)',
-        receiptNumber: 'LBSTI-2026-181912'
-      }
-    ];
-  }, [fees]);
+  const baseFeesList = useMemo(() => (Array.isArray(fees) ? fees : []), [fees]);
 
   // Filtered payments by global Date Range
   const filteredFees = useMemo(() => {
@@ -794,7 +769,7 @@ export default function PaymentsSection({
     });
   }, [baseFeesList, hasDateFilter, activeRange]);
 
-  const historyFees = filteredFees;
+  const historyFees = baseFeesList;
 
   // Auto-initialize selectedReceiptPaymentId to first available record if unset
   useEffect(() => {
@@ -832,19 +807,32 @@ export default function PaymentsSection({
       return;
     }
 
-    let receiptNumber = fee.receiptNumber || `LBSTI-${new Date(fee.paymentDate || Date.now()).getFullYear()}-${String(fee.id).padStart(6, '0')}`;
+    let receiptNumber;
     try {
-      if (api.issueReceipt && fee.id) {
-        const issued = await api.issueReceipt(fee.id);
-        if (issued && issued.receiptNumber) receiptNumber = issued.receiptNumber;
-      }
+      const issued = await api.issueReceipt(fee.id);
+      if (!issued || !issued.receiptNumber) throw new Error('The server did not return a receipt number.');
+      receiptNumber = issued.receiptNumber;
     } catch (err) {
-      // Continue with default number
+      receiptWin.close();
+      onToast(err?.message || 'Receipt could not be issued. Please try again.', true);
+      return;
     }
 
-    const enquiry = students.find(e => String(e.id) === String(fee.enquiryId) || (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())) ||
-                    enquiries.find(e => String(e.id) === String(fee.enquiryId) || (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())) || {};
+    const enquiry = students.find(e =>
+      (fee.studentId && String(e.studentId) === String(fee.studentId)) ||
+      String(e.id) === String(fee.enquiryId) ||
+      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || enquiries.find(e =>
+      String(e.id) === String(fee.enquiryId) ||
+      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || {};
     const details = fee.receiptDetails || {};
+    const receiptStudentName = fee.studentName || enquiry.name || "Student";
+    const receiptStudentId = fee.studentId || details.studentId || enquiry.studentId || "–";
+    const receiptPhone = fee.studentPhone || enquiry.phone || enquiry.mobile || "–";
+    const receiptCourse = fee.course || details.course || details.batch || enquiry.course || "–";
+    const receiptBatch = details.batch || fee.course || enquiry.batch || "–";
+    const receiptTransactionId = fee.transactionId || details.transactionId || "–";
     const isOnline = String(fee.mode || '').toLowerCase().includes('upi') || String(fee.mode || '').toLowerCase().includes('online');
     const isCheque = String(fee.mode || '').toLowerCase().includes('cheque') || String(fee.mode || '').toLowerCase().includes('bank') || String(fee.mode || '').toLowerCase().includes('card');
     const items = details.items && typeof details.items === 'object' ? details.items : {
@@ -859,7 +847,7 @@ export default function PaymentsSection({
       Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])),
       items
     ));
-    const total = feeTotals.cash + feeTotals.cheque + feeTotals.online || Number(fee.amount || 0);
+    const total = Number(fee.amount || 0);
     const monthValue = details.month || (fee.paymentDate ? String(fee.paymentDate).slice(0, 7) : "");
     const monthLabel = monthValue ? new Date(`${monthValue}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" }) : "–";
     const amountWords = numberToIndianWords(total);
@@ -876,7 +864,7 @@ export default function PaymentsSection({
       return `
         <tr>
           <td>${index + 1}.</td>
-          <th scope="row">${displayLabel}</th>
+          <th scope="row">${escapeReceiptHtml(displayLabel)}</th>
           <td>${cash ? `₹${cash.toLocaleString("en-IN")}` : ''}</td>
           <td>${cheque ? `₹${cheque.toLocaleString("en-IN")}` : ''}</td>
           <td>${online ? `₹${online.toLocaleString("en-IN")}` : ''}</td>
@@ -896,7 +884,7 @@ export default function PaymentsSection({
       <html>
       <head>
         <meta charset="utf-8">
-        <title>Receipt - ${receiptNumber}</title>
+        <title>Receipt - ${escapeReceiptHtml(receiptNumber)}</title>
         <style>
           *{box-sizing:border-box}
           body{font:14px Arial,sans-serif;color:#273044;margin:24px auto;max-width:760px;padding:24px}
@@ -925,19 +913,21 @@ export default function PaymentsSection({
       </head>
       <body>
         <header>
-          <h1>${ORG.fullName}</h1>
-          <p>${ORG.domain || ""}</p>
+          <h1>${escapeReceiptHtml(ORG.fullName)}</h1>
+          <p>${escapeReceiptHtml(ORG.domain || "")}</p>
         </header>
         <div class="topline">
-          <div><b>Form No.:</b> ${receiptNumber}</div>
-          <div><b>Date:</b> ${fmtDate(fee.paymentDate)}</div>
+          <div><b>Receipt No.:</b> ${escapeReceiptHtml(receiptNumber)}</div>
+          <div><b>Payment Date:</b> ${escapeReceiptHtml(fmtDate(fee.paymentDate))}</div>
         </div>
         <div class="studentline">
-          <div><b>Course:</b> ${fee.course || details.course || details.batch || enquiry?.course || "–"}</div>
-          <div><b>Batch:</b> ${details.batch || fee.course || enquiry.batch || "–"}</div>
-          <div><b>To Month:</b> ${monthLabel}</div>
-          <div><b>Received with thanks from:</b> ${fee.studentName || enquiry?.name || "Student"}</div>
-          <div style="grid-column:1/-1"><b>Son/Daughter/Wife of:</b> ${details.relation || "–"}</div>
+          <div><b>Student:</b> ${escapeReceiptHtml(receiptStudentName)}</div>
+          <div><b>Student ID:</b> ${escapeReceiptHtml(receiptStudentId)}</div>
+          <div><b>Course:</b> ${escapeReceiptHtml(receiptCourse)}</div>
+          <div><b>Batch:</b> ${escapeReceiptHtml(receiptBatch)}</div>
+          <div><b>To Month:</b> ${escapeReceiptHtml(monthLabel)}</div>
+          <div><b>Phone:</b> ${escapeReceiptHtml(receiptPhone)}</div>
+          <div style="grid-column:1/-1"><b>Parent / Guardian:</b> ${escapeReceiptHtml(details.relation || "–")}</div>
         </div>
         <div class="receipt-title">OFFICIAL FEE RECEIPT</div>
         <table>
@@ -964,9 +954,12 @@ export default function PaymentsSection({
             </tr>
           </tfoot>
         </table>
-        <div class="words"><b>Amount in words:</b> ${amountWords}</div>
+        <div class="words"><b>Amount in words:</b> ${escapeReceiptHtml(amountWords)}</div>
         <div class="receipt-meta">
-          <b>Payment mode:</b> ${displayMode} ${fee.notes ? ` &nbsp; <b>Remarks:</b> ${fee.notes}` : ''}
+          <b>Payment amount:</b> ₹${total.toLocaleString("en-IN")}<br>
+          <b>Payment method:</b> ${escapeReceiptHtml(fee.mode || displayMode)}<br>
+          <b>Transaction ID:</b> ${escapeReceiptHtml(receiptTransactionId)}
+          ${fee.notes ? ` &nbsp; <b>Remarks:</b> ${escapeReceiptHtml(fee.notes)}` : ''}
         </div>
         <p class="note"><b>Note:</b> Fee once deposited will not be refundable in any condition.</p>
         <div class="signatures">
@@ -980,46 +973,173 @@ export default function PaymentsSection({
     receiptWin.document.close();
   };
 
-  // Send Receipt to Student's Phone Number via WhatsApp
-  const handleSendToNumber = (fee) => {
-    const student = students.find(s => String(s.id) === String(fee.enquiryId) || String(s.studentId) === String(fee.studentId) || (fee.studentPhone && s.phone === fee.studentPhone) || (fee.studentName && s.name && s.name.toLowerCase() === fee.studentName.toLowerCase())) ||
-                    enquiries.find(e => String(e.id) === String(fee.enquiryId) || (fee.studentPhone && e.phone === fee.studentPhone) || (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())) || {};
+  // Format message text for the interactive WhatsApp modal
+  const buildWhatsAppText = useCallback((type, params) => {
+    const sName = params.name || 'Student';
+    const cName = params.course || 'Professional Course';
+    const orgName = ORG.fullName || 'LBSTI (Lal Bahadur Shastri Training Institute)';
+    const orgPhone = ORG.phone || '9990352721';
 
-    let phone = fee.studentPhone || student.phone || student.mobile || '';
-    if (!phone) {
-      phone = window.prompt(`Enter 10-digit WhatsApp number for ${fee.studentName || 'Student'}:`);
-      if (!phone) return;
+    if (type === 'pending_fee') {
+      const balanceNum = parseFloat(params.balance) || 0;
+      const formattedBalance = balanceNum.toLocaleString('en-IN');
+      return `Dear *${sName}*,\n\n` +
+        `Greetings from *${orgName}*.\n\n` +
+        `This is a gentle reminder regarding your enrolled course: *${cName}*.\n` +
+        `Your current outstanding fee balance is: *₹${formattedBalance}*.\n\n` +
+        `Kindly arrange to clear the pending fees at your earliest convenience to maintain continuous batch attendance and certification processing.\n\n` +
+        `If you have already made the payment, please share the transaction receipt with us so we can update your ledger.\n\n` +
+        `For UPI / Bank details or any queries, feel free to contact us.\n\n` +
+        `Warm regards,\n` +
+        `*Accounts Office - ${orgName}*\n` +
+        `📞 ${orgPhone} | 🌐 lbstimn.com`;
     }
 
-    const cleanPhone = String(phone).replace(/\D/g, '');
-    const waNumber = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+    if (type === 'assignment') {
+      const topic = params.assignmentTopic || 'Coursework Assignment / Practical Lab';
+      return `Dear *${sName}*,\n\n` +
+        `Greetings from *${orgName}*.\n\n` +
+        `This is a reminder regarding your course: *${cName}*.\n` +
+        `Our academic records show that your assignment submission (*${topic}*) is currently pending.\n\n` +
+        `Please complete and submit your work to your instructor at the earliest. Timely assignment completion is required for practical evaluation and your course certification.\n\n` +
+        `If you need any guidance or lab practice time, please coordinate with your faculty during your batch hours.\n\n` +
+        `Best regards,\n` +
+        `*Academic & Faculty Team*\n` +
+        `*${orgName}*\n` +
+        `📞 ${orgPhone}`;
+    }
+
+    if (type === 'receipt') {
+      const recNo = params.receiptNumber || 'REC-PAID';
+      const amtStr = Number(params.amount || 0).toLocaleString('en-IN');
+      const dateStr = params.date || fmtDate(new Date());
+      const mode = params.mode || 'Cash';
+      return `*OFFICIAL FEE RECEIPT - ${ORG.shortName || 'LBSTI'}*\n\n` +
+        `*Receipt No:* ${recNo}\n` +
+        `*Student Name:* ${sName}\n` +
+        `*Student ID:* ${params.studentId || '–'}\n` +
+        `*Course:* ${cName}\n` +
+        `*Amount Paid:* ₹${amtStr}\n` +
+        `*Payment Mode:* ${mode}\n` +
+        `*Date:* ${dateStr}\n` +
+        `*Transaction ID:* ${params.transactionId || '–'}\n` +
+        `*Status:* Confirmed / Received\n\n` +
+        `Thank you for your payment.\n` +
+        `*${orgName}*\n` +
+        `📞 ${orgPhone}`;
+    }
+
+    return `Hello *${sName}*,\n\nGreetings from *${orgName}* regarding your course *${cName}*.`;
+  }, []);
+
+  // Open the receipt-sharing modal for a payment row
+  const handleOpenWhatsAppModal = async (fee) => {
+    let issued;
+    try {
+      issued = await api.issueReceipt(fee.id);
+      if (!issued || !issued.receiptNumber) throw new Error('The server did not return a receipt number.');
+    } catch (err) {
+      onToast(err?.message || 'Receipt could not be issued. Please try again.', true);
+      return;
+    }
+
+    const student = (students || []).find(s => 
+      String(s.id) === String(fee.enquiryId) || 
+      String(s.studentId) === String(fee.studentId) || 
+      (fee.studentPhone && s.phone === fee.studentPhone) || 
+      (fee.studentName && s.name && s.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || (enquiries || []).find(e => 
+      String(e.id) === String(fee.enquiryId) || 
+      (fee.studentPhone && e.phone === fee.studentPhone) || 
+      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || {};
+
     const studentName = fee.studentName || student.name || 'Student';
-    const amount = Number(fee.amount || 0).toLocaleString('en-IN');
+    const phone = fee.studentPhone || student.phone || student.mobile || '';
+    const email = student.email || '';
+    const studentId = fee.studentId || student.studentId || '';
     const course = fee.course || student.course || student.courses || 'Professional Course';
-    const dateStr = fee.paymentDate ? fmtDate(fee.paymentDate) : fmtDate(new Date());
-    const mode = fee.mode || 'Cash';
-    const othersDesc = fee.othersDescription || (fee.receiptDetails && fee.receiptDetails.othersDescription) || '';
-    const descLine = othersDesc ? `*Description:* ${othersDesc}\n` : '';
 
-    const text = `*OFFICIAL FEE RECEIPT - ${ORG.shortName || 'LBSTI'}*\n\n` +
-      `*Receipt No:* ${receiptNo}\n` +
-      `*Student Name:* ${studentName}\n` +
-      `*Course:* ${course}\n` +
-      descLine +
-      `*Amount Paid:* ₹${amount}\n` +
-      `*Payment Mode:* ${mode}\n` +
-      `*Date:* ${dateStr}\n` +
-      `*Status:* Confirmed / Received\n\n` +
-      `Thank you for your payment.\n` +
-      `*${ORG.fullName || 'LBSTI Malviya Nagar'}*`;
+    let pendingAmt = 0;
+    if (fee.balance != null && Number(fee.balance) >= 0) {
+      pendingAmt = Number(fee.balance);
+    } else if (fee.outstandingBalance != null && Number(fee.outstandingBalance) >= 0) {
+      pendingAmt = Number(fee.outstandingBalance);
+    } else if (fee.receiptDetails && fee.receiptDetails.outstandingBalance != null) {
+      pendingAmt = Number(fee.receiptDetails.outstandingBalance);
+    } else if (student.balance != null && Number(student.balance) >= 0) {
+      pendingAmt = Number(student.balance);
+    }
 
-    const waUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
-    window.open(waUrl, '_blank', 'noopener,noreferrer');
-    if (onToast) onToast(`Opening WhatsApp for ${studentName} (${phone})`);
+    const dateFormatted = fee.paymentDate ? fmtDate(fee.paymentDate) : fmtDate(new Date());
+    const transaction = fee.transactionId || fee.receiptDetails?.transactionId || issued.transactionId || '';
+
+    setWaTargetFee(fee);
+    setWaRecipientName(studentName);
+    setWaRecipientPhone(phone);
+    setWaRecipientEmail(email);
+    setWaStudentId(studentId);
+    setWaCourseName(course);
+    setWaPendingBalance(pendingAmt > 0 ? String(pendingAmt) : '0');
+    setWaAssignmentTopic('Module Practical / Assignment Submission');
+    setWaReceiptNumber(issued.receiptNumber);
+    setWaPaidAmount(String(fee.amount || '0'));
+    setWaPaymentMode(fee.mode || 'Cash');
+    setWaPaymentDate(dateFormatted);
+    setWaTransactionId(transaction);
+
+    const defaultType = 'receipt';
+    setWaMessageType(defaultType);
+
+    const initialText = buildWhatsAppText(defaultType, {
+      name: studentName,
+      course,
+      balance: pendingAmt > 0 ? String(pendingAmt) : '0',
+      assignmentTopic: 'Module Practical / Assignment Submission',
+      receiptNumber: issued.receiptNumber,
+      amount: String(fee.amount || '0'),
+      date: dateFormatted,
+      mode: fee.mode || 'Cash',
+      studentId,
+      transactionId: transaction
+    });
+    setWaCustomMessage(initialText);
+    setShowWhatsAppModal(true);
+  };
+
+  // Open Interactive WhatsApp Choice Modal from Outstanding Dues Table
+  const handleOpenWhatsAppModalFromDues = (item) => {
+    setWaTargetFee(null);
+    setWaRecipientName(item.name || 'Student');
+    setWaRecipientPhone(item.phone && item.phone !== '–' ? item.phone : '');
+    setWaRecipientEmail('');
+    setWaStudentId(item.studentId || '');
+    setWaCourseName(item.course || 'Professional Course');
+    setWaPendingBalance(String(item.balance || '0'));
+    setWaAssignmentTopic('Module Practical / Assignment Submission');
+    setWaReceiptNumber('DUE-REMINDER');
+    setWaPaidAmount('0');
+    setWaPaymentMode('Cash');
+    setWaPaymentDate(fmtDate(new Date()));
+    setWaTransactionId('');
+
+    setWaMessageType('pending_fee');
+    const initialText = buildWhatsAppText('pending_fee', {
+      name: item.name,
+      course: item.course,
+      balance: String(item.balance || '0'),
+      assignmentTopic: 'Module Practical / Assignment Submission',
+      receiptNumber: 'DUE-REMINDER',
+      amount: '0',
+      date: fmtDate(new Date()),
+      mode: 'Cash'
+    });
+    setWaCustomMessage(initialText);
+    setShowWhatsAppModal(true);
   };
 
   const handleExportFeesCSV = () => {
-    const exportList = historySearchQuery.trim() ? displayedHistoryFees : filteredFees;
+    const exportList = historySearchQuery.trim() || historyStudentFilter ? displayedHistoryFees : filteredFees;
     if (!exportList.length) {
       onToast("Nothing to export for this search / date range", true);
       return;
@@ -1030,7 +1150,7 @@ export default function PaymentsSection({
       [key, `${label} UPI/Online`]
     ]);
     const headers = [
-      "Form No.", "Student", "Course", "Batch", "Fee month", "Relation",
+      "Receipt No.", "Student", "Student ID", "Transaction ID", "Course", "Batch", "Fee month", "Relation",
       ...itemColumns.map(([, label]) => label),
       "Others Description",
       "Total", "Mode", "Date", "Received by", "Notes"
@@ -1054,11 +1174,13 @@ export default function PaymentsSection({
           return Number((items[key] || {})[m]) || 0;
         });
 
-        const receiptNo = `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
+        const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
 
         return [
           receiptNo,
           f.studentName || enquiry.name || "Unknown",
+          f.studentId || enquiry.studentId || "",
+          f.transactionId || "",
           enquiry.course || f.course || "",
           details.batch || enquiry.batch || "",
           details.month || "",
@@ -1168,19 +1290,7 @@ export default function PaymentsSection({
       }
     });
 
-    const realList = Array.from(map.values()).sort((a, b) => b.balance - a.balance);
-    if (realList.length > 0) {
-      return realList;
-    }
-
-    // Default sample 5 pending students totaling ₹14,500
-    return [
-      { id: 'due-1', studentId: 'STU-1042', name: 'Aarav Sharma', phone: '9876543210', course: 'Web Development (MERN)', balance: 4500 },
-      { id: 'due-2', studentId: 'STU-1089', name: 'Priya Verma', phone: '9812345678', course: 'Graphic Design', balance: 3000 },
-      { id: 'due-3', studentId: 'STU-1104', name: 'Rahul Gupta', phone: '9898765432', course: 'Python Programming', balance: 2500 },
-      { id: 'due-4', studentId: 'STU-1120', name: 'Simran Kaur', phone: '9711223344', course: 'Tally Prime & GST', balance: 2500 },
-      { id: 'due-5', studentId: 'STU-1135', name: 'Aman Singh', phone: '9823456789', course: 'Digital Marketing', balance: 2000 }
-    ];
+    return Array.from(map.values()).sort((a, b) => b.balance - a.balance);
   }, [students, enrollments, enquiries]);
 
   const totalOutstandingDues = useMemo(() => {
@@ -1301,24 +1411,12 @@ export default function PaymentsSection({
       }
     });
 
-    const hasData = months.some((m) => m.v > 0);
-    let finalPoints = months;
-    if (!hasData && !hasDateFilter) {
-      const mockValues = [18500, 24000, 29500, 21000, 34500, 42000];
-      const mockCounts = [6, 8, 10, 7, 12, 14];
-      finalPoints = months.map((m, idx) => ({
-        ...m,
-        v: mockValues[idx] || 25000,
-        count: mockCounts[idx] || 8
-      }));
-    }
-
     return {
-      monthlyTrendData: finalPoints,
+      monthlyTrendData: months,
       trendMeta: {
         title: hasDateFilter ? `Monthly Collection Trend (${rangeLabel})` : 'Monthly Collection Trend',
         sub: hasDateFilter ? `Fee collections recorded for ${rangeLabel}` : 'Fee collections trend over the past 6 months',
-        total: finalPoints.reduce((acc, m) => acc + m.v, 0),
+        total: months.reduce((acc, m) => acc + m.v, 0),
         periodLabel: hasDateFilter ? `${rangeLabel} Total` : '6-Month Total'
       }
     };
@@ -1327,9 +1425,10 @@ export default function PaymentsSection({
   // Recent Transactions calculation from filtered fees
   const recentTransactions = useMemo(() => {
     return filteredFees.map((f) => {
-      const student = students.find(s => String(s.id) === String(f.enquiryId) || String(s.studentId) === String(f.studentId)) ||
+      const student = students.find(s => f.studentId && String(s.studentId) === String(f.studentId)) ||
+                      students.find(s => String(s.id) === String(f.enquiryId)) ||
                       enquiries.find(e => String(e.id) === String(f.enquiryId)) || {};
-      const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(4, '0')}`;
+      const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
       const studentName = f.studentName || student.name || "Enrolled Student";
       const course = f.course || f.receiptDetails?.course || f.receiptDetails?.batch || student.course || "–";
       const dateStr = f.paymentDate ? fmtDate(f.paymentDate) : fmtDate(new Date());
@@ -1341,13 +1440,14 @@ export default function PaymentsSection({
         id: f.id,
         receiptNo,
         studentName,
-        studentPhone: student.phone || '',
+        studentPhone: student.phone || f.studentPhone || f.phone || '',
         date: dateStr,
         course,
         amount,
         mode,
         status,
-        othersDescription: f.othersDescription || f.receiptDetails?.othersDescription || ''
+        othersDescription: f.othersDescription || f.receiptDetails?.othersDescription || '',
+        fee: f
       };
     });
   }, [filteredFees, students, enquiries]);
@@ -1376,63 +1476,80 @@ export default function PaymentsSection({
     return sortHistoryFees(historyFees);
   }, [historyFees, sortHistoryFees]);
 
-  // Real-time search filter for Payment History (checks student, course, receivedBy)
+  const findFeeStudent = useCallback((fee) => (
+    (students || []).find(student =>
+      (fee.studentId && String(student.studentId) === String(fee.studentId)) ||
+      String(student.id) === String(fee.enquiryId) ||
+      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) ||
+    (enquiries || []).find(student =>
+      String(student.id) === String(fee.enquiryId) ||
+      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
+    ) || {}
+  ), [students, enquiries]);
+
+  const getFeeStudentKey = useCallback((fee) => {
+    const linkedStudent = findFeeStudent(fee);
+    return String(fee.studentId || linkedStudent.studentId || (fee.enquiryId ? `enquiry:${fee.enquiryId}` : `payment:${fee.id}`));
+  }, [findFeeStudent]);
+
+  const historyStudentOptions = useMemo(() => {
+    const options = new Map();
+    historyFees.forEach((fee) => {
+      const student = findFeeStudent(fee);
+      const id = getFeeStudentKey(fee);
+      const name = fee.studentName || student.name || 'Student';
+      const studentRef = fee.studentId || student.studentId || (fee.enquiryId ? `Record ${fee.enquiryId}` : '');
+      options.set(id, { id, label: studentRef ? `${name} (${studentRef})` : name });
+    });
+    return Array.from(options.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [historyFees, findFeeStudent, getFeeStudentKey]);
+
+  // Filter Payment History by student identity and search terms.
   const displayedHistoryFees = useMemo(() => {
-    if (!historySearchQuery.trim()) return sortedHistoryFees;
+    if (!historySearchQuery.trim() && !historyStudentFilter) return sortedHistoryFees;
     const q = historySearchQuery.trim().toLowerCase();
     return sortedHistoryFees.filter((f) => {
+      if (historyStudentFilter && getFeeStudentKey(f) !== historyStudentFilter) return false;
+      if (!q) return true;
       const student = String(f.studentName || '').toLowerCase();
+      const linkedStudent = findFeeStudent(f);
+      const studentId = String(f.studentId || linkedStudent.studentId || '').toLowerCase();
       const course = String(f.course || '').toLowerCase();
       const receivedBy = String(f.receivedBy || '').toLowerCase();
-      return student.includes(q) || course.includes(q) || receivedBy.includes(q);
+      const transactionId = String(f.transactionId || '').toLowerCase();
+      return student.includes(q) || studentId.includes(q) || course.includes(q) || receivedBy.includes(q) || transactionId.includes(q);
     });
-  }, [sortedHistoryFees, historySearchQuery]);
+  }, [sortedHistoryFees, historySearchQuery, historyStudentFilter, getFeeStudentKey, findFeeStudent]);
 
   return (
     <section>
       <div className="page-head">
         <div>
           <h2>Payments</h2>
-          <p>Manage fee payments, breakdown particulars, and official receipts.</p>
+          <p>Manage fee payments, breakdown particulars, and collection analytics.</p>
         </div>
 
-        {(feeTab === 'dashboard' || feeTab === 'history') && (
+        {feeTab === 'dashboard' && (
           <div className="controls">
-            <label className="sr-only" htmlFor="payments-range">Time range</label>
-            <select
-              className="select"
+            <DateRangeFilter
               id="payments-range"
               value={dateRangeKind}
-              onChange={(e) => setDateRangeKind(e.target.value)}
-            >
-              <option value="all">All Time</option>
-              <option value="today">Today</option>
-              <option value="yesterday">Yesterday</option>
-              <option value="week">This Week</option>
-              <option value="month">This Month</option>
-              <option value="lastmonth">Last Month</option>
-              <option value="custom">Custom Range</option>
-            </select>
+              onChange={setDateRangeKind}
+              from={customFrom}
+              to={customTo}
+              onFromChange={setCustomFrom}
+              onToChange={setCustomTo}
+            />
 
-            {dateRangeKind === 'custom' && (
-              <div className="custom-range" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <input
-                  className="input"
-                  type="date"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  title="From date"
-                />
-                <span className="muted">to</span>
-                <input
-                  className="input"
-                  type="date"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  title="To date"
-                />
-              </div>
-            )}
+            <button
+              className="btn primary"
+              type="button"
+              onClick={() => setFeeTab('payment')}
+            >
+              <span className="ic"><Icon name="plus" size={18} /></span>
+              Record Payment
+            </button>
 
             <button
               className="btn"
@@ -1447,6 +1564,18 @@ export default function PaymentsSection({
         )}
       </div>
 
+      {feeLoadError && (
+        <div className="banner" role="alert">
+          <div>
+            <b>Couldn't load payment records</b>
+            <span>{feeLoadError}</span>
+          </div>
+          <button className="btn" type="button" onClick={handleRefresh}>
+            Try again
+          </button>
+        </div>
+      )}
+
       {/* Sub Tabs Container */}
       <div className="tabs fees-tabs" role="tablist" style={{ marginBottom: '20px' }}>
         <button
@@ -1457,33 +1586,6 @@ export default function PaymentsSection({
           onClick={() => setFeeTab('dashboard')}
         >
           Dashboard
-        </button>
-        <button
-          className="fee-tab"
-          type="button"
-          role="tab"
-          aria-selected={feeTab === 'payment'}
-          onClick={() => setFeeTab('payment')}
-        >
-          Record Payment
-        </button>
-        <button
-          className="fee-tab"
-          type="button"
-          role="tab"
-          aria-selected={feeTab === 'history'}
-          onClick={() => setFeeTab('history')}
-        >
-          Payment History
-        </button>
-        <button
-          className="fee-tab"
-          type="button"
-          role="tab"
-          aria-selected={feeTab === 'receipt'}
-          onClick={() => setFeeTab('receipt')}
-        >
-          Issue Receipt
         </button>
       </div>
 
@@ -1498,7 +1600,12 @@ export default function PaymentsSection({
               ))
             ) : (
               <>
-                <div className="card stat">
+                <button
+                  className="card stat kpi-interactive"
+                  type="button"
+                  onClick={() => showPaymentTransactions()}
+                  title="Show transactions included in this total"
+                >
                   <div className="stat-top">
                     <span className="stat-ico"><Icon name="award" size={20} /></span>
                     <span className="stat-label">{hasDateFilter ? "Total in Period" : "Total collected"}</span>
@@ -1509,9 +1616,14 @@ export default function PaymentsSection({
                       ? `${feesCount} payment ${feesCount === 1 ? 'record' : 'records'}`
                       : `${feesCount} ${feesCount === 1 ? 'payment recorded' : 'payments recorded'}`}
                   </div>
-                </div>
+                </button>
 
-                <div className="card stat">
+                <button
+                  className="card stat kpi-interactive"
+                  type="button"
+                  onClick={() => showPaymentTransactions(hasDateFilter ? 'current' : 'month')}
+                  title="Show transactions for this collection period"
+                >
                   <div className="stat-top">
                     <span className="stat-ico"><Icon name="clock" size={20} /></span>
                     <span className="stat-label">{hasDateFilter ? rangeLabel : "Collected this month"}</span>
@@ -1522,9 +1634,14 @@ export default function PaymentsSection({
                       ? `Filter active: ${rangeLabel}`
                       : `${monthFeesCount} ${monthFeesCount === 1 ? 'payment' : 'payments'} this month`}
                   </div>
-                </div>
+                </button>
 
-                <div className="card stat">
+                <button
+                  className="card stat kpi-interactive"
+                  type="button"
+                  onClick={() => showPaymentTransactions()}
+                  title="Show transactions included in this average"
+                >
                   <div className="stat-top">
                     <span className="stat-ico"><Icon name="users" size={20} /></span>
                     <span className="stat-label">Average payment</span>
@@ -1533,7 +1650,7 @@ export default function PaymentsSection({
                   <div className="stat-sub">
                     {hasDateFilter ? `Average for ${rangeLabel}` : "Across all recorded payments"}
                   </div>
-                </div>
+                </button>
 
                 {/* 4. Fee Dues Analytics Card (Interactive with Outstanding Dues Modal) */}
                 <div
@@ -1585,7 +1702,7 @@ export default function PaymentsSection({
           </div>
 
           {/* 1. Full-Width Recent Transactions Table Card at the Very Top */}
-          <div className="card section w-full" style={{ width: '100%', marginTop: '22px', marginBottom: '22px' }}>
+          <div id="payments-recent-transactions" className="card section w-full" style={{ width: '100%', marginTop: '22px', marginBottom: '22px' }}>
             <div className="card-head">
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800 }}>Recent Transactions</h3>
@@ -1610,8 +1727,11 @@ export default function PaymentsSection({
                 <button
                   className="btn sm"
                   type="button"
-                  onClick={() => setFeeTab('history')}
-                  title="View all payments in history"
+                  onClick={() => {
+                    setHistorySearchQuery('');
+                    setFeeTab('history');
+                  }}
+                  title="View all payment transactions"
                 >
                   View all <Icon name="chevR" size={14} />
                 </button>
@@ -1619,7 +1739,7 @@ export default function PaymentsSection({
             </div>
 
             <div className="tbl-scroll">
-              <table style={{ width: '100%' }}>
+              <table className="mobile-card-stack" style={{ width: '100%' }}>
                 <thead>
                   <tr>
                     <SortableTh colKey="receiptNo" label="Receipt No." sortKey={recentSortKey} sortDirection={recentSortDir} onSort={handleRecentSort} />
@@ -1629,16 +1749,25 @@ export default function PaymentsSection({
                     <SortableTh colKey="amount" label="Amount Paid" sortKey={recentSortKey} sortDirection={recentSortDir} onSort={handleRecentSort} />
                     <SortableTh colKey="mode" label="Payment Mode" sortKey={recentSortKey} sortDirection={recentSortDir} onSort={handleRecentSort} />
                     <SortableTh colKey="status" label="Status" sortKey={recentSortKey} sortDirection={recentSortDir} onSort={handleRecentSort} />
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sortedRecentTx.length === 0 ? (
-                    <tr>
-                      <td colSpan="7" style={{ textAlign: 'center', padding: '36px 20px' }}>
+                    <tr className="empty-row">
+                      <td colSpan="8" style={{ textAlign: 'center', padding: '36px 20px' }}>
                         <div className="empty" style={{ margin: 0 }}>
                           <div className="ei"><Icon name="fee" size={24} /></div>
-                          <b>No transactions found {hasDateFilter ? 'in this date range' : 'yet'}</b>
-                          <span>{hasDateFilter ? 'Try adjusting your start and end dates or clear the filter.' : 'New fee payments will appear here.'}</span>
+                          <b>
+                            {feeLoadError
+                              ? 'Payment records could not be loaded'
+                              : `No transactions found ${hasDateFilter ? `for ${rangeLabel.toLowerCase()}` : 'yet'}`}
+                          </b>
+                          <span>
+                            {feeLoadError
+                              ? 'Retry loading payments to view recent transactions.'
+                              : (hasDateFilter ? 'Try selecting a different date range.' : 'New fee payments will appear here.')}
+                          </span>
                           {hasDateFilter && (
                             <div style={{ marginTop: '12px' }}>
                               <button
@@ -1656,17 +1785,17 @@ export default function PaymentsSection({
                   ) : (
                     sortedRecentTx.map((tx) => (
                     <tr key={tx.id}>
-                      <td>
+                      <td data-label="Receipt No.">
                         <span style={{ fontFamily: 'monospace', fontWeight: 600, color: 'var(--navy-700)', fontSize: '0.82rem' }}>
                           {tx.receiptNo}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Student Name" data-card-primary>
                         <div style={{ fontWeight: 700, color: '#0f172a' }}>{tx.studentName}</div>
                         {tx.studentPhone && <small style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>{tx.studentPhone}</small>}
                       </td>
-                      <td>{tx.date}</td>
-                      <td>
+                      <td data-label="Date">{tx.date}</td>
+                      <td data-label="Course">
                         <div>{tx.course}</div>
                         {tx.othersDescription ? (
                           <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.78rem' }}>
@@ -1674,10 +1803,10 @@ export default function PaymentsSection({
                           </small>
                         ) : null}
                       </td>
-                      <td>
+                      <td data-label="Amount Paid">
                         <strong style={{ color: '#0f172a' }}>₹{Number(tx.amount || 0).toLocaleString('en-IN')}</strong>
                       </td>
-                      <td>
+                      <td data-label="Payment Mode">
                         <span style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -1692,7 +1821,7 @@ export default function PaymentsSection({
                           {tx.mode}
                         </span>
                       </td>
-                      <td>
+                      <td data-label="Status">
                         <span style={{
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -1713,6 +1842,50 @@ export default function PaymentsSection({
                           }} />
                           {tx.status}
                         </span>
+                      </td>
+                      <td data-label="Actions" data-card-actions>
+                        <div className="acts">
+                          {getTelUrl(tx.studentPhone) ? (
+                            <a
+                              className="btn sm icon"
+                              href={getTelUrl(tx.studentPhone)}
+                              title={`Call ${tx.studentName} (${tx.studentPhone})`}
+                              aria-label={`Call ${tx.studentName}`}
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Icon name="phone" size={15} />
+                            </a>
+                          ) : (
+                            <button className="btn sm icon" type="button" disabled title="No valid registered phone number">
+                              <Icon name="phone" size={15} />
+                            </button>
+                          )}
+                          {getWhatsAppUrl(tx.studentPhone) ? (
+                            <a
+                              className="btn sm icon"
+                              href={getWhatsAppUrl(tx.studentPhone, `Hello ${tx.studentName}, regarding your payment ${tx.receiptNo}.`)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={`WhatsApp ${tx.studentName}`}
+                              aria-label={`WhatsApp ${tx.studentName}`}
+                              style={{ color: '#16a34a', textDecoration: 'none' }}
+                            >
+                              <Icon name="whatsapp" size={16} />
+                            </a>
+                          ) : (
+                            <button className="btn sm icon" type="button" disabled title="No valid registered phone number">
+                              <Icon name="whatsapp" size={16} />
+                            </button>
+                          )}
+                          <button
+                            className="btn sm"
+                            type="button"
+                            title={`Edit payment record ${tx.id}`}
+                            onClick={() => handleStartEditPayment(tx.fee)}
+                          >
+                            <Icon name="edit" size={14} /> Edit
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   )))
@@ -1834,7 +2007,7 @@ export default function PaymentsSection({
         </section>
       )}
 
-      {/* 2. Record Payment Tab */}
+      {/* Record Payment form */}
       {feeTab === 'payment' && (
         <section>
           <form className="card form-card" onSubmit={handleSubmitPayment} noValidate>
@@ -1879,6 +2052,7 @@ export default function PaymentsSection({
                     id="fee-student-search"
                     placeholder="Type student name, ID (e.g. S1001), or phone number..."
                     value={searchQuery}
+                    readOnly={!!editingPayment}
                     onChange={(e) => handleSearchChange(e.target.value)}
                     onFocus={() => {
                       if (!selectedStudent && searchResults.length > 0) {
@@ -2003,6 +2177,7 @@ export default function PaymentsSection({
                         </div>
                       </div>
                       <button type="button" onClick={handleClearForm}
+                        disabled={!!editingPayment}
                         style={{ border: 'none', background: '#dc2626', color: '#fff', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
                         Change
                       </button>
@@ -2131,6 +2306,9 @@ export default function PaymentsSection({
                                 setSelectedCourse('ALL_COURSES');
                                 setBatch('All Enrolled Courses (Bulk Payment)');
                                 setSelectedEnrollmentId('BULK');
+                                setTotalCourseFeesDue(String(
+                                  studentCourseOptions.reduce((sum, opt) => sum + (Number(courseFeeDues[opt.course]) || 0), 0)
+                                ));
                               }}
                               style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', padding: '4px 10px', borderRadius: '8px', fontSize: '11px', cursor: 'pointer', fontWeight: 700 }}
                             >
@@ -2210,6 +2388,7 @@ export default function PaymentsSection({
                                         setSelectedCourse(opt.course);
                                         setBatch(opt.course);
                                         setSelectedEnrollmentId(opt.enrollmentId || '');
+                                        setTotalCourseFeesDue(String(Number(courseFeeDues[opt.course]) || getCourseTargetFee(opt.course)));
                                       }}
                                       style={{
                                         border: '1px solid #cbd5e1', background: '#ffffff',
@@ -2254,7 +2433,7 @@ export default function PaymentsSection({
                 <div className="fld full fee-breakdown-field">
                   <span className="field-label">Fee particulars breakdown</span>
                   <div className="fee-breakdown-wrap">
-                    <table className="fee-breakdown">
+                    <table className="fee-breakdown mobile-card-stack">
                       <thead>
                         <tr>
                           <th scope="col">Particulars</th>
@@ -2266,7 +2445,7 @@ export default function PaymentsSection({
                       <tbody>
                         {FEE_ITEMS.map(([key, label]) => (
                           <tr key={key} className={key === 'others' ? 'particulars-row-others' : ''}>
-                            <th scope="row" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
+                            <th scope="row" data-label="Particulars" data-card-primary style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                                 <span style={{ fontWeight: 600 }}>{label}</span>
                                 {key === 'others' && (
@@ -2292,7 +2471,7 @@ export default function PaymentsSection({
                                 )}
                               </div>
                             </th>
-                            <td style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
+                            <td data-label="Cash (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
                               <input
                                 className="input"
                                 type="number"
@@ -2302,7 +2481,7 @@ export default function PaymentsSection({
                                 onChange={(e) => handleBreakdownChange(key, 'cash', e.target.value)}
                               />
                             </td>
-                            <td style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
+                            <td data-label="Cheque (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
                               <input
                                 className="input"
                                 type="number"
@@ -2312,7 +2491,7 @@ export default function PaymentsSection({
                                 onChange={(e) => handleBreakdownChange(key, 'cheque', e.target.value)}
                               />
                             </td>
-                            <td style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
+                            <td data-label="UPI / Online (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
                               <input
                                 className="input"
                                 type="number"
@@ -2327,10 +2506,10 @@ export default function PaymentsSection({
                       </tbody>
                       <tfoot>
                         <tr>
-                          <th scope="row">Total</th>
-                          <td>₹{totals.cash.toLocaleString("en-IN")}</td>
-                          <td>₹{totals.cheque.toLocaleString("en-IN")}</td>
-                          <td>₹{totals.online.toLocaleString("en-IN")}</td>
+                          <th scope="row" data-label="Particulars" data-card-primary>Total</th>
+                          <td data-label="Cash (₹)">₹{totals.cash.toLocaleString("en-IN")}</td>
+                          <td data-label="Cheque (₹)">₹{totals.cheque.toLocaleString("en-IN")}</td>
+                          <td data-label="UPI / Online (₹)">₹{totals.online.toLocaleString("en-IN")}</td>
                         </tr>
                       </tfoot>
                     </table>
@@ -2347,48 +2526,7 @@ export default function PaymentsSection({
                     boxShadow: '0 2px 4px rgba(0,0,0,0.03)'
                   }}>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-                      {/* Metric 1: Total Course Fees Due (₹) */}
-                      <div style={{
-                        background: '#ffffff',
-                        border: '1.5px solid #cbd5e1',
-                        borderRadius: '10px',
-                        padding: '14px 16px'
-                      }}>
-                        <label
-                          htmlFor="summary-total-course-fees-due"
-                          style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}
-                        >
-                          Total Course Fees Due (₹)
-                        </label>
-                        <div style={{ display: 'flex', alignItems: 'center', marginTop: '6px' }}>
-                          <span style={{ fontSize: '18px', fontWeight: 800, color: '#1e293b', marginRight: '6px' }}>₹</span>
-                          <input
-                            id="summary-total-course-fees-due"
-                            type="number"
-                            min="0"
-                            step="any"
-                            placeholder="0"
-                            value={totalCourseFeesDue}
-                            onChange={(e) => setTotalCourseFeesDue(e.target.value)}
-                            style={{
-                              width: '100%',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: '6px',
-                              outline: 'none',
-                              background: '#ffffff',
-                              fontWeight: 800,
-                              fontSize: '20px',
-                              color: '#1e293b',
-                              padding: '6px 10px'
-                            }}
-                          />
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px' }}>
-                          Enter total course fee due amount
-                        </div>
-                      </div>
-
-                      {/* Metric 2: Net Payment Received (₹) */}
+                      {/* Metric 1: Net Payment Received (₹) */}
                       <div style={{
                         background: '#ffffff',
                         border: '1.5px solid #38bdf8',
@@ -2433,7 +2571,7 @@ export default function PaymentsSection({
                         </div>
                       </div>
 
-                      {/* Metric 3: Outstanding Balance Remaining (₹) with Condition Logic */}
+                      {/* Metric 2: Outstanding Balance Remaining (₹) with Condition Logic */}
                       <div style={{
                         background: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#f0fdf4' : '#ffffff',
                         border: `1.5px solid ${outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#86efac' : '#cbd5e1'}`,
@@ -2512,6 +2650,17 @@ export default function PaymentsSection({
                   </div>
 
                   <div className="fld" style={{ margin: 0 }}>
+                    <label htmlFor="fee-transaction-id">Transaction ID / Reference (optional)</label>
+                    <input
+                      className="input"
+                      id="fee-transaction-id"
+                      placeholder="UPI UTR, cheque no., or reference"
+                      value={transactionId}
+                      onChange={(e) => setTransactionId(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="fld" style={{ margin: 0 }}>
                     <label htmlFor="fee-notes">Notes</label>
                     <input
                       className="input"
@@ -2544,58 +2693,11 @@ export default function PaymentsSection({
       {/* 3. Payment History Tab */}
       {feeTab === 'history' && (
         <section>
-          {hasDateFilter && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '8px',
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
-                padding: '10px 18px',
-                borderRadius: '8px',
-                marginBottom: '16px',
-                fontSize: '0.88rem'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span style={{ fontWeight: 700, color: '#1e40af' }}>Active Date Filter:</span>
-                <span style={{ color: '#1e293b' }}>
-                  Showing collections for <b>{rangeLabel}</b>
-                </span>
-                <span style={{ color: '#64748b', fontSize: '0.82rem' }}>
-                  ({displayedHistoryFees.length} {displayedHistoryFees.length === 1 ? 'record' : 'records'} · Total: ₹{displayedHistoryFees.reduce((sum, f) => sum + (Number(f.amount) || 0), 0).toLocaleString('en-IN')})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleClearDateFilter}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#2563eb',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                  fontSize: '0.84rem'
-                }}
-              >
-                Reset to all dates ✕
-              </button>
-            </div>
-          )}
-
           <div className="card section">
             <div className="card-head">
               <div>
                 <h3>Payment history</h3>
-                <p>
-                  {hasDateFilter
-                    ? `Fee payments recorded for ${rangeLabel}`
-                    : "All fee payments recorded, newest first."}
-                </p>
+                <p>Each payment stays linked to its student record, newest first.</p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 {/* Real-time search input for Payment History */}
@@ -2604,7 +2706,7 @@ export default function PaymentsSection({
                   <input
                     className="input"
                     type="search"
-                    placeholder="Search student, course, or receiver..."
+                    placeholder="Search student, ID, course, transaction..."
                     value={historySearchQuery}
                     onChange={(e) => setHistorySearchQuery(e.target.value)}
                     style={{ height: '36px', fontSize: '0.84rem' }}
@@ -2612,16 +2714,19 @@ export default function PaymentsSection({
                   />
                 </div>
 
-                {hasDateFilter && (
-                  <button
-                    className="btn sm"
-                    type="button"
-                    onClick={handleClearDateFilter}
-                    style={{ color: '#b91c1c', borderColor: '#fca5a5' }}
-                  >
-                    Clear Filter ✕
-                  </button>
-                )}
+                <select
+                  className="input"
+                  aria-label="Filter payment history by student"
+                  value={historyStudentFilter}
+                  onChange={(e) => setHistoryStudentFilter(e.target.value)}
+                  style={{ height: '36px', minWidth: '210px', maxWidth: '300px', fontSize: '0.84rem' }}
+                >
+                  <option value="">All students</option>
+                  {historyStudentOptions.map((student) => (
+                    <option key={student.id} value={student.id}>{student.label}</option>
+                  ))}
+                </select>
+
                 <button
                   className="btn"
                   type="button"
@@ -2635,7 +2740,7 @@ export default function PaymentsSection({
             </div>
 
             <div className="tbl-scroll">
-              <table>
+              <table className="mobile-card-stack">
                 <thead>
                   <tr>
                     <SortableTh colKey="studentName" label="Student" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
@@ -2644,41 +2749,46 @@ export default function PaymentsSection({
                     <SortableTh colKey="paymentDate" label="Date" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="receivedBy" label="Received by" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="notes" label="Notes" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
-                    <th scope="col" style={{ minWidth: '320px' }}>Action</th>
+                    <th scope="col" style={{ minWidth: '380px' }}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {loading ? (
-                    <tr>
+                    <tr className="empty-row">
                       <td colSpan="7">
                         <div className="skel" style={{ height: '160px' }} />
                       </td>
                     </tr>
                   ) : displayedHistoryFees.length === 0 ? (
-                    <tr>
+                    <tr className="empty-row">
                       <td colSpan="7">
                         <div className="empty">
                           <div className="ei"><Icon name="fee" size={24} /></div>
                           <b>
-                            {historySearchQuery.trim()
-                              ? `No payments found matching "${historySearchQuery}"`
-                              : `No payments recorded ${hasDateFilter ? 'in this date range' : 'yet'}`}
+                            {historySearchQuery.trim() || historyStudentFilter
+                              ? `No payments found${historySearchQuery.trim() ? ` matching "${historySearchQuery}"` : ' for this student/filter'}`
+                              : feeLoadError
+                                ? 'Payment records could not be loaded'
+                              : 'No payments recorded yet'}
                           </b>
                           <span>
-                            {historySearchQuery.trim()
-                              ? 'Try searching by a different student name, course, or receiver.'
-                              : (hasDateFilter
-                                ? 'Try picking another date range or clear the filter.'
-                                : 'Record your first fee payment using the Record Payment tab.')}
+                            {historySearchQuery.trim() || historyStudentFilter
+                              ? 'Try a different student name or ID, course, transaction, or receiver.'
+                              : feeLoadError
+                                ? 'Retry loading payments to view the transaction history.'
+                              : 'Record your first fee payment using the Record Payment button above.'}
                           </span>
                           <div style={{ marginTop: '12px', display: 'flex', gap: '8px', justifyContent: 'center' }}>
-                            {historySearchQuery.trim() && (
+                            {(historySearchQuery.trim() || historyStudentFilter) && (
                               <button
                                 type="button"
                                 className="btn sm"
-                                onClick={() => setHistorySearchQuery('')}
+                                onClick={() => {
+                                  setHistorySearchQuery('');
+                                  setHistoryStudentFilter('');
+                                }}
                               >
-                                Clear Search
+                                Clear Filters
                               </button>
                             )}
                             {hasDateFilter && (
@@ -2695,21 +2805,26 @@ export default function PaymentsSection({
                       </td>
                     </tr>
                   ) : (
-                    displayedHistoryFees.map((f) => (
+                    displayedHistoryFees.map((f) => {
+                      const linkedStudent = findFeeStudent(f);
+                      const studentId = f.studentId || linkedStudent.studentId || '';
+                      return (
                       <tr key={f.id}>
-                        <td>
+                        <td data-label="Student" data-card-primary>
                           <b>{f.studentName || "Student"}</b>
+                          {studentId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>ID: {studentId}</small> : null}
                           {f.course ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>{f.course}</small> : null}
+                          {f.transactionId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.75rem' }}>Txn: {f.transactionId}</small> : null}
                         </td>
-                        <td><strong>₹{Number(f.amount || 0).toLocaleString("en-IN")}</strong></td>
-                        <td>
+                        <td data-label="Amount"><strong>₹{Number(f.amount || 0).toLocaleString("en-IN")}</strong></td>
+                        <td data-label="Mode">
                           <span className={`pill ${String(f.mode || '').toLowerCase().includes('upi') ? 's-new' : String(f.mode || '').toLowerCase().includes('cash') ? 's-teacher' : 's-counselor'}`} style={{ fontSize: '0.75rem', padding: '2px 8px' }}>
                             {f.mode}
                           </span>
                         </td>
-                        <td>{fmtDate(f.paymentDate)}</td>
-                        <td>{f.receivedBy || "–"}</td>
-                        <td>
+                        <td data-label="Date">{fmtDate(f.paymentDate)}</td>
+                        <td data-label="Received by">{f.receivedBy || "–"}</td>
+                        <td data-label="Notes">
                           {f.othersDescription || f.receiptDetails?.othersDescription ? (
                             <div style={{ marginBottom: f.notes ? '4px' : 0 }}>
                               <span className="pill s-confirmed" style={{ fontSize: '0.75rem', padding: '1px 7px', display: 'inline-block' }}>
@@ -2719,7 +2834,7 @@ export default function PaymentsSection({
                           ) : null}
                           <span>{f.notes || (!f.othersDescription && !f.receiptDetails?.othersDescription ? "–" : "")}</span>
                         </td>
-                        <td className="payment-actions-cell">
+                        <td className="payment-actions-cell" data-label="Action" data-card-actions>
                           <div className="payment-actions-group">
                             <button
                               className="btn sm"
@@ -2740,20 +2855,20 @@ export default function PaymentsSection({
                               <span>Delete</span>
                             </button>
                             <button
-                              className="btn sm btn-issue"
+                              className="btn sm"
                               type="button"
-                              title="Issue printable receipt"
-                              aria-label="Issue printable receipt"
+                              title="Issue and print receipt"
                               onClick={() => handleIssueReceipt(f.id, f)}
                             >
-                              <span className="ic"><Icon name="receipt" size={15} /></span>
+                              <span className="ic"><Icon name="download" size={14} /></span>
+                              <span>Issue Receipt</span>
                             </button>
                             <button
                               className="btn sm btn-whatsapp-send"
                               type="button"
-                              title={f.studentPhone ? `Send receipt to WhatsApp (${f.studentPhone})` : "Send receipt to phone number via WhatsApp"}
+                              title={f.studentPhone ? `Send receipt to WhatsApp (${f.studentPhone})` : "Prepare receipt for WhatsApp or email"}
                               aria-label="Send receipt to WhatsApp"
-                              onClick={() => handleSendToNumber(f)}
+                              onClick={() => handleOpenWhatsAppModal(f)}
                             >
                               <span className="ic-pair">
                                 <Icon name="send" size={14} />
@@ -2763,51 +2878,11 @@ export default function PaymentsSection({
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* 4. Issue Receipt Tab */}
-      {feeTab === 'receipt' && (
-        <section>
-          <div className="card section fee-receipt-tool">
-            <div className="card-head">
-              <div>
-                <h3>Issue a fee receipt</h3>
-                <p>Select a payment to print or download its official formatted receipt.</p>
-              </div>
-            </div>
-
-            <div className="fee-receipt-actions">
-              <div className="fld">
-                <label htmlFor="receiptPayment">Payment record</label>
-                <SearchablePaymentSelect
-                  id="receiptPayment"
-                  name="receiptPayment"
-                  payments={historyFees}
-                  students={students}
-                  enquiries={enquiries}
-                  selectedId={selectedReceiptPaymentId}
-                  value={selectedReceiptPaymentId}
-                  onSelect={(id) => setSelectedReceiptPaymentId(id)}
-                  onChange={(id) => setSelectedReceiptPaymentId(id)}
-                  placeholder="Type student name, contact number, or receipt ID..."
-                />
-              </div>
-
-              <button
-                className="btn primary"
-                type="button"
-                id="issueReceiptBtn"
-                onClick={() => handleIssueReceipt(selectedReceiptPaymentId)}
-              >
-                Issue Receipt
-              </button>
             </div>
           </div>
         </section>
@@ -2897,7 +2972,7 @@ export default function PaymentsSection({
             {/* Table */}
             <div style={{ overflowY: 'auto', flex: 1, minHeight: '180px' }}>
               <div className="tbl-scroll">
-                <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <table className="mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--line)' }}>
                       <th style={{ padding: '12px 18px', textAlign: 'left', fontSize: '0.8rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
@@ -2919,7 +2994,7 @@ export default function PaymentsSection({
                   </thead>
                   <tbody>
                     {filteredPendingDues.length === 0 ? (
-                      <tr>
+                      <tr className="empty-row">
                         <td colSpan="5" style={{ textAlign: 'center', padding: '36px 20px', color: 'var(--muted)' }}>
                           No students found matching "{duesSearch}"
                         </td>
@@ -2927,7 +3002,7 @@ export default function PaymentsSection({
                     ) : (
                       filteredPendingDues.map((item) => (
                         <tr key={item.id} style={{ borderBottom: '1px solid var(--line)' }}>
-                          <td style={{ padding: '12px 18px' }}>
+                          <td data-label="Student Name" data-card-primary style={{ padding: '12px 18px' }}>
                             <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
                               {item.name}
                             </div>
@@ -2935,34 +3010,34 @@ export default function PaymentsSection({
                               ID: {item.studentId}
                             </div>
                           </td>
-                          <td style={{ padding: '12px 18px', whiteSpace: 'nowrap' }}>
+                          <td data-label="Phone Number" style={{ padding: '12px 18px', whiteSpace: 'normal' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                               <span style={{ fontSize: '0.88rem', color: '#334155', fontWeight: 600 }}>{item.phone}</span>
                               {item.phone && item.phone !== '–' && (
-                                <a
-                                  href={`https://wa.me/91${String(item.phone).replace(/\D/g, '')}`}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title="Chat on WhatsApp"
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenWhatsAppModalFromDues(item)}
+                                  title="Send WhatsApp Reminder"
                                   style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    width: '24px',
-                                    height: '24px',
+                                    width: '26px',
+                                    height: '26px',
                                     borderRadius: '50%',
                                     background: '#25D366',
                                     color: '#fff',
-                                    fontSize: '11px',
-                                    textDecoration: 'none'
+                                    fontSize: '12px',
+                                    border: 'none',
+                                    cursor: 'pointer'
                                   }}
                                 >
-                                  <Icon name="whatsapp" size={13} />
-                                </a>
+                                  <Icon name="whatsapp" size={14} />
+                                </button>
                               )}
                             </div>
                           </td>
-                          <td style={{ padding: '12px 18px' }}>
+                          <td data-label="Course" style={{ padding: '12px 18px' }}>
                             <span
                               style={{
                                 background: '#f1f5f9',
@@ -2977,7 +3052,7 @@ export default function PaymentsSection({
                               {item.course}
                             </span>
                           </td>
-                          <td style={{ padding: '12px 18px', textAlign: 'right' }}>
+                          <td data-label="Pending Amount" style={{ padding: '12px 18px', textAlign: 'right' }}>
                             <span
                               style={{
                                 display: 'inline-block',
@@ -2993,7 +3068,7 @@ export default function PaymentsSection({
                               ₹{Number(item.balance || 0).toLocaleString('en-IN')}
                             </span>
                           </td>
-                          <td style={{ padding: '12px 18px', textAlign: 'center' }}>
+                          <td data-label="Action" data-card-actions style={{ padding: '12px 18px', textAlign: 'center' }}>
                             <button
                               type="button"
                               className="btn sm primary"
@@ -3038,6 +3113,305 @@ export default function PaymentsSection({
           </div>
         </div>
       )}
+
+      {/* ── Interactive WhatsApp Message Modal ── */}
+      {showWhatsAppModal && (
+        <div
+          style={{
+            position: 'fixed', inset: 0, zIndex: 9999,
+            background: 'rgba(0,0,0,0.55)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            padding: '16px'
+          }}
+          onClick={(e) => { if (e.target === e.currentTarget) setShowWhatsAppModal(false); }}
+        >
+          <div
+            style={{
+              background: '#fff', borderRadius: '14px', boxShadow: '0 8px 40px rgba(0,0,0,0.18)',
+              width: '100%', maxWidth: '520px', maxHeight: '90vh',
+              overflowY: 'auto', display: 'flex', flexDirection: 'column'
+            }}
+          >
+            {/* Header */}
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '18px 22px 12px', borderBottom: '1px solid #e2e8f0'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{
+                  background: '#25d366', borderRadius: '50%',
+                  width: '36px', height: '36px', display: 'flex',
+                  alignItems: 'center', justifyContent: 'center'
+                }}>
+                  <Icon name="whatsapp" size={20} style={{ color: '#fff' }} />
+                </span>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '1rem', color: '#1e293b' }}>
+                    Payment Message
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                    Edit the message, then send by WhatsApp or email
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWhatsAppModal(false)}
+                style={{
+                  border: 'none', background: 'none', cursor: 'pointer',
+                  fontSize: '1.4rem', color: '#94a3b8', lineHeight: 1, padding: '4px'
+                }}
+                aria-label="Close"
+              >×</button>
+            </div>
+
+            {/* Body */}
+            <div style={{ padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+
+              {/* Recipient phone */}
+              <div>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                  Recipient Phone Number
+                </label>
+                <input
+                  type="tel"
+                  className="input"
+                  value={waRecipientPhone}
+                  onChange={(e) => setWaRecipientPhone(e.target.value)}
+                  placeholder="e.g. 9876543210"
+                  style={{ width: '100%' }}
+                />
+                {!waRecipientPhone.replace(/\D/g, '') && !waRecipientEmail.trim() && (
+                  <div style={{ color: '#ef4444', fontSize: '0.76rem', marginTop: '3px' }}>
+                    ⚠ No phone or email — enter at least one to send.
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                  Recipient Email (optional)
+                </label>
+                <input
+                  type="email"
+                  className="input"
+                  value={waRecipientEmail}
+                  onChange={(e) => setWaRecipientEmail(e.target.value)}
+                  placeholder="student@example.com"
+                  style={{ width: '100%' }}
+                />
+              </div>
+
+              {/* Message type selector */}
+              <div>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '8px' }}>
+                  Message Type
+                </label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {[
+                    ...(waTargetFee ? [{ value: 'receipt', label: '🧾 Payment Receipt' }] : []),
+                    { value: 'pending_fee', label: '💸 Pending Fees Reminder' },
+                    { value: 'assignment', label: '📋 Pending Assignment Reminder' },
+                  ].map(({ value, label }) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => {
+                        setWaMessageType(value);
+                        const newText = buildWhatsAppText(value, {
+                          name: waRecipientName,
+                          course: waCourseName,
+                          balance: waPendingBalance,
+                          assignmentTopic: waAssignmentTopic,
+                          receiptNumber: waReceiptNumber,
+                          amount: waPaidAmount,
+                          date: waPaymentDate,
+                          mode: waPaymentMode,
+                          studentId: waStudentId,
+                          transactionId: waTransactionId
+                        });
+                        setWaCustomMessage(newText);
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: '8px',
+                        border: waMessageType === value ? '2px solid #25d366' : '1.5px solid #cbd5e1',
+                        background: waMessageType === value ? '#f0fdf4' : '#f8fafc',
+                        color: waMessageType === value ? '#15803d' : '#334155',
+                        fontWeight: waMessageType === value ? 700 : 500,
+                        cursor: 'pointer',
+                        fontSize: '0.83rem',
+                        transition: 'all 0.15s'
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Assignment topic (only for assignment type) */}
+              {waMessageType === 'assignment' && (
+                <div>
+                  <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                    Assignment / Subject Detail
+                  </label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={waAssignmentTopic}
+                    onChange={(e) => {
+                      setWaAssignmentTopic(e.target.value);
+                      setWaCustomMessage(buildWhatsAppText('assignment', {
+                        name: waRecipientName,
+                        course: waCourseName,
+                        balance: waPendingBalance,
+                        assignmentTopic: e.target.value,
+                        receiptNumber: waReceiptNumber,
+                        amount: waPaidAmount,
+                        date: waPaymentDate,
+                        mode: waPaymentMode,
+                        studentId: waStudentId,
+                        transactionId: waTransactionId
+                      }));
+                    }}
+                    placeholder="e.g. Module 3 Practical / MS Excel Project"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              )}
+
+              {/* Pending amount (only for pending fee) */}
+              {waMessageType === 'pending_fee' && (
+                <div>
+                  <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                    Pending Amount (₹)
+                  </label>
+                  <input
+                    type="number"
+                    className="input"
+                    value={waPendingBalance}
+                    onChange={(e) => {
+                      setWaPendingBalance(e.target.value);
+                      setWaCustomMessage(buildWhatsAppText('pending_fee', {
+                        name: waRecipientName,
+                        course: waCourseName,
+                        balance: e.target.value,
+                        assignmentTopic: waAssignmentTopic,
+                        receiptNumber: waReceiptNumber,
+                        amount: waPaidAmount,
+                        date: waPaymentDate,
+                        mode: waPaymentMode,
+                        studentId: waStudentId,
+                        transactionId: waTransactionId
+                      }));
+                    }}
+                    placeholder="0"
+                    min="0"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              )}
+
+              {/* Message preview / edit */}
+              <div>
+                <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
+                  Message Preview (editable)
+                </label>
+                <textarea
+                  className="input"
+                  rows={8}
+                  value={waCustomMessage}
+                  onChange={(e) => setWaCustomMessage(e.target.value)}
+                  style={{ width: '100%', resize: 'vertical', fontFamily: 'inherit', fontSize: '0.83rem', lineHeight: 1.55 }}
+                />
+              </div>
+
+              {/* Action buttons */}
+              <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    if (navigator.clipboard) {
+                      navigator.clipboard.writeText(waCustomMessage)
+                        .then(() => onToast && onToast('Message copied to clipboard!'))
+                        .catch(() => onToast && onToast('Copy failed — please copy manually.', true));
+                    }
+                  }}
+                  style={{ flex: 1, minWidth: '120px' }}
+                >
+                  📋 Copy Text
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!waRecipientEmail.trim()}
+                  onClick={() => {
+                    if (!waRecipientEmail.trim()) return;
+                    const subjectText = waMessageType === 'receipt'
+                      ? `Payment receipt ${waReceiptNumber}`
+                      : 'LBSTI payment update';
+                    const subject = encodeURIComponent(subjectText);
+                    const body = encodeURIComponent(waCustomMessage);
+                    window.location.href = `mailto:${encodeURIComponent(waRecipientEmail.trim())}?subject=${subject}&body=${body}`;
+                  }}
+                  style={{ flex: 1, minWidth: '120px' }}
+                >
+                  Open Email
+                </button>
+                <button
+                  type="button"
+                  disabled={!waRecipientPhone.replace(/\D/g, '')}
+                  onClick={() => {
+                    const digits = waRecipientPhone.replace(/\D/g, '');
+                    if (!digits) {
+                      onToast && onToast('Please enter a valid phone number.', true);
+                      return;
+                    }
+                    // Normalize: ensure 91 country code for Indian numbers
+                    let normalized = digits;
+                    if (normalized.length === 10) {
+                      normalized = '91' + normalized;
+                    } else if (normalized.length === 12 && normalized.startsWith('0')) {
+                      normalized = '91' + normalized.slice(1);
+                    } else if (normalized.startsWith('+')) {
+                      normalized = normalized.slice(1);
+                    }
+                    const url = 'https://wa.me/' + normalized + '?text=' + encodeURIComponent(waCustomMessage);
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                  }}
+                  style={{
+                    flex: 2, minWidth: '160px',
+                    background: waRecipientPhone.replace(/\D/g, '') ? '#25d366' : '#94a3b8',
+                    color: '#fff', border: 'none', borderRadius: '8px',
+                    padding: '10px 18px', cursor: waRecipientPhone.replace(/\D/g, '') ? 'pointer' : 'not-allowed',
+                    fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center',
+                    justifyContent: 'center', gap: '6px'
+                  }}
+                >
+                  <Icon name="whatsapp" size={18} />
+                  Open WhatsApp
+                </button>
+              </div>
+
+              {/* Student info footer */}
+              <div style={{
+                background: '#f8fafc', borderRadius: '8px', padding: '10px 14px',
+                fontSize: '0.78rem', color: '#475569', display: 'flex', flexDirection: 'column', gap: '3px'
+              }}>
+                <div><b>Student:</b> {waRecipientName || '–'}</div>
+                {waStudentId && <div><b>Student ID:</b> {waStudentId}</div>}
+                <div><b>Course:</b> {waCourseName || '–'}</div>
+                {waPendingBalance && Number(waPendingBalance) > 0 && (
+                  <div><b>Pending Balance:</b> ₹{Number(waPendingBalance).toLocaleString('en-IN')}</div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
     </section>
   );
 }

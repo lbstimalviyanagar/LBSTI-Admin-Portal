@@ -9,6 +9,8 @@ import { AVAILABLE_MENUS } from '../utils/permissions';
 
 export default function UserManagementPage({ currentUser, onUpdateUser }) {
   const [users, setUsers] = useState([]);
+  const [students, setStudents] = useState([]);
+  const [studentsLoading, setStudentsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const { toasts, addToast } = useToast();
 
@@ -19,7 +21,8 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     username: '',
     fullName: '',
     role: 'counselor',
-    menuPermissions: ['enquiries', 'payments', 'students', 'attendance', 'tasks', 'batches'],
+    menuPermissions: ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'],
+    studentId: '',
     password: '',
     profilePhotoUrl: ''
   });
@@ -45,22 +48,36 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
 
   useEffect(() => {
     loadUsers();
+    loadStudents();
   }, []);
+
+  const loadStudents = async () => {
+    setStudentsLoading(true);
+    try {
+      setStudents(await api.getStudents());
+    } catch (err) {
+      addToast(err.message || 'Failed to load student records.', true);
+    } finally {
+      setStudentsLoading(false);
+    }
+  };
 
   const handleOpenModal = (user = null) => {
     if (user) {
       setEditingUser(user);
-      const existingPerms = user.menuPermissions && user.menuPermissions.length > 0
-        ? user.menuPermissions
-        : (user.role === 'teacher' || user.role === 'faculty')
-          ? ['attendance', 'batches', 'tasks']
-          : ['enquiries', 'payments', 'students', 'attendance', 'tasks', 'batches'];
+      const userRole = String(user.role || 'counselor').toLowerCase();
+      const existingPerms = user.menuPermissionsConfigured
+        ? (user.menuPermissions || [])
+        : (userRole === 'teacher' || userRole === 'faculty')
+          ? ['attendance', 'student_attendance', 'batches', 'tasks', 'course_content']
+          : ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'];
 
       setFormData({
         username: user.username,
         fullName: user.fullName,
-        role: user.role || 'counselor',
+        role: userRole,
         menuPermissions: existingPerms,
+        studentId: user.studentId || '',
         password: '',
         profilePhotoUrl: user.profilePhotoUrl || ''
       });
@@ -70,7 +87,8 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         username: '',
         fullName: '',
         role: 'counselor',
-        menuPermissions: ['enquiries', 'payments', 'students', 'attendance', 'tasks', 'batches'],
+        menuPermissions: ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'],
+        studentId: '',
         password: '',
         profilePhotoUrl: ''
       });
@@ -103,15 +121,24 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
       addToast("Password is required for new users.", true);
       return;
     }
+    if (formData.password && formData.password.length < 8) {
+      addToast("Passwords must contain at least 8 characters.", true);
+      return;
+    }
+    if (formData.role === 'student' && !formData.studentId) {
+      addToast("Select the student record to link to this account.", true);
+      return;
+    }
 
     try {
       if (editingUser) {
         const patch = {
           fullName: formData.fullName,
           role: formData.role,
-          menuPermissions: formData.role === 'admin' ? null : (formData.menuPermissions || []),
+          menuPermissions: ['admin', 'student'].includes(formData.role) ? null : (formData.menuPermissions || []),
           profilePhotoUrl: formData.profilePhotoUrl || null
         };
+        if (formData.role === 'student') patch.studentId = formData.studentId;
         if (formData.password) patch.password = formData.password;
         
         const updated = await api.updateUser(editingUser.id, patch);
@@ -124,13 +151,15 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
             name: updated.fullName || formData.fullName,
             role: updated.role || formData.role,
             menuPermissions: patch.menuPermissions,
+            menuPermissionsConfigured: updated.menuPermissionsConfigured,
+            studentId: updated.studentId,
             profilePhotoUrl: patch.profilePhotoUrl
           });
         }
       } else {
         await api.createUser({
           ...formData,
-          menuPermissions: formData.role === 'admin' ? null : (formData.menuPermissions || [])
+          menuPermissions: ['admin', 'student'].includes(formData.role) ? null : (formData.menuPermissions || [])
         });
         addToast("User created successfully.");
       }
@@ -141,23 +170,26 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     }
   };
 
-  const handleDeleteUser = (id, name) => {
-    if (String(id) === String(currentUser?.id)) {
-      addToast("You cannot delete your own account.", true);
+  const handleToggleUserActive = (user) => {
+    const nextIsActive = !user.isActive;
+    if (!nextIsActive && String(user.id) === String(currentUser?.id)) {
+      addToast("You cannot deactivate your own account.", true);
       return;
     }
 
     setConfirmDialog({
       isOpen: true,
-      title: "Delete User",
-      message: `Are you sure you want to delete the user account for ${name}? This action cannot be undone.`,
+      title: nextIsActive ? "Reactivate User" : "Deactivate User",
+      message: nextIsActive
+        ? `Allow ${user.fullName} to sign in again?`
+        : `Prevent ${user.fullName} from signing in? Historical records will be preserved.`,
       onConfirm: async () => {
         try {
-          await api.deleteUser(id);
-          addToast("User deleted successfully.");
+          await api.updateUser(user.id, { isActive: nextIsActive });
+          addToast(nextIsActive ? "User account reactivated." : "User account deactivated.");
           loadUsers();
         } catch (err) {
-          addToast(err.message || "Failed to delete user.", true);
+          addToast(err.message || "Failed to update user status.", true);
         } finally {
           setConfirmDialog(prev => ({ ...prev, isOpen: false }));
         }
@@ -170,7 +202,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
       <div className="page-head">
         <div>
           <h2>User Management</h2>
-          <p>Manage admin and counselor access to the portal.</p>
+          <p>Manage admin, staff, and linked student portal accounts.</p>
         </div>
         <button className="btn primary" onClick={() => handleOpenModal()}>
           <span className="ic"><Icon name="userPlus" size={18} /></span> Add User
@@ -179,7 +211,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
 
       <div className="card section">
         <div className="tbl-scroll">
-          <table className="mobile-table">
+          <table className="mobile-card-stack">
             <thead>
               <tr>
                 <th scope="col">User</th>
@@ -191,13 +223,13 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
             </thead>
             <tbody>
               {loading ? (
-                <tr>
+                <tr className="empty-row">
                   <td colSpan="5">
                     <div className="skel" style={{ height: '160px' }} />
                   </td>
                 </tr>
               ) : users.length === 0 ? (
-                <tr>
+                <tr className="empty-row">
                   <td colSpan="5">
                     <div className="empty">
                       <b>No users found</b>
@@ -214,31 +246,36 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
 
                   return (
                     <tr key={u.id}>
-                      <td>
+                      <td data-label="User" data-card-primary>
                         <div className="person">
                           <span className="av" style={u.profilePhotoUrl ? { background: `url(${u.profilePhotoUrl}) center/cover no-repeat`, color: 'transparent' } : { background: avColor(u.fullName) }}>
                             {initials(u.fullName)}
                           </span>
-                          <span><b>{u.fullName}</b></span>
+                          <span>
+                            <b>{u.fullName}</b>
+                            {u.role === 'student' && u.studentId && <small className="muted">Student ID: {u.studentId}</small>}
+                          </span>
                         </div>
                       </td>
-                      <td>{u.username}</td>
-                      <td>
+                      <td data-label="Username">{u.username}</td>
+                      <td data-label="Role">
                         <span className={`pill s-${roleSlug}`}>{roleDisplay}</span>
+                        <small className={`user-account-status ${u.isActive ? 'active' : 'inactive'}`}>{u.isActive ? 'Active' : 'Inactive'}</small>
                       </td>
-                      <td>{new Date(u.createdAt).toLocaleDateString()}</td>
-                      <td>
+                      <td data-label="Created Date">{new Date(u.createdAt).toLocaleDateString()}</td>
+                      <td data-label="Action" data-card-actions>
                         <div className="acts">
                           <button className="btn sm" onClick={() => handleOpenModal(u)}>
                             <Icon name="edit" size={15} /> Edit
                           </button>
-                          <button 
-                            className="btn sm danger icon" 
-                            onClick={() => handleDeleteUser(u.id, u.fullName)}
-                            disabled={String(u.id) === String(currentUser?.id)}
-                            title={String(u.id) === String(currentUser?.id) ? "Cannot delete yourself" : "Delete user"}
+                          <button
+                            className={`btn sm ${u.isActive ? 'danger' : ''}`}
+                            type="button"
+                            onClick={() => handleToggleUserActive(u)}
+                            disabled={u.isActive && String(u.id) === String(currentUser?.id)}
+                            title={u.isActive && String(u.id) === String(currentUser?.id) ? "Cannot deactivate yourself" : (u.isActive ? "Deactivate user" : "Reactivate user")}
                           >
-                            <Icon name="trash" size={15} />
+                            {u.isActive ? 'Deactivate' : 'Activate'}
                           </button>
                         </div>
                       </td>
@@ -315,9 +352,38 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
                     <option value="teacher">Teacher</option>
                     <option value="receptionist">Receptionist</option>
                     <option value="counselor">Counselor</option>
+                    <option value="staff">Staff</option>
+                    <option value="user">User</option>
+                    <option value="student">Student</option>
                   </select>
                 </div>
-                {formData.role !== 'admin' && (
+                {formData.role === 'student' && (
+                  <div className="fld full">
+                    <label>Linked student record <em>*</em></label>
+                    <select
+                      className="select"
+                      value={formData.studentId}
+                      onChange={e => setFormData({ ...formData, studentId: e.target.value })}
+                      required
+                      disabled={studentsLoading}
+                    >
+                      <option value="">{studentsLoading ? 'Loading students…' : 'Select a student'}</option>
+                      {students.filter(student =>
+                        String(student.status || 'Active').toLowerCase() === 'active'
+                        || (editingUser && student.studentId === formData.studentId)
+                      ).map(student => (
+                        <option key={student.studentId} value={student.studentId}>
+                          {student.studentId} — {student.name}{student.status && student.status !== 'Active' ? ` (${student.status})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <small className="muted">The account can view only the selected student’s linked records.</small>
+                    {!studentsLoading && students.every(student => String(student.status || 'Active').toLowerCase() !== 'active') && (
+                      <small className="muted">No active student records are available to link.</small>
+                    )}
+                  </div>
+                )}
+                {!['admin', 'student'].includes(formData.role) && (
                   <div className="fld full" style={{ marginTop: '0.25rem' }}>
                     <label style={{ display: 'block', fontWeight: 600, marginBottom: '6px' }}>
                       Sidebar Navigation Access
@@ -361,7 +427,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
                   </div>
                 )}
                 <div className="fld full">
-                  <label>Password {editingUser ? <small>(Leave blank to keep current)</small> : <em>*</em>}</label>
+                  <label>Password {editingUser ? <small>(Leave blank to keep current; minimum 8 characters if changed)</small> : <em>*</em>}</label>
                   <input 
                     className="input" 
                     type="password"

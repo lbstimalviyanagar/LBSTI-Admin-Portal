@@ -1,19 +1,27 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
-import DashboardPage from './pages/DashboardPage';
+import DashboardPage, { clearDashboardCache } from './pages/DashboardPage';
 import NewEnquiryPage from './pages/NewEnquiryPage';
 import EnquiriesPage from './pages/EnquiriesPage';
 import PaymentsPage from './pages/PaymentsPage';
+import ExpensesPage from './pages/ExpensesPage';
 import StudentsPage from './pages/StudentsPage';
 import LoginPage from './pages/LoginPage';
 import UserManagementPage from './pages/UserManagementPage';
 import AttendancePage from './pages/AttendancePage';
+import CourseContentPage from './pages/CourseContentPage';
+import StudentAttendancePage from './pages/StudentAttendancePage';
+import SocialPlannerPage from './pages/SocialPlannerPage';
+import CalendarPage from './pages/CalendarPage';
+import StudentPortalPage from './pages/StudentPortalPage';
 import TasksPage from './pages/TasksPage';
 import BatchesPage from './pages/BatchesPage';
 import EditLeadModal from './components/EditLeadModal';
 import ConfirmDialog from './components/ConfirmDialog';
+import SectionErrorBoundary from './components/SectionErrorBoundary';
 import DailyReminder from './components/DailyReminder';
+import DateRangeFilter from './components/DateRangeFilter';
 import ToastContainer from './components/ToastContainer';
 import Icon from './components/Icons';
 import { useAuth } from './hooks/useAuth';
@@ -22,8 +30,25 @@ import api from './services/api';
 import { COUNSELORS, ORG, WHATSAPP_NUMBER, canonicalCounselorName, normalizeLeadSource, STANDARDIZED_SOURCES } from './utils/helpers';
 import { hasMenuAccess } from './utils/permissions';
 
+const VALID_TABS = [
+  'dashboard',
+  'new',
+  'table',
+  'payments',
+  'expenses',
+  'students',
+  'student-attendance',
+  'attendance',
+  'calendar',
+  'course-content',
+  'social-planner',
+  'tasks',
+  'batches',
+  'users'
+];
+
 export default function App() {
-  const { user, setUser, loading: authLoading, logout } = useAuth();
+  const { user, setUser, loading: authLoading, error: authError, retryAuth, logout } = useAuth();
   const { toasts, addToast } = useToast();
 
   const [enquiries, setEnquiries] = useState([]);
@@ -33,80 +58,97 @@ export default function App() {
   const [usersList, setUsersList] = useState([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [feeLoadError, setFeeLoadError] = useState('');
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
 
-  // Navigation & View state (Persistent via URL Hash and localStorage fallback)
-  const getInitialTab = () => {
-    try {
-      const hash = window.location.hash.replace(/^#\/?/, '').trim();
-      const validTabs = ['dashboard', 'new', 'table', 'payments', 'students', 'attendance', 'tasks', 'batches', 'users'];
-      if (hash && validTabs.includes(hash)) return hash;
-      const saved = localStorage.getItem('lbstimn_active_tab');
-      if (saved && validTabs.includes(saved)) return saved;
-    } catch (e) {}
-    return 'dashboard';
-  };
-
-  const [tab, setTabState] = useState(getInitialTab);
+  // Start each session in Enquiries; the logo is the dashboard entry point.
+  const [tab, setTabState] = useState('table');
 
   const setTab = useCallback((newTab) => {
-    setTabState(newTab);
+    const nextTab = VALID_TABS.includes(newTab) ? newTab : 'dashboard';
+    if (nextTab !== newTab) {
+      console.warn(`Unknown dashboard section "${newTab}". Returning to Dashboard.`);
+    }
+    setTabState(prev => (prev !== nextTab ? nextTab : prev));
     try {
-      localStorage.setItem('lbstimn_active_tab', newTab);
-      if (window.location.hash !== `#${newTab}`) {
-        window.location.hash = newTab;
+      localStorage.setItem('lbstimn_active_tab', nextTab);
+      if (window.location.hash !== `#${nextTab}`) {
+        window.location.hash = nextTab;
       }
     } catch (e) {}
   }, []);
 
   useEffect(() => {
+    setTab('table');
+  }, [setTab]);
+
+  useEffect(() => {
     const onHashChange = () => {
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
-      const validTabs = ['dashboard', 'new', 'table', 'payments', 'students', 'attendance', 'tasks', 'batches', 'users'];
-      if (hash && validTabs.includes(hash)) {
-        setTabState(hash);
+      if (VALID_TABS.includes(hash)) {
+        setTabState(prev => (prev !== hash ? hash : prev));
         try { localStorage.setItem('lbstimn_active_tab', hash); } catch (e) {}
+      } else {
+        setTab('dashboard');
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [setTab]);
+
+  const userRole = user?.role ? String(user.role).toLowerCase() : '';
+  const userId = user?.id || user?.sub;
 
   useEffect(() => {
     if (!user) return;
 
     const TAB_PERMISSION_MAP = {
-      dashboard: 'enquiries',
+      dashboard: null, // Always allowed for logged in portal users
       new: 'enquiries',
       table: 'enquiries',
       payments: 'payments',
+      expenses: 'admin',
       students: 'students',
+      'student-attendance': 'student_attendance',
       attendance: 'attendance',
+      calendar: null,
+      'course-content': 'course_content',
+      'social-planner': 'social_planner',
       tasks: 'tasks',
       batches: 'batches',
       users: 'admin'
     };
 
     const requiredPermission = TAB_PERMISSION_MAP[tab];
-    const isAllowed = requiredPermission === 'admin' 
-      ? user.role === 'admin' 
-      : hasMenuAccess(user, requiredPermission);
+    const isAllowed = userRole === 'student'
+      ? tab === 'dashboard'
+      : tab === 'calendar'
+        ? true
+        : requiredPermission === null
+          ? true
+          : requiredPermission === 'admin'
+            ? userRole === 'admin'
+            : hasMenuAccess(user, requiredPermission);
 
     if (!isAllowed) {
-      const fallbackTabs = ['attendance', 'batches', 'tasks', 'dashboard', 'payments', 'students'];
-      const nextAllowedTab = fallbackTabs.find(t => {
+      const fallbackTabs = ['dashboard', 'attendance', 'student-attendance', 'batches', 'tasks', 'payments', 'students'];
+      const nextAllowedTab = userRole === 'student' ? 'dashboard' : fallbackTabs.find(t => {
         const perm = TAB_PERMISSION_MAP[t];
-        return perm === 'admin' ? user.role === 'admin' : hasMenuAccess(user, perm);
-      }) || 'attendance';
+        if (perm === null) return true;
+        return perm === 'admin' ? userRole === 'admin' : hasMenuAccess(user, perm);
+      }) || 'dashboard';
 
-      setTab(nextAllowedTab);
+      if (nextAllowedTab !== tab) {
+        setTab(nextAllowedTab);
+      }
     }
-  }, [user, tab, setTab]);
+  }, [userRole, userId, tab, setTab]);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Dashboard time range filter
-  const [dashRangeKind, setDashRangeKind] = useState('all');
+  const [dashRangeKind, setDashRangeKind] = useState('month');
   const [dashFrom, setDashFrom] = useState('');
   const [dashTo, setDashTo] = useState('');
 
@@ -117,6 +159,7 @@ export default function App() {
     source: 'All',
     counselor: 'All',
     status: 'All',
+    dashboardCategory: 'all',
     dateKind: 'all',
     from: '',
     to: '',
@@ -137,25 +180,59 @@ export default function App() {
     onConfirm: () => {}
   });
 
+  const dataLoadedRef = useRef(false);
+
   // Fetch initial data
   const loadData = useCallback(async (silent = false) => {
+    if (userRole === 'student') {
+      dataLoadedRef.current = true;
+      setEnquiries([]);
+      setFees([]);
+      setStudents([]);
+      setEnrollments([]);
+      setUsersList([]);
+      setLoadError('');
+      setFeeLoadError('');
+      return;
+    }
     if (!silent) setLoading(true);
     setLoadError('');
+    setFeeLoadError('');
     try {
-      const [enquiryList, feeList, studentList, enrollmentList, usersRes] = await Promise.all([
-        api.getEnquiries(),
-        api.getFees().catch(() => []),
-        api.getStudents().catch(() => []),
-        api.getEnrollments().catch(() => []),
-        api.getUsers().catch(() => [])
+      const fetchResult = async (fetcher) => {
+        try {
+          return { data: await fetcher(), error: null };
+        } catch (error) {
+          return { data: [], error };
+        }
+      };
+      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult] = await Promise.all([
+        fetchResult(() => api.getEnquiries()),
+        fetchResult(() => api.getFees()),
+        fetchResult(() => api.getStudents()),
+        fetchResult(() => api.getEnrollments()),
+        fetchResult(() => api.getUsers())
       ]);
-      setEnquiries(enquiryList || []);
-      setFees(feeList || []);
-      setStudents(studentList || []);
-      setEnrollments(enrollmentList || []);
-      setUsersList(usersRes || []);
+      const results = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult];
+
+      if (results.some(result => result.error?.code === 401)) {
+        logout();
+        return;
+      }
+
+      setEnquiries(enquiryResult.data);
+      setFees(feeResult.data);
+      setFeeLoadError(feeResult.error && feeResult.error.code !== 403 ? feeResult.error.message || "Couldn't load payment records." : '');
+      setStudents(studentResult.data);
+      setEnrollments(enrollmentResult.data);
+      setUsersList(usersResult.data);
+      const loadFailures = results
+        .map(result => result.error)
+        .filter(error => error && error.code !== 403);
+      setLoadError(loadFailures.map(error => error.message || "Couldn't load data from the server.").join(" "));
+      dataLoadedRef.current = true;
     } catch (err) {
-      console.error(err);
+      console.error('Initial data load error:', err);
       if (err.code === 401) {
         logout();
       } else {
@@ -164,17 +241,25 @@ export default function App() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [logout]);
+  }, [logout, userRole]);
+
+  const refreshDashboard = useCallback(() => {
+    clearDashboardCache();
+    setDashboardRefreshKey(value => value + 1);
+    return loadData(false);
+  }, [loadData]);
 
   // Load data whenever user signs in
   useEffect(() => {
-    if (user) {
+    if (userId && !dataLoadedRef.current) {
       loadData();
     }
-  }, [user, loadData]);
+  }, [userId, loadData]);
 
   // Handle Logout
   const handleLogout = () => {
+    dataLoadedRef.current = false;
+    clearDashboardCache();
     logout();
     setEnquiries([]);
     setFees([]);
@@ -354,6 +439,7 @@ export default function App() {
       source: 'All',
       counselor: 'All',
       status: 'All',
+      dashboardCategory: 'all',
       dateKind: dashRangeKind,
       from: dashFrom,
       to: dashTo,
@@ -361,7 +447,9 @@ export default function App() {
       ...patch
     }));
     setTab('table');
-    if (Object.keys(patch).length > 0) {
+    if (patch.dashboardCategory && patch.dashboardCategory !== 'all') {
+      addToast(`Filtered by ${patch.dashboardCategory}`);
+    } else if (Object.keys(patch).length > 0) {
       addToast(`Filtered by ${Object.values(patch)[0]}`);
     }
   };
@@ -409,6 +497,17 @@ export default function App() {
     );
   }
 
+  if (authError) {
+    return (
+      <div className="boot-splash err">
+        <p role="alert">{authError}</p>
+        <button className="btn primary" type="button" onClick={retryAuth}>
+          Retry connection
+        </button>
+      </div>
+    );
+  }
+
   if (!user) {
     return <LoginPage onLoginSuccess={(loggedInUser) => setUser(loggedInUser)} />;
   }
@@ -432,6 +531,10 @@ export default function App() {
           user={user}
           enquiries={enquiries}
           onOpenEdit={(id) => setEditLeadId(id)}
+          onNavigateHome={() => {
+            setTab('dashboard');
+            setMobileNavOpen(false);
+          }}
           collapsed={sidebarCollapsed}
           onToggleSidebar={() => {
             setSidebarCollapsed(!sidebarCollapsed);
@@ -441,98 +544,86 @@ export default function App() {
 
         <div className="content">
           {/* Header & Controls for Enquiries section */}
-          {(tab === 'dashboard' || tab === 'new' || tab === 'table') && (
+          {/* Header & Controls for Dashboard */}
+          {tab === 'dashboard' && userRole !== 'student' && (
+            <div className="page-head" style={{ flexWrap: 'wrap', gap: '14px', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 800, color: 'var(--navy-900)' }}>
+                  Admin Master Dashboard
+                </h2>
+                <p style={{ margin: '4px 0 0', fontSize: '0.88rem', color: 'var(--muted)' }}>
+                  Institute-wide metrics, operational overview, and recent activity across all modules.
+                </p>
+              </div>
+
+              <div className="controls" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <DateRangeFilter
+                  id="dash-range"
+                  value={dashRangeKind}
+                  onChange={setDashRangeKind}
+                  from={dashFrom}
+                  to={dashTo}
+                  onFromChange={setDashFrom}
+                  onToChange={setDashTo}
+                />
+
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={refreshDashboard}
+                  title="Refresh Dashboard Data"
+                >
+                  <span className={'ic ' + (loading ? 'spin' : '')}><Icon name="refresh" size={16} /></span>
+                  Refresh
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Header & Controls for Enquiries section */}
+          {(tab === 'new' || tab === 'table') && (
             <div className="page-head">
               <div>
                 <h2>Enquiries Management</h2>
                 <p>Track and manage student leads and view analytics.</p>
               </div>
 
-              {tab === 'dashboard' && (
-                <div className="controls">
-                  <label className="sr-only" htmlFor="range">Time range</label>
-                  <select
-                    className="select"
-                    id="range"
+              <div className="controls">
+                {tab === 'table' && (
+                  <DateRangeFilter
+                    id="enquiries-range"
                     value={dashRangeKind}
-                    onChange={(e) => setDashRangeKind(e.target.value)}
-                  >
-                    <option value="all">All Time</option>
-                    <option value="today">Today</option>
-                    <option value="yesterday">Yesterday</option>
-                    <option value="week">This Week</option>
-                    <option value="month">This Month</option>
-                    <option value="lastmonth">Last Month</option>
-                    <option value="custom">Custom Range</option>
-                  </select>
-
-                  {dashRangeKind === 'custom' && (
-                    <div className="custom-range">
-                      <input
-                        className="input"
-                        type="date"
-                        value={dashFrom}
-                        onChange={(e) => setDashFrom(e.target.value)}
-                      />
-                      <span className="muted">to</span>
-                      <input
-                        className="input"
-                        type="date"
-                        value={dashTo}
-                        onChange={(e) => setDashTo(e.target.value)}
-                      />
-                    </div>
-                  )}
-
+                    onChange={setDashRangeKind}
+                    from={dashFrom}
+                    to={dashTo}
+                    onFromChange={setDashFrom}
+                    onToChange={setDashTo}
+                  />
+                )}
+                {tab === 'table' && (
                   <button
-                    className="btn"
+                    className="btn primary"
                     type="button"
-                    onClick={() => loadData(false)}
+                    onClick={() => setTab('new')}
                   >
-                    <span className={`ic ${loading ? 'spin' : ''}`}><Icon name="refresh" size={18} /></span>
-                    Refresh
+                    <span className="ic"><Icon name="plus" size={18} /></span>
+                    New Enquiry
                   </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Enquiries Sub Tabs */}
-          {(tab === 'dashboard' || tab === 'new' || tab === 'table') && (
-            <div className="tabs" role="tablist" aria-label="Enquiries sections">
-              <button
-                className="tab"
-                role="tab"
-                aria-selected={tab === 'dashboard'}
-                onClick={() => setTab('dashboard')}
-              >
-                <span className="ic"><Icon name="dashboard" size={18} /></span>
-                Dashboard
-              </button>
-              <button
-                className="tab"
-                role="tab"
-                aria-selected={tab === 'new'}
-                onClick={() => setTab('new')}
-              >
-                <span className="ic"><Icon name="plus" size={18} /></span>
-                New Enquiry
-              </button>
-              <button
-                className="tab"
-                role="tab"
-                aria-selected={tab === 'table'}
-                onClick={() => setTab('table')}
-              >
-                <span className="ic"><Icon name="table" size={18} /></span>
-                Enquiries Table
-                <span className="count"> ({enquiries.length})</span>
-              </button>
+                )}
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => loadData(false)}
+                >
+                  <span className={'ic ' + (loading ? 'spin' : '')}><Icon name="refresh" size={18} /></span>
+                  Refresh
+                </button>
+              </div>
             </div>
           )}
 
           {/* Error Banner */}
-          {loadError && (tab === 'dashboard' || tab === 'new' || tab === 'table') && (
+          {loadError && userRole !== 'student' && (tab === 'dashboard' || tab === 'new' || tab === 'table') && (
             <div className="banner" role="alert">
               <div>
                 <b>Couldn't load data from server</b>
@@ -545,25 +636,40 @@ export default function App() {
           )}
 
           {/* Page Routing */}
-          {tab === 'dashboard' && (
+          <SectionErrorBoundary
+            key={tab}
+            onRetry={refreshDashboard}
+          >
+          {tab === 'dashboard' && (userRole === 'student' ? (
+            <StudentPortalPage />
+          ) : (
             <DashboardPage
+              user={user}
               enquiries={enquiries}
+              fees={fees}
+              students={students}
+              enrollments={enrollments}
+              users={usersList}
               loading={loading}
               dashRangeKind={dashRangeKind}
               dashFrom={dashFrom}
               dashTo={dashTo}
+              refreshKey={dashboardRefreshKey}
+              onNavigate={(destTab) => setTab(destTab)}
               onOpenEdit={(id) => setEditLeadId(id)}
               onConfirmAdmission={handleConfirmAdmission}
               onDrillIntoTable={handleDrillIntoTable}
               onGoToNewLead={() => setTab('new')}
+              onRefresh={refreshDashboard}
+              onToast={addToast}
             />
-          )}
+          ))}
 
           {tab === 'new' && (
             <NewEnquiryPage
               counselorList={counselorList}
               onSubmit={handleCreateEnquiry}
-              onCancel={() => setTab('dashboard')}
+              onCancel={() => setTab('table')}
             />
           )}
 
@@ -579,12 +685,17 @@ export default function App() {
               onRefresh={() => loadData(false)}
               onGoToNewLead={() => setTab('new')}
               onToast={addToast}
+              dashRangeKind={dashRangeKind}
+              dashFrom={dashFrom}
+              dashTo={dashTo}
+              onDrillIntoTable={handleDrillIntoTable}
             />
           )}
 
           {tab === 'payments' && (
             <PaymentsPage
               fees={fees}
+              feeLoadError={feeLoadError}
               enquiries={enquiries}
               students={students}
               enrollments={enrollments}
@@ -597,12 +708,28 @@ export default function App() {
             />
           )}
 
+          {tab === 'expenses' && (
+            <ExpensesPage
+              user={user}
+              onToast={addToast}
+            />
+          )}
+
           {tab === 'students' && (
             <StudentsPage
               students={students}
               enrollments={enrollments}
+              user={user}
               loading={loading}
               onRefresh={loadData}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'student-attendance' && (
+            <StudentAttendancePage
+              user={user}
+              onToast={addToast}
             />
           )}
 
@@ -610,6 +737,27 @@ export default function App() {
             <AttendancePage
               user={user}
               users={usersList}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'calendar' && userRole !== 'student' && (
+            <CalendarPage
+              user={user}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'course-content' && (
+            <CourseContentPage
+              user={user}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'social-planner' && (
+            <SocialPlannerPage
+              user={user}
               onToast={addToast}
             />
           )}
@@ -636,6 +784,7 @@ export default function App() {
           {tab === 'users' && (
             <UserManagementPage currentUser={user} onUpdateUser={setUser} />
           )}
+          </SectionErrorBoundary>
         </div>
 
         {/* Site Footer */}

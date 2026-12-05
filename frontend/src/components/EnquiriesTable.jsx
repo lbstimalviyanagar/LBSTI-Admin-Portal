@@ -1,8 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import Icon from './Icons';
 import CsvUploader from './CsvUploader';
+import DateRangeFilter from './DateRangeFilter';
 import {
   STATUSES,
+  OPEN_STATUSES,
+  normalizeStatus,
   rangeOf,
   inRange,
   isPendingFU,
@@ -15,7 +18,9 @@ import {
   isoDay,
   STANDARDIZED_SOURCES,
   normalizeLeadSource,
-  canonicalCounselorName
+  canonicalCounselorName,
+  getTelUrl,
+  getWhatsAppUrl
 } from '../utils/helpers';
 
 export default function EnquiriesTable({
@@ -38,6 +43,7 @@ export default function EnquiriesTable({
     source,
     counselor,
     status,
+    dashboardCategory = 'all',
     dateKind,
     from,
     to,
@@ -73,6 +79,7 @@ export default function EnquiriesTable({
     (source !== "All" ? 1 : 0) +
     (counselor !== "All" ? 1 : 0) +
     (status !== "All" ? 1 : 0) +
+    (dashboardCategory !== "all" ? 1 : 0) +
     (dateKind !== "all" ? 1 : 0)
   );
 
@@ -81,6 +88,11 @@ export default function EnquiriesTable({
   const dateRange = rangeOf(dateKind, from, to);
 
   const filteredRows = enquiries.filter((e) => {
+    const normalizedStatus = normalizeStatus(e.status);
+    if (dashboardCategory === 'active' && !OPEN_STATUSES.includes(normalizedStatus)) return false;
+    if (dashboardCategory === 'dropped' && normalizedStatus !== 'Lost / Closed') return false;
+    if (dashboardCategory === 'confirmed' && normalizedStatus !== 'Admission Confirmed') return false;
+    if (dashboardCategory === 'pending' && !isPendingFU(e)) return false;
     if (course !== "All" && e.course !== course) return false;
     if (source !== "All" && normalizeLeadSource(e.source) !== source) return false;
     if (counselor !== "All" && canonicalCounselorName(e.assignedTo) !== counselor && e.assignedTo !== counselor) return false;
@@ -105,7 +117,13 @@ export default function EnquiriesTable({
     if (sortKey === "status") {
       x = STATUSES.indexOf(x);
       y = STATUSES.indexOf(y);
-    } else if (sortKey === "createdAt" || sortKey === "followUpDate") {
+    } else if (sortKey === "createdAt" || sortKey === "inquiryDate" || sortKey === "followUpDate") {
+      const inf = sortDir > 0 ? Infinity : -Infinity;
+      const valA = sortKey === "inquiryDate" ? (a.inquiryDate || a.createdAt) : x;
+      const valB = sortKey === "inquiryDate" ? (b.inquiryDate || b.createdAt) : y;
+      x = parseDate(valA) ? +parseDate(valA) : inf;
+      y = parseDate(valB) ? +parseDate(valB) : inf;
+    } else if (false) {
       const inf = sortDir > 0 ? Infinity : -Infinity;
       x = parseDate(x) ? +parseDate(x) : inf;
       y = parseDate(y) ? +parseDate(y) : inf;
@@ -142,6 +160,7 @@ export default function EnquiriesTable({
       source: "All",
       counselor: "All",
       status: "All",
+      dashboardCategory: "all",
       dateKind: "all",
       from: "",
       to: "",
@@ -189,13 +208,39 @@ export default function EnquiriesTable({
     { key: "status", label: "Status", sortable: true },
     { key: "assignedTo", label: "Counselor", sortable: true },
     { key: "followUpDate", label: "Follow-up", sortable: true },
-    { key: "createdAt", label: "Created", sortable: true },
+    { key: "inquiryDate", label: "Inquiry Date", sortable: true },
     { key: "action", label: "Action", sortable: false }
   ];
 
+  const dashboardCategoryLabels = {
+    all: 'All Enquiries',
+    active: 'Active Enquiries',
+    dropped: 'Dropped Enquiries',
+    confirmed: 'Confirmed Enquiries',
+    pending: 'Pending Enquiries'
+  };
+  const activeDashboardCategory = dashboardCategoryLabels[dashboardCategory];
+
   return (
-    <section>
+    <section id="enquiries-table">
       <div className="card">
+        {activeDashboardCategory && (
+          <div className="card-head enquiry-filter-summary">
+            <div>
+              <h3>{activeDashboardCategory}</h3>
+              <p>{sortedRows.length} matching {sortedRows.length === 1 ? 'enquiry' : 'enquiries'}</p>
+            </div>
+            {dashboardCategory !== 'all' && (
+              <button
+                className="btn sm"
+                type="button"
+                onClick={() => setFilterParams(prev => ({ ...prev, dashboardCategory: 'all', page: 1 }))}
+              >
+                Clear filter
+              </button>
+            )}
+          </div>
+        )}
         {/* Toolbar */}
         <div className="toolbar">
           <div className="search">
@@ -295,47 +340,16 @@ export default function EnquiriesTable({
 
             {/* Date range Filter */}
             <div className="fl">
-              <label htmlFor="tDate">Date range</label>
-              <select
-                className="select"
+              <DateRangeFilter
                 id="tDate"
                 value={dateKind}
-                onChange={(e) => setFilterParams(prev => ({ ...prev, dateKind: e.target.value, page: 1 }))}
-              >
-                <option value="all">Any date</option>
-                <option value="today">Today</option>
-                <option value="yesterday">Yesterday</option>
-                <option value="week">This week</option>
-                <option value="month">This month</option>
-                <option value="lastmonth">Last month</option>
-                <option value="custom">Custom range</option>
-              </select>
+                onChange={(value) => setFilterParams(prev => ({ ...prev, dateKind: value, page: 1 }))}
+                from={from}
+                to={to}
+                onFromChange={(value) => setFilterParams(prev => ({ ...prev, from: value, page: 1 }))}
+                onToChange={(value) => setFilterParams(prev => ({ ...prev, to: value, page: 1 }))}
+              />
             </div>
-
-            {dateKind === "custom" && (
-              <div className="fl custom">
-                <div>
-                  <label htmlFor="tFrom">From</label>
-                  <input
-                    className="input"
-                    type="date"
-                    id="tFrom"
-                    value={from}
-                    onChange={(e) => setFilterParams(prev => ({ ...prev, from: e.target.value, page: 1 }))}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="tTo">To</label>
-                  <input
-                    className="input"
-                    type="date"
-                    id="tTo"
-                    value={to}
-                    onChange={(e) => setFilterParams(prev => ({ ...prev, to: e.target.value, page: 1 }))}
-                  />
-                </div>
-              </div>
-            )}
 
             <div className="filters-foot">
               <button className="btn" type="button" onClick={clearFilters}>
@@ -380,8 +394,8 @@ export default function EnquiriesTable({
         )}
 
         {/* Data Table */}
-        <div className="tbl-scroll">
-          <table>
+        <div className="tbl-scroll enquiries-table-scroll">
+          <table className="mobile-card-stack enquiries-mobile-table">
             <thead>
               <tr>
                 {columns.map((col) => {
@@ -405,13 +419,13 @@ export default function EnquiriesTable({
             </thead>
             <tbody>
               {loading ? (
-                <tr>
+                <tr className="empty-row">
                   <td colSpan="9">
                     <div className="skel" style={{ height: '260px' }} />
                   </td>
                 </tr>
               ) : paginatedRows.length === 0 ? (
-                <tr>
+                <tr className="empty-row">
                   <td colSpan="9">
                     {enquiries.length === 0 ? (
                       <div className="empty">
@@ -442,7 +456,7 @@ export default function EnquiriesTable({
                   const isOverdue = d && dayDiff(new Date(), d) < 0;
                   return (
                     <tr key={e.id}>
-                      <td data-label="Student">
+                      <td data-label="Student" data-card-primary>
                         <button
                           className="person"
                           type="button"
@@ -457,9 +471,9 @@ export default function EnquiriesTable({
                           </span>
                         </button>
                       </td>
-                      <td data-label="Course">{e.course || "–"}</td>
-                      <td data-label="Phone">{e.phone}</td>
-                      <td data-label="Source">{normalizeLeadSource(e.source)}</td>
+                      <td data-label="Course"><span className="mobile-cell-value">{e.course || "–"}</span></td>
+                      <td data-label="Phone"><span className="mobile-cell-value">{e.phone}</span></td>
+                      <td data-label="Source"><span className="mobile-cell-value">{normalizeLeadSource(e.source)}</span></td>
                       <td data-label="Status">
                         <span className={`pill s-${slug(e.status)}`}>
                           {e.status}
@@ -469,7 +483,7 @@ export default function EnquiriesTable({
                         {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
                       </td>
                       <td data-label="Follow-up Date">
-                        {e.status === "Confirmed" || e.status === "Dropped" ? (
+                        {e.status === "Admission Confirmed" || e.status === "Confirmed" || e.status === "Lost / Closed" || e.status === "Dropped" ? (
                           <span className="muted">–</span>
                         ) : !d ? (
                           <span className="muted">Not set</span>
@@ -479,17 +493,67 @@ export default function EnquiriesTable({
                           fmtDay(d)
                         )}
                       </td>
-                      <td data-label="Created">{fmtDay(e.createdAt)}</td>
-                      <td data-label="Actions">
+                      <td data-label="Inquiry Date">{fmtDay(e.inquiryDate || e.createdAt)}</td>
+                      <td data-label="Actions" data-card-actions>
                         <div className="acts">
+                          {getTelUrl(e.phone) ? (
+                            <a
+                              href={getTelUrl(e.phone)}
+                              className="btn sm icon"
+                              title={`Call ${e.name} (${e.phone})`}
+                              aria-label={`Call ${e.name}`}
+                              style={{ textDecoration: 'none' }}
+                            >
+                              <Icon name="phone" size={15} />
+                              <span className="mobile-action-label">Call</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn sm icon muted"
+                              title="No valid contact number"
+                              onClick={() => onToast && onToast("No valid phone number available for this lead.", true)}
+                            >
+                              <Icon name="phone" size={15} />
+                              <span className="mobile-action-label">Call</span>
+                            </button>
+                          )}
+
+                          {getWhatsAppUrl(e.phone) ? (
+                            <a
+                              href={getWhatsAppUrl(e.phone, `Hello ${e.name || ''}, greetings from LBSTI!`)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn sm icon"
+                              title={`WhatsApp ${e.name}`}
+                              aria-label={`WhatsApp ${e.name}`}
+                              style={{ color: '#16a34a', textDecoration: 'none' }}
+                            >
+                              <Icon name="whatsapp" size={16} />
+                              <span className="mobile-action-label">WhatsApp</span>
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn sm icon muted"
+                              title="No valid contact number"
+                              onClick={() => onToast && onToast("No valid phone number available for this lead.", true)}
+                            >
+                              <Icon name="whatsapp" size={16} />
+                              <span className="mobile-action-label">WhatsApp</span>
+                            </button>
+                          )}
+
                           <button
                             className="btn sm"
                             type="button"
                             onClick={() => onOpenEdit(e.id)}
                           >
-                            <Icon name="edit" size={15} /> Edit lead
+                            <Icon name="edit" size={15} />
+                            <span className="desktop-action-label">Edit</span>
+                            <span className="mobile-action-label">Edit lead</span>
                           </button>
-                          {isPendingFU(e) && (
+                          {e.status !== "Admission Confirmed" && e.status !== "Confirmed" && isPendingFU(e) && (
                             <button
                               className="btn sm ok icon"
                               type="button"
@@ -498,6 +562,7 @@ export default function EnquiriesTable({
                               onClick={() => onConfirmAdmission(e.id)}
                             >
                               <Icon name="check" size={16} />
+                              <span className="mobile-action-label">Confirm</span>
                             </button>
                           )}
                         </div>

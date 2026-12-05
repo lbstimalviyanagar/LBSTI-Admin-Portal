@@ -1,4 +1,9 @@
 <?php
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit("Not found.");
+}
+
 error_reporting(E_ALL);
 ini_set("display_errors", 1);
 require 'config.php';
@@ -144,7 +149,9 @@ $skipCount = 0;
 $checkStmt = $pdo->prepare("SELECT id FROM enquiries WHERE phone = ?");
 $insertStmt = $pdo->prepare("INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, follow_up_date, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
-foreach ($lines as $line) {
+try {
+    $pdo->beginTransaction();
+    foreach ($lines as $line) {
     if (!trim($line)) continue;
     $row = str_getcsv($line);
     
@@ -198,10 +205,14 @@ foreach ($lines as $line) {
         $createdAt
     ]);
     $successCount++;
+    }
+    $pdo->commit();
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    error_log("Enquiry import failed: " . $e->getMessage());
+    fwrite(STDERR, "Import failed; imported rows were rolled back." . PHP_EOL);
+    exit(1);
 }
 
-echo "<h1>CSV Import Completed</h1>";
-echo "<p>Successfully imported <strong>$successCount</strong> leads.</p>";
-echo "<p>Skipped <strong>$skipCount</strong> duplicates/invalid leads.</p>";
-echo "<p>You can now delete this script file (import_data.php).</p>";
+echo "Import complete. Leads added: {$successCount}; duplicates or invalid rows skipped: {$skipCount}." . PHP_EOL;
 ?>

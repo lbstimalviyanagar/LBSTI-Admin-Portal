@@ -5,11 +5,13 @@ function ensureFeesTable($pdo) {
         $pdo->exec("CREATE TABLE IF NOT EXISTS fees (
             id INT(11) PRIMARY KEY AUTO_INCREMENT,
             enquiry_id INT(11),
+            student_id VARCHAR(50) DEFAULT NULL,
             student_name VARCHAR(255),
             course VARCHAR(255),
             amount DECIMAL(12,2) DEFAULT 0,
             payment_date DATE,
             mode VARCHAR(100),
+            transaction_id VARCHAR(150) DEFAULT NULL,
             received_by VARCHAR(255) DEFAULT 'Admin',
             notes TEXT,
             others_description VARCHAR(255) DEFAULT NULL,
@@ -27,6 +29,7 @@ function ensureFeesTable($pdo) {
     // Each ALTER is in its own try-catch so one failure doesn't block others.
     // ---------------------------------------------------------------
     $columnsToAdd = [
+        "student_id"         => "VARCHAR(50) DEFAULT NULL",
         "student_name"       => "VARCHAR(255) DEFAULT NULL",
         "course"             => "VARCHAR(255) DEFAULT NULL",
         "enrollment_id"      => "VARCHAR(50) DEFAULT NULL",
@@ -38,6 +41,7 @@ function ensureFeesTable($pdo) {
         "others_description" => "VARCHAR(255) DEFAULT NULL",
         "receipt_details"    => "TEXT DEFAULT NULL",
         "receipt_number"     => "VARCHAR(100) DEFAULT NULL",
+        "transaction_id"     => "VARCHAR(150) DEFAULT NULL",
         "updated_at"         => "DATETIME DEFAULT CURRENT_TIMESTAMP",
     ];
 
@@ -90,6 +94,8 @@ function createFee($pdo, $body, $user) {
     $amount         = isset($body["amount"])          ? (float)$body["amount"]       : 0;
     $paymentDate    = isset($body["paymentDate"])     ? $body["paymentDate"]         : date("Y-m-d");
     $mode           = isset($body["mode"])            ? $body["mode"]                : "Cash";
+    $transactionId  = isset($body["transactionId"])   ? trim($body["transactionId"]) : null;
+    if ($transactionId === '') $transactionId = null;
     $notes          = isset($body["notes"])           ? $body["notes"]               : "";
     $receiptDetails = isset($body["receiptDetails"])  ? $body["receiptDetails"]      : null;
     $othersDescription = isset($body["othersDescription"]) ? trim($body["othersDescription"]) : (!empty($receiptDetails["othersDescription"]) ? trim($receiptDetails["othersDescription"]) : null);
@@ -175,6 +181,8 @@ function createFee($pdo, $body, $user) {
         $receiptDetails["batch"] = $selectedCourse;
         $receiptDetails["course"] = $selectedCourse;
         $receiptDetails["isBulkPayment"] = $isBulk;
+        if ($studentIdStr) $receiptDetails["studentId"] = $studentIdStr;
+        $receiptDetails["transactionId"] = $transactionId;
         $receiptDetails["totalCourseFeesDue"] = $totalCourseFeesDue;
         $receiptDetails["outstandingBalance"] = $outstandingBalance;
         $receiptDetails["isSettled"] = $outstandingBalance <= 0;
@@ -190,14 +198,14 @@ function createFee($pdo, $body, $user) {
     // NOTE: created_at and updated_at are set automatically via DEFAULT CURRENT_TIMESTAMP.
     $stmt = $pdo->prepare(
         "INSERT INTO fees
-            (enquiry_id, student_name, course, enrollment_id, course_id, billing_month, amount, balance, total_due, is_bulk, payment_date, mode, received_by, notes, others_description, receipt_details)
+            (enquiry_id, student_id, student_name, course, enrollment_id, course_id, billing_month, amount, balance, total_due, is_bulk, payment_date, mode, transaction_id, received_by, notes, others_description, receipt_details)
          VALUES
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     $stmt->execute([
-        $enquiryId, $studentName, $selectedCourse, $enrollmentId, $courseId, $billingMonth,
+        $enquiryId, $studentIdStr, $studentName, $selectedCourse, $enrollmentId, $courseId, $billingMonth,
         $amount, $outstandingBalance, $totalCourseFeesDue, ($isBulk ? 1 : 0),
-        $paymentDate, $mode, $receivedBy, $notes, $othersDescription,
+        $paymentDate, $mode, $transactionId, $receivedBy, $notes, $othersDescription,
         $receiptDetailsJson
     ]);
 
@@ -244,9 +252,11 @@ function updateFee($pdo, $id, $body) {
     $params  = [];
 
     $fields = [
+        "studentId"         => "student_id",
         "amount"            => "amount",
         "paymentDate"       => "payment_date",
         "mode"              => "mode",
+        "transactionId"     => "transaction_id",
         "notes"             => "notes",
         "course"            => "course",
         "enrollmentId"      => "enrollment_id",
@@ -323,6 +333,7 @@ function normalizeFee($row) {
     return [
         "id"                => (int)$row["id"],
         "enquiryId"         => (int)($row["enquiry_id"]   ?? 0),
+        "studentId"         => $row["student_id"]          ?? ($receiptDetails["studentId"] ?? null),
         "studentName"       => $row["student_name"]        ?? "Student",
         "course"            => $row["course"]              ?? "",
         "enrollmentId"      => $row["enrollment_id"]       ?? null,
@@ -334,6 +345,7 @@ function normalizeFee($row) {
         "isBulk"            => (bool)($row["is_bulk"]      ?? 0),
         "paymentDate"       => $row["payment_date"]        ?? "",
         "mode"              => $row["mode"]                ?? "Cash",
+        "transactionId"     => $row["transaction_id"]     ?? ($receiptDetails["transactionId"] ?? ""),
         "receivedBy"        => $row["received_by"]         ?? "Admin",
         "notes"             => $row["notes"]               ?? "",
         "othersDescription" => $row["others_description"]  ?? ($receiptDetails["othersDescription"] ?? ""),

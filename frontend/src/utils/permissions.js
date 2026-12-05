@@ -8,25 +8,46 @@ export function hasMenuAccess(user, menuId) {
   const role = String(user.role || '').toLowerCase();
   if (role === 'admin') return true;
 
-  // Check explicit permissions array from user profile
-  if (Array.isArray(user.menuPermissions) && user.menuPermissions.length > 0) {
+  // Student accounts use their own-record portal instead of staff menus.
+  if (role === 'student') return false;
+
+  // An explicitly empty permission list must deny all staff menus.
+  if (user.menuPermissionsConfigured === true || (Array.isArray(user.menuPermissions) && user.menuPermissions.length > 0)) {
+    if (!Array.isArray(user.menuPermissions)) return false;
     return user.menuPermissions.includes(menuId);
   }
 
   // Base role defaults if not explicitly configured:
   if (role === 'teacher' || role === 'faculty') {
-    return ['attendance', 'batches', 'tasks'].includes(menuId);
+    return ['attendance', 'student_attendance', 'batches', 'tasks', 'course_content'].includes(menuId);
   }
 
   // Default counselor / receptionist access
-  return ['enquiries', 'payments', 'students', 'attendance', 'tasks', 'batches'].includes(menuId);
+  if (['counselor', 'receptionist', 'user', 'staff'].includes(role)) {
+    return [
+      'enquiries',
+      'payments',
+      'students',
+      'student_attendance',
+      'attendance',
+      'tasks',
+      'batches',
+      'course_content',
+      'social_planner'
+    ].includes(menuId);
+  }
+
+  return false;
 }
 
 export const AVAILABLE_MENUS = [
   { id: 'enquiries', label: 'Enquiries', description: 'Leads, calls, and conversions' },
   { id: 'payments', label: 'Payments', description: 'Fee receipts and payment logs' },
   { id: 'students', label: 'Students', description: 'Enrolled students database' },
-  { id: 'attendance', label: 'Attendance', description: 'Daily clock-in and staff tracking' },
+  { id: 'student_attendance', label: 'Student Attendance', description: 'Student & batch daily attendance' },
+  { id: 'course_content', label: 'Course Content', description: 'Syllabus, modules, and study notes' },
+  { id: 'social_planner', label: 'Content Planner', description: 'Social media calendar and campaigns' },
+  { id: 'attendance', label: 'Staff Attendance', description: 'Daily clock-in and staff tracking' },
   { id: 'tasks', label: 'Tasks', description: 'Staff task assignments' },
   { id: 'batches', label: 'Batches', description: 'Daily batch schedules' }
 ];

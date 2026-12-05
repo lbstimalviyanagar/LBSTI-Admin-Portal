@@ -1,7 +1,7 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Icon from "./Icons";
+import DateRangeFilter from "./DateRangeFilter";
 import api from "../services/api";
-import { useToast } from "../hooks/useToast";
 import { useTableSort } from "../hooks/useTableSort";
 import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
@@ -11,11 +11,116 @@ import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, B
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#d0ed57', '#a4de6c'];
 const STATUS_COLORS = { "Active": "#0088FE", "Completed": "#00C49F", "Dropped": "#FF8042" };
 
-export default function StudentsSection({ students = [], enrollments = [], loading, onRefresh }) {
+function normalizeEnrollmentStatus(status) {
+  const value = String(status ?? "").trim();
+  if (!value) return "Active";
+  const canonicalStatuses = {
+    active: "Active",
+    completed: "Completed",
+    dropped: "Dropped",
+    archived: "Archived"
+  };
+  return canonicalStatuses[value.toLowerCase()] || value;
+}
+
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let quoted = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        field += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        field += character;
+      }
+    } else if (character === '"' && field === "") {
+      quoted = true;
+    } else if (character === ",") {
+      row.push(field);
+      field = "";
+    } else if (character === "\n" || character === "\r") {
+      row.push(field);
+      if (row.some(value => value.trim())) rows.push(row);
+      row = [];
+      field = "";
+      if (character === "\r" && text[index + 1] === "\n") index += 1;
+    } else {
+      field += character;
+    }
+  }
+
+  if (quoted) throw new Error("CSV contains an unclosed quoted field.");
+  row.push(field);
+  if (row.some(value => value.trim())) rows.push(row);
+  return rows;
+}
+
+export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast }) {
   const [tab, setTab] = useState("dashboard");
-  const { addToast } = useToast();
+  const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
+  const [summaryDateRange, setSummaryDateRange] = useState("month");
+  const [summaryCustomFrom, setSummaryCustomFrom] = useState("");
+  const [summaryCustomTo, setSummaryCustomTo] = useState("");
+  const addToast = onToast || (() => {});
   const { width: windowWidth, isMobile } = useResponsive();
+  const isAdmin = String(user?.role || "").toLowerCase() === "admin";
   const [courseInsightsMode, setCourseInsightsMode] = useState('auto'); // 'auto' | 'bars' (horizontal rows) | 'columns' (vertical bars)
+  const [batchOptions, setBatchOptions] = useState([]);
+  const [batchOptionsError, setBatchOptionsError] = useState("");
+  const [editingBatchAssignment, setEditingBatchAssignment] = useState(null);
+  const [savingBatchAssignment, setSavingBatchAssignment] = useState(false);
+  const [facultyOptions, setFacultyOptions] = useState([]);
+  const [facultyOptionsError, setFacultyOptionsError] = useState("");
+  const [editingEnrollmentAssignment, setEditingEnrollmentAssignment] = useState(null);
+  const [savingEnrollmentAssignment, setSavingEnrollmentAssignment] = useState(false);
+  const [csvImportModal, setCsvImportModal] = useState({
+    open: false,
+    loading: false,
+    committing: false,
+    fileName: "",
+    rawRows: [],
+    preview: null,
+    error: ""
+  });
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
+    let isMounted = true;
+    api.getBatches()
+      .then(data => {
+        if (isMounted) setBatchOptions(data);
+      })
+      .catch(error => {
+        if (isMounted) {
+          setBatchOptionsError(error.message || "Couldn't load batches for assignment.");
+        }
+      });
+    return () => { isMounted = false; };
+  }, [isAdmin]);
+
+  useEffect(() => {
+      if (!isAdmin) return undefined;
+      let isMounted = true;
+      api.getUsers()
+        .then(users => {
+          if (isMounted) {
+            setFacultyOptions(users.filter(account =>
+              account.isActive && ["teacher", "faculty"].includes(String(account.role || "").toLowerCase())
+            ));
+          }
+        })
+        .catch(error => {
+          if (isMounted) setFacultyOptionsError(error.message || "Couldn't load faculty for schedule assignments.");
+        });
+    return () => { isMounted = false; };
+  }, [isAdmin]);
 
   // Search state for Students List tab
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
@@ -74,11 +179,77 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     return map;
   }, [students]);
 
+  const enrollmentDetailsByStudent = useMemo(() => {
+    const details = new Map();
+    enrollments.forEach(enrollment => {
+      const id = String(enrollment.studentId || "").trim().toLowerCase();
+      if (!id) return;
+      const current = details.get(id) || { courses: new Set(), faculty: new Set(), enrollmentRows: [] };
+      if (enrollment.course) current.courses.add(String(enrollment.course).trim());
+      const facultyName = enrollment.facultyName || enrollment.faculty ||
+        enrollment.instructorName || enrollment.assignedFacultyName || enrollment.assignedFaculty || enrollment.assignedTo;
+      if (facultyName) current.faculty.add(String(facultyName).trim());
+      current.enrollmentRows.push({
+        id: enrollment.id,
+        enrollmentId: enrollment.enrollmentId,
+        course: enrollment.course,
+        assignedFacultyId: enrollment.assignedFacultyId,
+        assignedFacultyName: enrollment.assignedFacultyName,
+        assignedFacultyCode: enrollment.assignedFacultyCode,
+        assignedBatchTime: enrollment.assignedBatchTime,
+        batchRecordId: enrollment.batchRecordId,
+        batchCode: enrollment.batchCode
+      });
+      details.set(id, current);
+    });
+    return details;
+  }, [enrollments]);
+
+  const summaryEnrollments = useMemo(() => {
+    const dateRange = rangeOf(summaryDateRange, summaryCustomFrom, summaryCustomTo);
+    if (!dateRange.start && !dateRange.end) return enrollments;
+
+    return enrollments.filter(enrollment => {
+      const date = parseDate(enrollment.doa) || parseDate(enrollment.createdAt);
+      return date && (!dateRange.start || date >= dateRange.start) &&
+        (!dateRange.end || date < dateRange.end);
+    });
+  }, [enrollments, summaryDateRange, summaryCustomFrom, summaryCustomTo]);
+
+  const enrollmentStatusCounts = useMemo(() => {
+    const counts = { active: 0, dropped: 0, completed: 0 };
+    summaryEnrollments.forEach(enrollment => {
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
+      if (status === "active") counts.active += 1;
+      if (status === "dropped") counts.dropped += 1;
+      if (status === "completed") counts.completed += 1;
+    });
+    return counts;
+  }, [summaryEnrollments]);
+
+  const categoryStudentIds = useMemo(() => {
+    const ids = { enrolled: new Set(), active: new Set(), dropped: new Set(), completed: new Set() };
+    summaryEnrollments.forEach(enrollment => {
+      const studentId = String(enrollment.studentId || "").trim().toLowerCase();
+      if (!studentId) return;
+      ids.enrolled.add(studentId);
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
+      if (status === "active") ids.active.add(studentId);
+      if (status === "dropped") ids.dropped.add(studentId);
+      if (status === "completed") ids.completed.add(studentId);
+    });
+    return ids;
+  }, [summaryEnrollments]);
+
   // Filtered students for Students List tab
   const filteredStudents = useMemo(() => {
-    if (!studentSearchQuery || !studentSearchQuery.trim()) return students;
     const q = studentSearchQuery.toLowerCase().trim();
     return students.filter(st => {
+      if (studentCategoryFilter !== "all") {
+        const categoryIds = categoryStudentIds[studentCategoryFilter];
+        if (!categoryIds?.has(String(st.studentId || "").trim().toLowerCase())) return false;
+      }
+      if (!q) return true;
       const idMatch = String(st.studentId || "").toLowerCase().includes(q);
       const nameMatch = String(st.name || "").toLowerCase().includes(q);
       const guardianMatch = String(st.guardianName || "").toLowerCase().includes(q);
@@ -87,7 +258,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
       const remarksMatch = String(st.remarks || "").toLowerCase().includes(q);
       return idMatch || nameMatch || guardianMatch || phoneMatch || emailMatch || remarksMatch;
     });
-  }, [students, studentSearchQuery]);
+  }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds]);
 
   // Unique course options for Enrollments filter
   const enrollmentCourseOptions = useMemo(() => {
@@ -110,7 +281,8 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
       }
 
       // 2. Status filter
-      if (enrollmentStatusFilter !== "All" && String(en.status || "").toLowerCase() !== enrollmentStatusFilter.toLowerCase()) {
+      if (enrollmentStatusFilter !== "All"
+        && normalizeEnrollmentStatus(en.status).toLowerCase() !== normalizeEnrollmentStatus(enrollmentStatusFilter).toLowerCase()) {
         return false;
       }
 
@@ -169,6 +341,19 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
   const sortedStudents = useMemo(() => {
     return sortStudents(filteredStudents);
   }, [filteredStudents, sortStudents]);
+
+  const studentFilterLabels = {
+    all: 'All students',
+    enrolled: 'Enrolled students',
+    active: 'Active enrollments',
+    dropped: 'Dropped enrollments',
+    completed: 'Completed enrollments'
+  };
+  const openStudentCategory = (category) => {
+    setStudentCategoryFilter(category);
+    setStudentSearchQuery("");
+    setTab("students");
+  };
 
   // Sorting state for Enrollments tab
   const {
@@ -275,14 +460,50 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     }
   };
 
-  const handleDeleteStudent = async (id) => {
-    if (!window.confirm("Delete this student? This will also delete their enrollments.")) return;
+  const handleUpdateBatchAssignment = async (studentId) => {
+    if (!editingBatchAssignment || Number(editingBatchAssignment.studentId) !== Number(studentId)) return;
+    setSavingBatchAssignment(true);
     try {
-      await api.deleteStudent(id);
-      addToast("Student deleted.");
+      const batchId = editingBatchAssignment.batchId || null;
+      await api.updateStudentBatchAssignment(studentId, batchId);
+      addToast("Student batch assignment updated.");
+      setEditingBatchAssignment(null);
+      await onRefresh();
+    } catch (err) {
+      addToast(err.message || "Failed to update student batch assignment.", true);
+    } finally {
+      setSavingBatchAssignment(false);
+    }
+  };
+
+  const handleUpdateEnrollmentScheduleAssignment = async (enrollmentRecordId) => {
+    if (!editingEnrollmentAssignment) return;
+    setSavingEnrollmentAssignment(true);
+    try {
+      await api.updateEnrollmentScheduleAssignment(
+        enrollmentRecordId,
+        editingEnrollmentAssignment.facultyId,
+        editingEnrollmentAssignment.batchTime
+      );
+      addToast("Enrollment faculty and timing updated.");
+      setEditingEnrollmentAssignment(null);
+      await onRefresh();
+    } catch (err) {
+      addToast(err.message || "Failed to update enrollment faculty and timing.", true);
+    } finally {
+      setSavingEnrollmentAssignment(false);
+    }
+  };
+
+  const handleToggleStudentStatus = async (student) => {
+    const currentStatus = String(student.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active";
+    const nextStatus = currentStatus === "Active" ? "Inactive" : "Active";
+    try {
+      await api.updateStudent(student.id, { status: nextStatus });
+      addToast(`Student ${student.name} ${nextStatus.toLowerCase()}.`);
       onRefresh();
     } catch (err) {
-      addToast(err.message || "Failed to delete student.", true);
+      addToast(err.message || `Failed to ${nextStatus.toLowerCase()} student.`, true);
     }
   };
 
@@ -313,14 +534,14 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     }
   };
 
-  const handleDeleteEnrollment = async (id) => {
-    if (!window.confirm("Delete this enrollment?")) return;
+  const handleArchiveEnrollment = async (id) => {
+    if (!window.confirm("Archive this enrollment? It will remain available in historical records.")) return;
     try {
       await api.deleteEnrollment(id);
-      addToast("Enrollment deleted.");
+      addToast("Enrollment archived; historical records were preserved.");
       onRefresh();
     } catch (err) {
-      addToast(err.message || "Failed to delete enrollment.", true);
+      addToast(err.message || "Failed to archive enrollment.", true);
     }
   };
 
@@ -333,11 +554,11 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     reader.onload = async (evt) => {
       try {
         const text = evt.target.result;
-        const rows = text.split("\n").map(r => r.split(","));
+        const rows = parseCsvRows(String(text || ""));
         if (rows.length < 2) throw new Error("File empty or missing headers");
-        const headers = rows[0].map(h => h.trim().toLowerCase());
+        const headers = rows[0].map(h => h.replace(/^\uFEFF/, "").trim().toLowerCase());
         
-        const data = rows.slice(1).filter(r => r.length > 1 && r[0].trim()).map(r => {
+        const data = rows.slice(1).filter(r => r.some(value => value.trim())).map(r => {
           const obj = {};
           headers.forEach((h, i) => {
             if (h === "student id" || h === "student_id") obj.studentId = r[i]?.trim();
@@ -355,17 +576,25 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
           return obj;
         });
 
-        const validRows = data.filter(d => (type === "students" ? d.studentId && d.name : d.enrollmentId && d.studentId));
+        const validRows = data.filter(d => (type === "students" ? d.name : d.enrollmentId && d.studentId));
         if (validRows.length === 0) {
           addToast("No valid rows found in CSV. Make sure you have correct headers.", true);
           return;
         }
         if (type === "students") {
-          await api.bulkImportStudents(validRows);
-          addToast(`Imported students successfully.`);
+          const result = await api.bulkImportStudents(validRows);
+          const errors = Array.isArray(result?.errors) ? result.errors : [];
+          addToast(
+            `${result?.message || `Imported ${validRows.length} students; IDs are generated when missing.`}${errors.length ? ` ${errors.length} row(s) failed.` : ""}`,
+            errors.length > 0
+          );
         } else {
-          await api.bulkImportEnrollments(validRows);
-          addToast(`Imported enrollments successfully.`);
+          const result = await api.bulkImportEnrollments(validRows);
+          const errors = Array.isArray(result?.errors) ? result.errors : [];
+          addToast(
+            result?.message || `Imported ${validRows.length} enrollments.`,
+            errors.length > 0
+          );
         }
         onRefresh();
       } catch (err) {
@@ -378,10 +607,103 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
     e.target.value = "";
   };
 
+  const handleImportScheduleCSV = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    setImporting(true);
+    const reader = new FileReader();
+    reader.onload = async (event) => {
+      try {
+        const rows = parseCsvRows(String(event.target.result || ""));
+        if (rows.length < 2) throw new Error("File is empty or missing data rows.");
+        const headers = rows[0].map(value => value.replace(/^\uFEFF/, "").trim().toLowerCase());
+        const enrollmentColumn = headers.indexOf("reg");
+        const timeColumn = headers.indexOf("time");
+        const facultyColumn = headers.indexOf("faculty");
+        if (enrollmentColumn < 0 || timeColumn < 0 || facultyColumn < 0) {
+          throw new Error("CSV must include REG, TIME, and FACULTY columns.");
+        }
+
+        const assignments = rows.slice(1).map(row => ({
+          enrollmentId: String(row[enrollmentColumn] || "").trim(),
+          batchTime: String(row[timeColumn] || "").trim(),
+          facultyName: String(row[facultyColumn] || "").trim()
+        })).filter(row => row.enrollmentId || row.batchTime || row.facultyName);
+        if (!assignments.length) throw new Error("No schedule rows were found in the CSV.");
+
+        const result = await api.importEnrollmentScheduleAssignments(assignments);
+        addToast(result?.message || `Imported schedule assignments for ${result?.successCount || 0} enrollments.`, (result?.skippedCount || 0) > 0);
+        await onRefresh();
+      } catch (err) {
+        addToast(`Error importing schedule CSV: ${err.message}`, true);
+      } finally {
+        setImporting(false);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const parseSmartCsvAndPreview = async (csvText, fileName = "CSV") => {
+    setCsvImportModal(prev => ({ ...prev, open: true, loading: true, committing: false, fileName, error: "", preview: null }));
+    try {
+      const rows = parseCsvRows(String(csvText || ""));
+      if (rows.length < 2) throw new Error("CSV file is empty or missing data rows.");
+      const headers = rows[0].map(v => v.replace(/^\uFEFF/, "").trim().toUpperCase());
+      const getIdx = (...names) => names.map(n => headers.indexOf(n)).find(i => i >= 0) ?? -1;
+
+      const regIdx = getIdx("REG", "ENROLLMENT_ID", "REGISTRATION", "REG NO");
+      const doaIdx = getIdx("DOA", "DATE");
+      const nameIdx = getIdx("NAME", "STUDENT NAME");
+      const guardIdx = getIdx("GUARDIAN", "GUARDIAN NAME", "FATHER NAME");
+      const courseIdx = getIdx("COURSE", "COURSE NAME");
+      const timeIdx = getIdx("TIME", "BATCH TIME", "BATCH TIMING");
+      const phoneIdx = getIdx("PHONE", "MOBILE");
+      const statusIdx = getIdx("STATUS");
+      const facultyIdx = getIdx("FACULTY", "TEACHER", "INSTRUCTOR");
+
+      if (nameIdx < 0 || courseIdx < 0 || timeIdx < 0) {
+        throw new Error("CSV must include NAME, COURSE, and TIME columns (and REG/FACULTY/PHONE/GUARDIAN/STATUS).");
+      }
+
+      const parsed = rows.slice(1).map(r => ({
+        reg: regIdx >= 0 ? String(r[regIdx] || "").trim() : "",
+        doa: doaIdx >= 0 ? String(r[doaIdx] || "").trim() : "",
+        name: nameIdx >= 0 ? String(r[nameIdx] || "").trim() : "",
+        guardian: guardIdx >= 0 ? String(r[guardIdx] || "").trim() : "",
+        course: courseIdx >= 0 ? String(r[courseIdx] || "").trim() : "",
+        time: timeIdx >= 0 ? String(r[timeIdx] || "").trim() : "",
+        phone: phoneIdx >= 0 ? String(r[phoneIdx] || "").trim() : "",
+        status: statusIdx >= 0 ? String(r[statusIdx] || "").trim() : "Active",
+        faculty: facultyIdx >= 0 ? String(r[facultyIdx] || "").trim() : ""
+      })).filter(r => r.reg || r.name || r.course);
+
+      if (!parsed.length) throw new Error("No valid student rows found in CSV.");
+      const preview = await api.previewCsvStudentImport(parsed);
+      setCsvImportModal(prev => ({ ...prev, loading: false, rawRows: parsed, preview }));
+    } catch (err) {
+      setCsvImportModal(prev => ({ ...prev, loading: false, error: err.message || "Failed to analyze CSV." }));
+    }
+  };
+
+  const handleCommitCsvImport = async () => {
+    if (!csvImportModal.rawRows.length) return;
+    setCsvImportModal(prev => ({ ...prev, committing: true, error: "" }));
+    try {
+      const res = await api.commitCsvStudentImport(csvImportModal.rawRows);
+      addToast(res?.message || "CSV import completed successfully.");
+      setCsvImportModal({ open: false, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" });
+      await onRefresh();
+    } catch (err) {
+      setCsvImportModal(prev => ({ ...prev, committing: false, error: err.message || "Failed to commit CSV import." }));
+    }
+  };
+
   // Data Aggregations for Charts
   const courseData = useMemo(() => {
     const courses = {};
-    enrollments.forEach(en => {
+    summaryEnrollments.forEach(en => {
       if (!en.course) return;
       const c = en.course.toUpperCase();
       const s = (en.status || 'Active').charAt(0).toUpperCase() + (en.status || 'Active').slice(1).toLowerCase();
@@ -398,38 +720,32 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
       courses[c].Total++;
     });
     return Object.values(courses).sort((a, b) => b.Total - a.Total);
-  }, [enrollments]);
+  }, [summaryEnrollments]);
 
   const statusData = useMemo(() => {
     const counts = { Active: 0, Completed: 0, Dropped: 0 };
-    enrollments.forEach(en => {
-      if (!en.status) return;
-      const s = en.status.charAt(0).toUpperCase() + en.status.slice(1).toLowerCase();
+    summaryEnrollments.forEach(en => {
+      const status = String(en.status || 'Active');
+      const s = status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
       counts[s] = (counts[s] || 0) + 1;
     });
     return Object.keys(counts).map(k => ({ name: k, value: counts[k] }));
-  }, [enrollments]);
+  }, [summaryEnrollments]);
 
   const enrollmentsTrend = useMemo(() => {
     const counts = {};
-    enrollments.forEach(en => {
-      if (!en.doa) return;
-      const parts = en.doa.split('-');
-      if (parts.length >= 2) {
-        const y = parts[0];
-        const m = parts[1];
-        if (y.length === 4) {
-          const key = `${y}-${m}`;
-          counts[key] = (counts[key] || 0) + 1;
-        }
-      }
+    summaryEnrollments.forEach(en => {
+      const date = parseDate(en.doa) || parseDate(en.createdAt);
+      if (!date) return;
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      counts[key] = (counts[key] || 0) + 1;
     });
     return Object.keys(counts).sort().map(k => {
       const [y, m] = k.split('-');
       const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       return { name: `${months[parseInt(m, 10)-1]} ${y}`, "Enrollments": counts[k] };
     });
-  }, [enrollments]);
+  }, [summaryEnrollments]);
 
   return (
     <section>
@@ -438,32 +754,96 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
           <h2>Enrolled Students</h2>
           <p>Manage students, enrollments, and their details.</p>
         </div>
+        <div className="controls">
+          <DateRangeFilter
+            id="students-summary-range"
+            value={summaryDateRange}
+            onChange={setSummaryDateRange}
+            from={summaryCustomFrom}
+            to={summaryCustomTo}
+            onFromChange={setSummaryCustomFrom}
+            onToChange={setSummaryCustomTo}
+          />
+          <button
+            className="btn primary"
+            type="button"
+            onClick={() => setTab("new_enrollment")}
+          >
+            <span className="ic"><Icon name="plus" size={18} /></span>
+            New Enrollment
+          </button>
+        </div>
       </div>
 
       <div className="tabs fees-tabs" role="tablist">
         <button className="fee-tab" aria-selected={tab === "dashboard"} onClick={() => setTab("dashboard")}>Dashboard</button>
         <button className="fee-tab" aria-selected={tab === "students"} onClick={() => setTab("students")}>Students List</button>
-        <button className="fee-tab" aria-selected={tab === "new_enrollment" || tab === "new_student"} onClick={() => setTab("new_enrollment")}>New Enrollment</button>
         <button className="fee-tab" aria-selected={tab === "enrollments"} onClick={() => setTab("enrollments")}>Enrollments</button>
       </div>
 
       {tab === "dashboard" && (
         <div style={{display: "flex", flexDirection: "column", gap: "20px"}}>
           <div className="stats">
-            <div className="card stat">
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => openStudentCategory("all")}
+              title="Show all students"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="users" size={20} /></span>
                 <span className="stat-label">Total Students</span>
               </div>
               <div className="stat-val">{students.length}</div>
-            </div>
-            <div className="card stat">
+            </button>
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => openStudentCategory("enrolled")}
+              title="Show students with enrollments in this date range"
+            >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="award" size={20} /></span>
                 <span className="stat-label">Total Enrollments</span>
               </div>
-              <div className="stat-val">{enrollments.length}</div>
-            </div>
+              <div className="stat-val">{summaryEnrollments.length}</div>
+            </button>
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => openStudentCategory("active")}
+              title="Show students with active enrollments in this date range"
+            >
+              <div className="stat-top">
+                <span className="stat-ico"><Icon name="userCheck" size={20} /></span>
+                <span className="stat-label">Active enrollments</span>
+              </div>
+              <div className="stat-val">{enrollmentStatusCounts.active}</div>
+            </button>
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => openStudentCategory("dropped")}
+              title="Show students with dropped enrollments in this date range"
+            >
+              <div className="stat-top">
+                <span className="stat-ico"><Icon name="userX" size={20} /></span>
+                <span className="stat-label">Dropped enrollments</span>
+              </div>
+              <div className="stat-val">{enrollmentStatusCounts.dropped}</div>
+            </button>
+            <button
+              className="card stat kpi-interactive"
+              type="button"
+              onClick={() => openStudentCategory("completed")}
+              title="Show students with completed enrollments in this date range"
+            >
+              <div className="stat-top">
+                <span className="stat-ico"><Icon name="award" size={20} /></span>
+                <span className="stat-label">Completed enrollments</span>
+              </div>
+              <div className="stat-val">{enrollmentStatusCounts.completed}</div>
+            </button>
           </div>
           
           <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: "20px" }}>
@@ -781,10 +1161,20 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
             <div>
               <h3>Students Database</h3>
               <p style={{ margin: "2px 0 0", fontSize: "0.84rem", color: "var(--muted)" }}>
-                {filteredStudents.length} {filteredStudents.length === 1 ? "student" : "students"} recorded
+                {filteredStudents.length} {filteredStudents.length === 1 ? "student" : "students"} {studentCategoryFilter === "all" ? "in all students" : `matching ${studentFilterLabels[studentCategoryFilter]}`}
               </p>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+              {studentCategoryFilter !== "all" && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => setStudentCategoryFilter("all")}
+                  title="Clear dashboard card filter"
+                >
+                  Clear {studentFilterLabels[studentCategoryFilter]} filter
+                </button>
+              )}
               {/* Comprehensive search bar */}
               <div className="search" style={{ minWidth: "240px", maxWidth: "380px" }}>
                 <span className="si"><Icon name="search" size={18} /></span>
@@ -801,26 +1191,70 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
               <button className="btn primary" onClick={() => document.getElementById("import-students").click()} disabled={importing}>
                 <span className="ic"><Icon name="upload" size={16} /></span> Import CSV
               </button>
+              {isAdmin && (
+                <>
+                  <input type="file" id="import-enrollment-schedules" style={{display: "none"}} accept=".csv" onChange={handleImportScheduleCSV} />
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => document.getElementById("import-enrollment-schedules").click()}
+                    disabled={importing}
+                    title="Import REG, TIME, and FACULTY from the schedule sheet"
+                  >
+                    <span className="ic"><Icon name="upload" size={16} /></span> Import Batch Timings
+                  </button>
+                  <button
+                    className="btn primary"
+                    type="button"
+                    onClick={() => setCsvImportModal({ open: true, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" })}
+                    disabled={importing}
+                    title="Smart CSV Import with Unique Batch IDs & Duplicate Prevention"
+                  >
+                    <span className="ic"><Icon name="upload" size={16} /></span> Batch &amp; Student CSV Import
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
+          {batchOptionsError && (
+            <div className="banner" role="alert" style={{ margin: "12px 0" }}>
+              <div>
+                <b>Batch assignments unavailable</b>
+                <span>{batchOptionsError}</span>
+              </div>
+            </div>
+          )}
+          {facultyOptionsError && (
+            <div className="banner" role="alert" style={{ margin: "12px 0" }}>
+              <div>
+                <b>Faculty assignments unavailable</b>
+                <span>{facultyOptionsError}</span>
+              </div>
+            </div>
+          )}
+
           <div className="tbl-scroll">
-            <table>
+            <table className="mobile-card-stack">
               <thead>
                 <tr>
                   <SortableTh colKey="studentId" label="Student ID" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="name" label="Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Registration Number</th>
+                  <SortableTh colKey="name" label="Student Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="guardianName" label="Guardian Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="phone" label="Phone" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="email" label="Email" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <SortableTh colKey="remarks" label="Remarks" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Course Name</th>
+                  <th scope="col">Batch ID</th>
+                  <th scope="col">Batch Timing</th>
+                  <th scope="col">Faculty Name</th>
+                  <SortableTh colKey="phone" label="Phone Number" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedStudents.length === 0 ? (
-                  <tr>
-                    <td colSpan="7" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                  <tr className="empty-row">
+                    <td colSpan="11" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       {studentSearchQuery ? (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                           <span>No students found matching "{studentSearchQuery}".</span>
@@ -834,39 +1268,309 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                     </td>
                   </tr>
                 ) : (
-                  sortedStudents.map(st => (
-                    <tr key={st.id}>
-                      {editingStudent?.id === st.id ? (
-                        <td colSpan="7">
-                          <form onSubmit={handleUpdateStudent} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
-                            <input className="input" value={editingStudent.studentId} onChange={e=>setEditingStudent({...editingStudent, studentId: e.target.value})} placeholder="Student ID" />
-                            <input className="input" value={editingStudent.name} onChange={e=>setEditingStudent({...editingStudent, name: e.target.value})} placeholder="Name" />
-                            <input className="input" value={editingStudent.guardianName} onChange={e=>setEditingStudent({...editingStudent, guardianName: e.target.value})} placeholder="Guardian Name" />
-                            <input className="input" value={editingStudent.phone} onChange={e=>setEditingStudent({...editingStudent, phone: e.target.value})} placeholder="Phone" />
-                            <input className="input" value={editingStudent.email} onChange={e=>setEditingStudent({...editingStudent, email: e.target.value})} placeholder="Email" />
-                            <input className="input" value={editingStudent.remarks} onChange={e=>setEditingStudent({...editingStudent, remarks: e.target.value})} placeholder="Remarks" />
-                            <button type="submit" className="btn primary sm">Save</button>
-                            <button type="button" className="btn sm" onClick={()=>setEditingStudent(null)}>Cancel</button>
-                          </form>
-                        </td>
-                      ) : (
-                        <>
-                          <td style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
-                          <td><strong>{st.name}</strong></td>
-                          <td>{st.guardianName || "–"}</td>
-                          <td>{st.phone || "–"}</td>
-                          <td>{st.email || "–"}</td>
-                          <td>{st.remarks || "–"}</td>
-                          <td>
-                            <div style={{ display: "flex", gap: "6px" }}>
-                              <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
-                              <button className="btn sm danger" onClick={() => handleDeleteStudent(st.id)}>Del</button>
-                            </div>
+                  sortedStudents.map(st => {
+                    const details = enrollmentDetailsByStudent.get(String(st.studentId || "").trim().toLowerCase());
+                    const courses = [...(details?.courses || [])];
+                    if (!courses.length) {
+                      const fallbackCourse = st.courseDetails || st.courses || st.course;
+                      if (fallbackCourse) courses.push(String(fallbackCourse));
+                    }
+                    const faculty = [...(details?.faculty || [])];
+                    const fallbackFaculty = st.facultyName || st.faculty || st.instructorName || st.assignedFaculty;
+                    if (!faculty.length && fallbackFaculty) faculty.push(String(fallbackFaculty));
+                    const enrollmentRows = details?.enrollmentRows || [];
+                    const hasEnrollmentAssignments = enrollmentRows.some(enrollment =>
+                      enrollment.assignedFacultyName || enrollment.assignedBatchTime
+                    );
+                    const assignedBatch = st.assignedBatch;
+                    const facultyName = assignedBatch?.facultyName || faculty.join(", ");
+                    const isEditingAssignment = editingBatchAssignment?.studentId === st.id;
+
+                    return (
+                      <tr key={st.id}>
+                        {editingStudent?.id === st.id ? (
+                          <td colSpan="11" className="mobile-edit-row">
+                            <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                              <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
+                              <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
+                              <input className="input" value={editingStudent.guardianName} onChange={e => setEditingStudent({ ...editingStudent, guardianName: e.target.value })} placeholder="Guardian Name" />
+                              <input className="input" value={editingStudent.phone} onChange={e => setEditingStudent({ ...editingStudent, phone: e.target.value })} placeholder="Phone" />
+                              <input className="input" value={editingStudent.email} onChange={e => setEditingStudent({ ...editingStudent, email: e.target.value })} placeholder="Email" />
+                              <input className="input" value={editingStudent.remarks} onChange={e => setEditingStudent({ ...editingStudent, remarks: e.target.value })} placeholder="Remarks" />
+                              <button type="submit" className="btn primary sm">Save</button>
+                              <button type="button" className="btn sm" onClick={() => setEditingStudent(null)}>Cancel</button>
+                            </form>
                           </td>
-                        </>
-                      )}
-                    </tr>
-                  ))
+                        ) : (
+                          <>
+                            <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
+                            <td data-label="Registration Number">
+                              {enrollmentRows.length ? (
+                                <div style={{ display: "grid", gap: "4px" }}>
+                                  {enrollmentRows.map(en => (
+                                    <span key={en.id} style={{ fontWeight: 600, fontSize: "0.84rem", color: "#0f172a" }}>
+                                      {en.enrollmentId || "–"}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : "–"}
+                            </td>
+                            <td data-label="Student Name" data-card-primary>
+                              <strong>{st.name}</strong>
+                              {st.identityReview && (
+                                <small
+                                  title={st.identityReviewReason}
+                                  style={{ display: "block", color: "#a16207", marginTop: "3px" }}
+                                >
+                                  Identity review required
+                                </small>
+                              )}
+                            </td>
+                            <td data-label="Guardian Name">{st.guardianName || "–"}</td>
+                            <td data-label="Course Name">
+                              {enrollmentRows.length ? (
+                                <div style={{ display: "grid", gap: "6px" }}>
+                                  {enrollmentRows.map(enrollment => (
+                                    <div key={enrollment.id}>
+                                      {enrollment.course || enrollment.enrollmentId || "–"}
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : courses.length ? courses.join(", ") : "–"}
+                            </td>
+                            <td data-label="Batch ID">
+                              {enrollmentRows.length ? (
+                                <div style={{ display: "grid", gap: "4px" }}>
+                                  {enrollmentRows.map(en => {
+                                    const batchId = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
+                                    return (
+                                      <span key={en.id} style={{
+                                        display: "inline-block",
+                                        width: "fit-content",
+                                        fontSize: "0.76rem",
+                                        fontWeight: 700,
+                                        padding: "2px 7px",
+                                        borderRadius: "5px",
+                                        background: batchId ? "#e0e7ff" : "#f1f5f9",
+                                        color: batchId ? "#3730a3" : "#64748b"
+                                      }}>
+                                        {batchId || "Not Assigned"}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : assignedBatch?.batchCode ? (
+                                <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
+                                  {assignedBatch.batchCode}
+                                </span>
+                              ) : assignedBatch?.id ? `#${assignedBatch.id}` : "Not Assigned"}
+                            </td>
+                            <td data-label="Batch Timing">
+                              <div style={{ minWidth: 0 }}>
+                                {enrollmentRows.length ? (
+                                  <div style={{ display: "grid", gap: "8px" }}>
+                                    {enrollmentRows.map(enrollment => (
+                                      <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+                                        {enrollment.assignedBatchTime || "Not Assigned"}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div>{assignedBatch?.batchTime || "Not Assigned"}</div>
+                                    {assignedBatch?.name && (
+                                      <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                        {assignedBatch.name}
+                                      </small>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                            <td data-label="Faculty Name">
+                              <div style={{ minWidth: 0 }}>
+                                {enrollmentRows.length ? (
+                                  <div style={{ display: "grid", gap: "8px" }}>
+                                    {enrollmentRows.map(enrollment => {
+                                      const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === enrollment.id;
+                                      return (
+                                        <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+                                          <div>{enrollment.assignedFacultyName || "Not Assigned"}</div>
+                                          <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                            Faculty ID: {enrollment.assignedFacultyCode || "Not Assigned"}
+                                          </small>
+                                          {isAdmin && (
+                                            <button
+                                              className="btn sm"
+                                              type="button"
+                                              style={{ marginTop: "5px" }}
+                                              disabled={savingEnrollmentAssignment}
+                                              onClick={() => setEditingEnrollmentAssignment({
+                                                enrollmentRecordId: enrollment.id,
+                                                facultyId: String(enrollment.assignedFacultyId || ""),
+                                                batchTime: enrollment.assignedBatchTime || ""
+                                              })}
+                                            >
+                                              {enrollment.assignedFacultyId || enrollment.assignedBatchTime ? "Edit assignment" : "Assign faculty"}
+                                            </button>
+                                          )}
+                                          {isEditingSchedule && (
+                                            <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                                              <select
+                                                className="select"
+                                                aria-label={`Assign faculty to enrollment ${enrollment.enrollmentId}`}
+                                                value={editingEnrollmentAssignment.facultyId}
+                                                onChange={event => setEditingEnrollmentAssignment({
+                                                  ...editingEnrollmentAssignment,
+                                                  facultyId: event.target.value
+                                                })}
+                                                disabled={savingEnrollmentAssignment || Boolean(facultyOptionsError)}
+                                              >
+                                                <option value="">Select faculty</option>
+                                                {facultyOptions.map(account => (
+                                                  <option key={account.id} value={String(account.id)}>
+                                                    {account.fullName || account.username}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                              <input
+                                                className="input"
+                                                aria-label={`Batch time for enrollment ${enrollment.enrollmentId}`}
+                                                value={editingEnrollmentAssignment.batchTime}
+                                                onChange={event => setEditingEnrollmentAssignment({
+                                                  ...editingEnrollmentAssignment,
+                                                  batchTime: event.target.value
+                                                })}
+                                                placeholder="Batch time from sheet"
+                                                maxLength={100}
+                                                disabled={savingEnrollmentAssignment}
+                                              />
+                                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                                <button
+                                                  className="btn primary sm"
+                                                  type="button"
+                                                  disabled={savingEnrollmentAssignment || !editingEnrollmentAssignment.facultyId || !editingEnrollmentAssignment.batchTime.trim() || Boolean(facultyOptionsError)}
+                                                  onClick={() => handleUpdateEnrollmentScheduleAssignment(enrollment.id)}
+                                                >
+                                                  {savingEnrollmentAssignment ? "Saving..." : "Save"}
+                                                </button>
+                                                <button
+                                                  className="btn sm"
+                                                  type="button"
+                                                  disabled={savingEnrollmentAssignment}
+                                                  onClick={() => setEditingEnrollmentAssignment(null)}
+                                                >
+                                                  Cancel
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <>
+                                    <div>{facultyName || "Not Assigned"}</div>
+                                    <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                      Faculty ID: {assignedBatch?.facultyCode || "Not Assigned"}
+                                    </small>
+                                  </>
+                                )}
+                                {!hasEnrollmentAssignments && st.batchAssignmentConflict && (
+                                  <small style={{ display: "block", color: "#a16207", marginTop: "4px" }}>
+                                    Multiple existing batch matches. Select the correct batch.
+                                  </small>
+                                )}
+                                {isEditingAssignment && !hasEnrollmentAssignments && (
+                                  <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                                  <select
+                                    className="select"
+                                    aria-label={`Assign batch to ${st.name}`}
+                                    value={editingBatchAssignment.batchId}
+                                    onChange={event => setEditingBatchAssignment({
+                                      ...editingBatchAssignment,
+                                      batchId: event.target.value
+                                    })}
+                                    disabled={savingBatchAssignment || Boolean(batchOptionsError)}
+                                  >
+                                    <option value="">No batch assigned</option>
+                                    {batchOptions.map(batch => {
+                                      const batchName = batch.batch_name || batch.topic || batch.course_name || `Batch ${batch.id}`;
+                                      const description = [batch.batch_code, batchName, batch.course_name, batch.batch_time, batch.instructor_name]
+                                        .filter(Boolean)
+                                        .join(" · ");
+                                      return <option key={batch.id} value={String(batch.id)}>{description}</option>;
+                                    })}
+                                  </select>
+                                  <small style={{ color: "var(--muted)" }}>
+                                    Faculty and timing follow the selected batch. Edit those details in Batches.
+                                  </small>
+                                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                    <button
+                                      className="btn primary sm"
+                                      type="button"
+                                      disabled={savingBatchAssignment || Boolean(batchOptionsError)}
+                                      onClick={() => handleUpdateBatchAssignment(st.id)}
+                                    >
+                                      {savingBatchAssignment ? "Saving..." : "Save"}
+                                    </button>
+                                    <button
+                                      className="btn sm"
+                                      type="button"
+                                      disabled={savingBatchAssignment}
+                                      onClick={() => setEditingBatchAssignment(null)}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                            <td data-label="Phone Number">{st.phone || "–"}</td>
+                            <td data-label="Status">
+                              <span className="pill" style={{
+                                color: String(st.status || "Active").toLowerCase() === "inactive" ? "#b91c1c" : "#15803d",
+                                background: String(st.status || "Active").toLowerCase() === "inactive" ? "#fee2e2" : "#dcfce7"
+                              }}>
+                                {String(st.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active"}
+                              </span>
+                            </td>
+                            <td data-label="Actions" data-card-actions>
+                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                <button className="btn sm" onClick={() => {
+                                  setEditingBatchAssignment(null);
+                                  setEditingStudent(st);
+                                }}>Edit</button>
+                                {isAdmin && !hasEnrollmentAssignments && (
+                                  <button
+                                    className="btn sm"
+                                    type="button"
+                                    disabled={savingBatchAssignment}
+                                    onClick={() => setEditingBatchAssignment({
+                                      studentId: st.id,
+                                      batchId: String(assignedBatch?.id || "")
+                                    })}
+                                  >
+                                    {st.batchAssignmentExplicit || assignedBatch ? "Change batch" : "Assign batch"}
+                                  </button>
+                                )}
+                                <button
+                                  className={`btn sm ${String(st.status || "Active").toLowerCase() === "inactive" ? "primary" : ""}`}
+                                  type="button"
+                                  onClick={() => handleToggleStudentStatus(st)}
+                                  aria-label={`${String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"} ${st.name}`}
+                                >
+                                  {String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"}
+                                </button>
+                              </div>
+                            </td>
+                          </>
+                        )}
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -946,47 +1650,22 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                   <option value="Active">Active</option>
                   <option value="Completed">Completed</option>
                   <option value="Dropped">Dropped</option>
+                  <option value="Archived">Archived</option>
                 </select>
               </div>
 
               {/* Any date dropdown */}
               <div className="fl">
-                <select
-                  className="select"
+                <DateRangeFilter
+                  id="enrollments-date-range"
                   value={enrollmentDateFilter}
-                  onChange={(e) => setEnrollmentDateFilter(e.target.value)}
-                  aria-label="Filter by date range"
-                >
-                  <option value="all">Any date</option>
-                  <option value="today">Today</option>
-                  <option value="yesterday">Yesterday</option>
-                  <option value="week">This week</option>
-                  <option value="month">This month</option>
-                  <option value="lastmonth">Last month</option>
-                  <option value="custom">Custom range</option>
-                </select>
+                  onChange={setEnrollmentDateFilter}
+                  from={enrollmentCustomFrom}
+                  to={enrollmentCustomTo}
+                  onFromChange={setEnrollmentCustomFrom}
+                  onToChange={setEnrollmentCustomTo}
+                />
               </div>
-
-              {enrollmentDateFilter === "custom" && (
-                <div className="fl custom" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                  <input
-                    className="input"
-                    type="date"
-                    value={enrollmentCustomFrom}
-                    onChange={(e) => setEnrollmentCustomFrom(e.target.value)}
-                    aria-label="From date"
-                    style={{ width: "auto" }}
-                  />
-                  <input
-                    className="input"
-                    type="date"
-                    value={enrollmentCustomTo}
-                    onChange={(e) => setEnrollmentCustomTo(e.target.value)}
-                    aria-label="To date"
-                    style={{ width: "auto" }}
-                  />
-                </div>
-              )}
 
               {/* Clear filters button */}
               <button
@@ -1005,7 +1684,12 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
             <h4 style={{ margin: "0 0 10px", fontSize: "0.95rem" }}>New Enrollment</h4>
             <div style={{display: "flex", gap: "10px", flexWrap: "wrap"}}>
               <input className="input" style={{flex: "1 1 120px"}} placeholder="Enrollment ID" value={newEnrollment.enrollmentId} onChange={e => setNewEnrollment({...newEnrollment, enrollmentId: e.target.value})} required/>
-              <input className="input" style={{flex: "1 1 120px"}} placeholder="Student ID" value={newEnrollment.studentId} onChange={e => setNewEnrollment({...newEnrollment, studentId: e.target.value})} required/>
+              <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.studentId} onChange={e => setNewEnrollment({...newEnrollment, studentId: e.target.value})} required>
+                <option value="">Select active student</option>
+                {students.filter(student => String(student.status || "Active").toLowerCase() === "active").map(student => (
+                  <option key={student.studentId} value={student.studentId}>{student.studentId} — {student.name}</option>
+                ))}
+              </select>
               <input className="input" style={{flex: "1 1 120px"}} type="date" placeholder="DOA" value={newEnrollment.doa} onChange={e => setNewEnrollment({...newEnrollment, doa: e.target.value})} />
               <input className="input" style={{flex: "1 1 160px"}} placeholder="Course" value={newEnrollment.course} onChange={e => setNewEnrollment({...newEnrollment, course: e.target.value})} />
               <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.status} onChange={e => setNewEnrollment({...newEnrollment, status: e.target.value})}>
@@ -1018,7 +1702,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
           </form>
 
           <div className="tbl-scroll">
-            <table>
+            <table className="mobile-card-stack">
               <thead>
                 <tr>
                   <SortableTh colKey="enrollmentId" label="Enrollment ID" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
@@ -1032,7 +1716,7 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
               </thead>
               <tbody>
                 {sortedEnrollments.length === 0 ? (
-                  <tr>
+                  <tr className="empty-row">
                     <td colSpan="7" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                         <b>No enrollments found matching criteria</b>
@@ -1050,16 +1734,17 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                     return (
                       <tr key={en.id}>
                         {editingEnrollment?.id === en.id ? (
-                          <td colSpan="7">
+                          <td colSpan="7" className="mobile-edit-row">
                             <form onSubmit={handleUpdateEnrollment} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
-                              <input className="input" value={editingEnrollment.enrollmentId} onChange={e=>setEditingEnrollment({...editingEnrollment, enrollmentId: e.target.value})} placeholder="Enrollment ID" />
-                              <input className="input" value={editingEnrollment.studentId} onChange={e=>setEditingEnrollment({...editingEnrollment, studentId: e.target.value})} placeholder="Student ID" />
+                              <input className="input" value={editingEnrollment.enrollmentId} disabled title="Enrollment IDs are permanent because payment history may reference them." placeholder="Enrollment ID" />
+                              <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
                               <input className="input" type="date" value={editingEnrollment.doa} onChange={e=>setEditingEnrollment({...editingEnrollment, doa: e.target.value})} />
                               <input className="input" value={editingEnrollment.course} onChange={e=>setEditingEnrollment({...editingEnrollment, course: e.target.value})} placeholder="Course" />
                               <select className="select" value={editingEnrollment.status} onChange={e=>setEditingEnrollment({...editingEnrollment, status: e.target.value})}>
                                 <option value="Active">Active</option>
                                 <option value="Completed">Completed</option>
                                 <option value="Dropped">Dropped</option>
+                                <option value="Archived">Archived</option>
                               </select>
                               <button type="submit" className="btn primary sm">Save</button>
                               <button type="button" className="btn sm" onClick={()=>setEditingEnrollment(null)}>Cancel</button>
@@ -1067,12 +1752,12 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                           </td>
                         ) : (
                           <>
-                            <td style={{ fontWeight: "600", color: "#1e293b" }}>{en.enrollmentId}</td>
-                            <td>{en.studentId}</td>
-                            <td><strong>{displayName}</strong></td>
-                            <td>{en.doa || "–"}</td>
-                            <td>{en.course || "–"}</td>
-                            <td>
+                            <td data-label="Enrollment ID" style={{ fontWeight: "600", color: "#1e293b" }}>{en.enrollmentId}</td>
+                            <td data-label="Student ID">{en.studentId}</td>
+                            <td data-label="Student Name" data-card-primary><strong>{displayName}</strong></td>
+                            <td data-label="DOA">{en.doa || "–"}</td>
+                            <td data-label="Course">{en.course || "–"}</td>
+                            <td data-label="Status">
                               <span style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1094,10 +1779,10 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
                                 {en.status || 'Active'}
                               </span>
                             </td>
-                            <td>
+                            <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px" }}>
                                 <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
-                                <button className="btn sm danger" onClick={() => handleDeleteEnrollment(en.id)}>Del</button>
+                                <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
                               </div>
                             </td>
                           </>
@@ -1112,6 +1797,193 @@ export default function StudentsSection({ students = [], enrollments = [], loadi
         </div>
       )}
 
+      {/* Smart CSV & Batch Import Validation Modal */}
+      {csvImportModal.open && (
+        <div
+          className="modal-backdrop"
+          style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}
+          onClick={() => !csvImportModal.committing && setCsvImportModal(prev => ({ ...prev, open: false }))}
+        >
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: "820px", width: "100%", maxHeight: "88vh", display: "flex", flexDirection: "column", background: "#fff", borderRadius: "14px", overflow: "hidden" }}>
+            <div className="modal-head" style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)" }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Batch &amp; Student CSV Import (Zero Duplication)</h3>
+                <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--muted)" }}>
+                  Matches existing students by REG (primary) &amp; Phone+Name (secondary), assigns permanent BATCH-XXX IDs, and validates before saving.
+                </p>
+              </div>
+              <button className="btn close-btn" type="button" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>×</button>
+            </div>
+
+            <div className="modal-body" style={{ padding: "16px 20px", overflowY: "auto", display: "grid", gap: "14px" }}>
+              <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                <input
+                  type="file"
+                  id="smart-csv-file-input"
+                  accept=".csv"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    const reader = new FileReader();
+                    reader.onload = ev => parseSmartCsvAndPreview(ev.target.result, f.name);
+                    reader.readAsText(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button type="button" className="btn" onClick={() => document.getElementById("smart-csv-file-input").click()} disabled={csvImportModal.loading || csvImportModal.committing}>
+                  <span className="ic"><Icon name="upload" size={15} /></span> Upload CSV File
+                </button>
+                {csvImportModal.fileName && (
+                  <span style={{ fontSize: "0.84rem", color: "var(--muted)" }}>File: <b>{csvImportModal.fileName}</b></span>
+                )}
+              </div>
+
+              {csvImportModal.loading && (
+                <div style={{ padding: "2rem", textAlign: "center", color: "var(--muted)" }}>Analyzing CSV against existing database records...</div>
+              )}
+
+              {csvImportModal.error && (
+                <div className="banner" role="alert">{csvImportModal.error}</div>
+              )}
+
+              {csvImportModal.preview && (
+                <>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "10px" }}>
+                    {[
+                      { label: "Total CSV Rows", value: csvImportModal.preview.summary.totalRows, bg: "#f8fafc", color: "#0f172a" },
+                      { label: "Existing Students Matched", value: csvImportModal.preview.summary.existingStudentsMatched, bg: "#eff6ff", color: "#1d4ed8" },
+                      { label: "New Students to Create", value: csvImportModal.preview.summary.newStudentsToCreate, bg: "#f0fdf4", color: "#15803d" },
+                      { label: "Duplicates Skipped", value: csvImportModal.preview.summary.duplicateRowsInCsv, bg: "#fffbeb", color: "#b45309" },
+                      { label: "Conflicts / Uncertain", value: csvImportModal.preview.summary.conflictingRows, bg: "#fef2f2", color: "#b91c1c" },
+                      { label: "Existing Batches Reused", value: csvImportModal.preview.summary.existingBatchesReused, bg: "#f5f3ff", color: "#6d28d9" },
+                      { label: "New Batches (BATCH-XXX)", value: csvImportModal.preview.summary.newBatchesToCreate, bg: "#ecfeff", color: "#0e7490" }
+                    ].map(stat => (
+                      <div key={stat.label} style={{ padding: "10px 12px", borderRadius: "8px", background: stat.bg, border: "1px solid #e2e8f0" }}>
+                        <div style={{ fontSize: "0.75rem", color: "#64748b" }}>{stat.label}</div>
+                        <div style={{ fontSize: "1.3rem", fontWeight: 700, color: stat.color }}>{stat.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div>
+                    <h4 style={{ margin: "0 0 8px", fontSize: "0.92rem" }}>
+                      Student Match Preview ({csvImportModal.preview.rows?.length || 0} rows)
+                    </h4>
+                    <div style={{ maxHeight: "320px", overflow: "auto", border: "1px solid var(--line)", borderRadius: "8px" }}>
+                      <table className="table" style={{ width: "100%", minWidth: "720px", fontSize: "0.8rem" }}>
+                        <thead>
+                          <tr>
+                            <th>REG</th>
+                            <th>Student</th>
+                            <th>Course</th>
+                            <th>Timing</th>
+                            <th>Faculty</th>
+                            <th>Match / Result</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(csvImportModal.preview.rows || []).map((row, index) => {
+                            const isConflict = row.action === "conflict";
+                            const isDuplicate = row.action === "duplicate_csv";
+                            const isNewStudent = row.action === "new_student";
+                            const result = isConflict
+                              ? "Conflict — skipped"
+                              : isDuplicate
+                                ? "Duplicate CSV row — skipped"
+                                : isNewStudent
+                                  ? "New student + enrollment"
+                                  : row.action === "existing_student_new_enrollment"
+                                    ? row.matchMethod === "CSV+NAME+PHONE"
+                                      ? "Same CSV identity + new enrollment"
+                                      : "Matched student + new enrollment"
+                                    : "Matched existing enrollment";
+                            const match = row.matchMethod || (isNewStudent ? "No existing student" : "No match data");
+                            return (
+                              <tr key={`${row.rowNumber || index}-${row.reg || ""}`}>
+                                <td>{row.reg || "Not provided"}</td>
+                                <td>{row.name || "Not provided"}</td>
+                                <td>{row.course || "Not provided"}</td>
+                                <td>{row.time || "Not provided"}</td>
+                                <td>{row.faculty || "Not assigned"}</td>
+                                <td style={{ color: isConflict ? "#b91c1c" : isDuplicate ? "#92400e" : "#334155" }}>
+                                  <b>{result}</b>
+                                  <small style={{ display: "block", marginTop: "3px", color: "var(--muted)" }}>
+                                    {row.reason || match}
+                                  </small>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {csvImportModal.preview.conflicts?.length > 0 && (
+                    <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "12px" }}>
+                      <b style={{ color: "#b91c1c", fontSize: "0.86rem" }}>Conflicting / Uncertain Rows (Will Be Skipped Safely):</b>
+                      <ul style={{ margin: "6px 0 0", paddingLeft: "18px", fontSize: "0.82rem", color: "#7f1d1d" }}>
+                        {csvImportModal.preview.conflicts.slice(0, 15).map((c, idx) => (
+                          <li key={idx}>Row {c.rowNumber} ({c.reg || "No REG"} · {c.name}): {c.reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {csvImportModal.preview.batchesPreview?.length > 0 && (
+                    <div>
+                      <h4 style={{ margin: "0 0 8px", fontSize: "0.92rem" }}>Batches Summary ({csvImportModal.preview.batchesPreview.length} Distinct Batches)</h4>
+                      <div style={{ maxHeight: "240px", overflowY: "auto", border: "1px solid var(--line)", borderRadius: "8px" }}>
+                        <table className="table" style={{ width: "100%", fontSize: "0.82rem" }}>
+                          <thead>
+                            <tr>
+                              <th>Batch ID</th>
+                              <th>Course</th>
+                              <th>Timing</th>
+                              <th>Faculty</th>
+                              <th>Students</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {csvImportModal.preview.batchesPreview.map((b, i) => (
+                              <tr key={i}>
+                                <td><b>{b.batchCode}</b></td>
+                                <td>{b.courseName}</td>
+                                <td>{b.batchTime}</td>
+                                <td>{b.facultyName}</td>
+                                <td>{b.studentCount}</td>
+                                <td>
+                                  <span className="pill" style={{ background: b.isNew ? "#dcfce7" : "#eff6ff", color: b.isNew ? "#15803d" : "#1d4ed8" }}>
+                                    {b.isNew ? "New Batch" : "Reuse Existing"}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="modal-footer" style={{ padding: "12px 20px", borderTop: "1px solid var(--line)", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <button type="button" className="btn" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>Cancel</button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!csvImportModal.preview || csvImportModal.loading || csvImportModal.committing}
+                onClick={handleCommitCsvImport}
+              >
+                {csvImportModal.committing ? "Importing Safely..." : "Confirm & Save Import"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

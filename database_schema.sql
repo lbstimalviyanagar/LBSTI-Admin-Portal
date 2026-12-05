@@ -85,6 +85,40 @@ CREATE TABLE IF NOT EXISTS `receipts` (
     ON DELETE CASCADE ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `expense_categories` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(120) NOT NULL,
+  `is_default` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_expense_categories_name` (`name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `expenses` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `title` VARCHAR(190) NOT NULL,
+  `category_id` BIGINT UNSIGNED NOT NULL,
+  `amount` DECIMAL(12,2) NOT NULL,
+  `expense_date` DATE NOT NULL,
+  `payment_method` VARCHAR(40) NOT NULL,
+  `payment_status` VARCHAR(16) NOT NULL,
+  `vendor_name` VARCHAR(190) NOT NULL,
+  `description` TEXT DEFAULT NULL,
+  `receipt_data` LONGBLOB DEFAULT NULL,
+  `receipt_mime` VARCHAR(80) DEFAULT NULL,
+  `receipt_name` VARCHAR(255) DEFAULT NULL,
+  `created_by` VARCHAR(190) NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_expenses_date` (`expense_date`, `id`),
+  KEY `idx_expenses_category` (`category_id`, `expense_date`),
+  KEY `idx_expenses_status` (`payment_status`, `expense_date`),
+  CONSTRAINT `fk_expenses_category`
+    FOREIGN KEY (`category_id`) REFERENCES `expense_categories` (`id`)
+    ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Students are confirmed/enrolled enquiry records in this portal, not a second copy.
 CREATE OR REPLACE VIEW `students` AS
 SELECT
@@ -93,18 +127,42 @@ SELECT
 FROM `enquiries`
 WHERE LOWER(`status`) IN ('confirmed', 'enrolled', 'admitted');
 
--- Module 1: Staff Attendance
+-- Module 1: Staff Attendance & Admin Attendance Management
 CREATE TABLE IF NOT EXISTS `staff_attendance` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `staff_id` BIGINT UNSIGNED NOT NULL,
   `date` DATE NOT NULL,
-  `clock_in` DATETIME NOT NULL,
+  `clock_in` DATETIME DEFAULT NULL,
   `clock_out` DATETIME DEFAULT NULL,
   `total_hours` DECIMAL(5,2) DEFAULT 0.00,
-  `status` ENUM('Present', 'Absent', 'Half Day', 'Leave') DEFAULT 'Present',
+  `status` VARCHAR(50) DEFAULT 'Present',
+  `leave_type` VARCHAR(80) DEFAULT NULL,
+  `is_admin_modified` TINYINT(1) DEFAULT 0,
+  `last_modified_by` VARCHAR(150) NULL DEFAULT NULL,
+  `last_modified_at` DATETIME NULL DEFAULT NULL,
+  `modification_reason` TEXT NULL DEFAULT NULL,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
+  KEY `idx_staff_date` (`staff_id`, `date`),
   FOREIGN KEY (`staff_id`) REFERENCES `portal_users`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Staff Attendance Modification Audit Logs
+CREATE TABLE IF NOT EXISTS `staff_attendance_audit_logs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `attendance_id` BIGINT UNSIGNED NOT NULL,
+  `staff_id` BIGINT UNSIGNED NOT NULL,
+  `admin_id` BIGINT UNSIGNED NOT NULL,
+  `admin_name` VARCHAR(150) NOT NULL,
+  `action` VARCHAR(50) NOT NULL DEFAULT 'UPDATE',
+  `previous_data` JSON DEFAULT NULL,
+  `updated_data` JSON DEFAULT NULL,
+  `reason` TEXT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_audit_attendance` (`attendance_id`),
+  KEY `idx_audit_staff` (`staff_id`),
+  KEY `idx_audit_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Module 2: Staff & Student Task Management with Deadline Tracking & Notifications
@@ -154,15 +212,123 @@ CREATE TABLE IF NOT EXISTS `task_notifications` (
 -- Module 3: Daily Batch Management
 CREATE TABLE IF NOT EXISTS `institute_batches` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `batch_name` VARCHAR(255) DEFAULT NULL,
   `batch_time` VARCHAR(100) NOT NULL,
   `instructor_id` BIGINT UNSIGNED DEFAULT NULL,
   `course_name` VARCHAR(255) NOT NULL,
   `topic` VARCHAR(255) DEFAULT NULL,
   `student_count` INT DEFAULT 0,
-  `status` ENUM('Upcoming', 'Ongoing', 'Completed') DEFAULT 'Upcoming',
+  `students` TEXT DEFAULT NULL,
+  `status` VARCHAR(50) DEFAULT 'Upcoming',
   `date` DATE NOT NULL,
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
+  KEY `idx_batch_time` (`batch_time`),
+  KEY `idx_instructor` (`instructor_id`),
+  KEY `idx_course` (`course_name`(100)),
   FOREIGN KEY (`instructor_id`) REFERENCES `portal_users`(`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- Module 4: Course Content & Catalog Management
+ALTER TABLE `enquiries` ADD COLUMN IF NOT EXISTS `inquiry_date` DATE DEFAULT NULL AFTER `assigned_to`;
+
+CREATE TABLE IF NOT EXISTS `courses` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(190) NOT NULL,
+  `code` VARCHAR(50) DEFAULT NULL,
+  `category` VARCHAR(100) DEFAULT 'General',
+  `duration` VARCHAR(100) DEFAULT '3 Months',
+  `description` TEXT DEFAULT NULL,
+  `is_active` TINYINT(1) DEFAULT 1,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_courses_name` (`name`),
+  KEY `idx_courses_category` (`category`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `course_content` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `course_id` BIGINT UNSIGNED NOT NULL,
+  `module_no` INT DEFAULT 1,
+  `title` VARCHAR(255) NOT NULL,
+  `topic` VARCHAR(255) DEFAULT NULL,
+  `content` TEXT DEFAULT NULL,
+  `order_index` INT DEFAULT 1,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_content_course` (`course_id`),
+  CONSTRAINT `fk_content_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `course_syllabus` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `course_id` BIGINT UNSIGNED NOT NULL,
+  `title` VARCHAR(255) NOT NULL,
+  `version` VARCHAR(50) DEFAULT '1.0',
+  `document_url` VARCHAR(500) DEFAULT NULL,
+  `description` TEXT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_syllabus_course` (`course_id`),
+  CONSTRAINT `fk_syllabus_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `course_notes` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `course_id` BIGINT UNSIGNED NOT NULL,
+  `title` VARCHAR(255) NOT NULL,
+  `topic` VARCHAR(255) DEFAULT NULL,
+  `content` TEXT DEFAULT NULL,
+  `attachment_url` VARCHAR(500) DEFAULT NULL,
+  `file_type` VARCHAR(50) DEFAULT 'pdf',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_notes_course` (`course_id`),
+  CONSTRAINT `fk_notes_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Module 5: Student Daily Attendance Management
+CREATE TABLE IF NOT EXISTS `student_attendance` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `student_id` VARCHAR(50) NOT NULL,
+  `batch_id` BIGINT UNSIGNED DEFAULT NULL,
+  `batch_name` VARCHAR(255) DEFAULT NULL,
+  `student_name` VARCHAR(190) NOT NULL,
+  `course` VARCHAR(255) DEFAULT NULL,
+  `batch_time` VARCHAR(100) DEFAULT NULL,
+  `date` DATE NOT NULL,
+  `status` ENUM('Present', 'Absent', 'Leave') NOT NULL DEFAULT 'Present',
+  `remarks` TEXT DEFAULT NULL,
+  `recorded_by` VARCHAR(190) DEFAULT 'Admin',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_student_date_batch` (`student_id`, `date`, `batch_id`),
+  KEY `idx_student_att_date` (`date`),
+  KEY `idx_student_att_student` (`student_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Module 6: Social Media Marketing & Content Planner
+CREATE TABLE IF NOT EXISTS `social_media_planner` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `title` VARCHAR(255) NOT NULL,
+  `platform` ENUM('Instagram', 'Facebook', 'YouTube', 'LinkedIn', 'X', 'Website', 'Other') NOT NULL DEFAULT 'Instagram',
+  `caption` TEXT NOT NULL,
+  `hashtags` TEXT DEFAULT NULL,
+  `media_url` VARCHAR(500) DEFAULT NULL,
+  `cta` VARCHAR(255) DEFAULT NULL,
+  `scheduled_at` DATETIME DEFAULT NULL,
+  `status` ENUM('Draft', 'Scheduled', 'Published', 'Archived') NOT NULL DEFAULT 'Draft',
+  `notes` TEXT DEFAULT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_social_scheduled` (`scheduled_at`),
+  KEY `idx_social_platform_status` (`platform`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

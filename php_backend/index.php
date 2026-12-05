@@ -34,35 +34,64 @@ set_exception_handler(function($e) {
 
 require 'config.php';
 require 'JwtHandler.php';
-
-// Self-healing schema migration: ensure menu_permissions column exists
-try {
-    $colCheck = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'menu_permissions'");
-    if (!$colCheck || $colCheck->rowCount() === 0) {
-        $pdo->exec("ALTER TABLE `portal_users` ADD COLUMN `menu_permissions` TEXT DEFAULT NULL AFTER `role`");
-    }
-} catch (Exception $e) {
-    try {
-        $pdo->exec("ALTER TABLE `portal_users` ADD COLUMN `menu_permissions` TEXT DEFAULT NULL AFTER `role`");
-    } catch (Exception $e2) {}
-}
-
-try {
-    $pdo->exec("ALTER TABLE `portal_users` MODIFY COLUMN `role` VARCHAR(50) NOT NULL DEFAULT 'counselor'");
-} catch (Exception $e3) {}
+require_once 'migrations.php';
+runDatabaseMigrations($pdo);
 
 $route = isset($_GET['route']) ? $_GET['route'] : '';
 $method = $_SERVER['REQUEST_METHOD'];
 $body = json_decode(file_get_contents('php://input'), true);
 
 function requireAuth($secret) {
+    global $pdo;
     $user = JwtHandler::getAuthUser($secret);
     if (!$user) {
         http_response_code(401);
         echo json_encode(["message" => "Unauthorized"]);
         exit();
     }
+
+    $stmt = $pdo->prepare("SELECT id, username, full_name, role, is_active FROM portal_users WHERE id = ?");
+    $stmt->execute([(int)($user['sub'] ?? 0)]);
+    $account = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$account || (int)$account['is_active'] !== 1) {
+        http_response_code(401);
+        echo json_encode(["message" => "This account is unavailable. Please contact an administrator."]);
+        exit();
+    }
+
+    $user['username'] = $account['username'];
+    $user['name'] = $account['full_name'];
+    $user['role'] = strtolower(trim($account['role']));
+    $user['is_active'] = (int)$account['is_active'];
     return $user;
+}
+
+function resolveMenuPermissions($dbUser) {
+    $role = strtolower(trim($dbUser['role'] ?? ''));
+    $permissions = [];
+    $permissionsConfigured = isset($dbUser['menu_permissions'])
+        && trim((string)$dbUser['menu_permissions']) !== '';
+    if ($permissionsConfigured) {
+        $decoded = json_decode($dbUser['menu_permissions'], true);
+        if (is_array($decoded)) {
+            $permissions = $decoded;
+        } else {
+            error_log("Invalid menu_permissions JSON for portal user " . (int)$dbUser['id']);
+        }
+    } else {
+        if ($role === 'teacher' || $role === 'faculty') {
+            $permissions = ['attendance', 'student_attendance', 'batches', 'tasks', 'course_content'];
+        } elseif (in_array($role, ['counselor', 'receptionist', 'user', 'staff'], true)) {
+            $permissions = ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'];
+        }
+    }
+    return $permissions;
+}
+
+function getPermissionUser($user, $pdo) {
+    $stmt = $pdo->prepare("SELECT * FROM portal_users WHERE id = ?");
+    $stmt->execute([(int)($user['sub'] ?? 0)]);
+    return $stmt->fetch(PDO::FETCH_ASSOC);
 }
 
 function requireMenuPermission($user, $requiredMenu, $pdo) {
@@ -70,41 +99,45 @@ function requireMenuPermission($user, $requiredMenu, $pdo) {
         return;
     }
 
-    $stmt = $pdo->prepare("SELECT * FROM portal_users WHERE id = ?");
-    $stmt->execute([$user['sub']]);
-    $dbUser = $stmt->fetch();
-
+    $dbUser = getPermissionUser($user, $pdo);
     if (!$dbUser) {
         http_response_code(403);
         echo json_encode(["message" => "Access denied. User account not found."]);
         exit();
     }
 
-    if (strtolower($dbUser['role']) === 'admin') {
-        return;
+    $role = strtolower(trim($dbUser['role'] ?? ''));
+    if ($role === 'admin') return;
+    if ($role === 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "Student accounts can only access their own student portal."]);
+        exit();
     }
 
-    $permissions = [];
-    if (!empty($dbUser['menu_permissions'])) {
-        $decoded = json_decode($dbUser['menu_permissions'], true);
-        if (is_array($decoded)) {
-            $permissions = $decoded;
-        }
-    }
-
-    if (empty($permissions)) {
-        if ($dbUser['role'] === 'teacher') {
-            $permissions = ['attendance', 'batches', 'tasks'];
-        } else {
-            $permissions = ['enquiries', 'payments', 'students', 'attendance', 'tasks', 'batches'];
-        }
-    }
-
+    $permissions = resolveMenuPermissions($dbUser);
     if (!in_array($requiredMenu, $permissions, true)) {
         http_response_code(403);
         echo json_encode([
             "message" => "Forbidden: You do not have permission to access the '{$requiredMenu}' resource."
         ]);
+        exit();
+    }
+}
+
+function requireAnyMenuPermission($user, $requiredMenus, $pdo) {
+    if (strtolower($user['role'] ?? '') === 'admin') return;
+    $dbUser = getPermissionUser($user, $pdo);
+    if (!$dbUser) {
+        http_response_code(403);
+        echo json_encode(["message" => "Access denied. User account not found."]);
+        exit();
+    }
+
+    $role = strtolower(trim($dbUser['role'] ?? ''));
+    $permissions = $role === 'admin' ? $requiredMenus : resolveMenuPermissions($dbUser);
+    if ($role === 'student' || !array_intersect($requiredMenus, $permissions)) {
+        http_response_code(403);
+        echo json_encode(["message" => "Forbidden: This resource requires student or payment access."]);
         exit();
     }
 }
@@ -122,16 +155,28 @@ if ($route === 'auth/login') {
         $user['role'] = $dbUser['role'];
         $user['profilePhotoUrl'] = $dbUser['profile_photo'] ?? null;
         
+        $permissionsConfigured = isset($dbUser['menu_permissions'])
+            && trim((string)$dbUser['menu_permissions']) !== '';
         $permissions = [];
-        if (!empty($dbUser['menu_permissions'])) {
+        if ($permissionsConfigured) {
             $decoded = json_decode($dbUser['menu_permissions'], true);
             if (is_array($decoded)) {
                 $permissions = $decoded;
+            } else {
+                error_log("Invalid menu_permissions JSON for portal user " . (int)$dbUser['id']);
             }
         }
         $user['menuPermissions'] = $permissions;
+        $user['menuPermissionsConfigured'] = $permissionsConfigured;
+        $linkStmt = $pdo->prepare("SELECT student_id FROM student_portal_links WHERE portal_user_id = ?");
+        $linkStmt->execute([(int)$user['sub']]);
+        $user['studentId'] = $linkStmt->fetchColumn() ?: null;
     }
     echo json_encode(["ok" => true, "user" => $user]);
+} elseif ($route === 'admin/backup-db' && $method === 'GET') {
+    require 'controllers/BackupController.php';
+    $user = requireAuth($authSecret);
+    exportDatabaseBackup($pdo, $user);
 } elseif (strpos($route, 'enquiries') === 0) {
     require 'controllers/EnquiryController.php';
     $user = requireAuth($authSecret);
@@ -141,7 +186,9 @@ if ($route === 'auth/login') {
     $id = isset($parts[1]) && $parts[1] !== '' ? $parts[1] : (isset($_GET['id']) ? $_GET['id'] : null);
     $subAction = isset($parts[2]) && $parts[2] !== '' ? $parts[2] : (isset($_GET['resource']) ? $_GET['resource'] : null);
     
-    if ($id === 'bulk' && $method === 'POST') {
+    if ($id === 'check-phone' && $method === 'GET') {
+        checkPhone($pdo, $_GET['phone'] ?? '');
+    } elseif ($id === 'bulk' && $method === 'POST') {
         bulkCreateEnquiries($pdo, $body);
     } elseif ($id && $subAction === 'confirm' && $method === 'POST') {
         confirmEnquiry($pdo, $id, $user);
@@ -171,7 +218,7 @@ if ($route === 'auth/login') {
 } elseif (strpos($route, 'users') === 0) {
     require 'controllers/UserController.php';
     $user = requireAuth($authSecret);
-    if ($user['role'] !== 'admin') {
+    if (strtolower($user['role'] ?? '') !== 'admin') {
         http_response_code(403);
         die(json_encode(["message" => "Forbidden"]));
     }
@@ -181,8 +228,8 @@ if ($route === 'auth/login') {
     
     if ($method === 'GET') getUsers($pdo);
     elseif ($method === 'POST') createUser($pdo, $body);
-    elseif ($method === 'PUT' || $method === 'PATCH') updateUser($pdo, $id, $body);
-    elseif ($method === 'DELETE') deleteUser($pdo, $id);
+    elseif ($method === 'PUT' || $method === 'PATCH') updateUser($pdo, $id, $body, $user);
+    elseif ($method === 'DELETE') deleteUser($pdo, $id, $user);
 } elseif (strpos($route, 'fees') === 0) {
     require 'controllers/FeeController.php';
     $user = requireAuth($authSecret);
@@ -204,14 +251,89 @@ if ($route === 'auth/login') {
     $id = isset($parts[1]) ? $parts[1] : null;
     
     if ($method === 'GET') getReceipt($pdo, $id);
+    elseif ($method === 'POST') issueReceipt($pdo, $body);
 
+} elseif (strpos($route, 'expenses') === 0) {
+    require 'controllers/ExpenseController.php';
+    $user = requireAuth($authSecret);
+    if (strtolower($user['role'] ?? '') !== 'admin') {
+        http_response_code(403);
+        echo json_encode(["message" => "Access denied. Expense management is limited to administrators."]);
+        exit();
+    }
+
+    ensureExpenseTables($pdo);
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $isCategoryRoute = isset($parts[1]) && $parts[1] === 'categories';
+    $idPart = $isCategoryRoute ? ($parts[2] ?? null) : ($parts[1] ?? null);
+    $id = validExpenseId($idPart);
+
+    if ($isCategoryRoute && count($parts) === 2 && $method === 'GET') {
+        getExpenseCategories($pdo);
+    } elseif ($isCategoryRoute && count($parts) === 2 && $method === 'POST') {
+        createExpenseCategory($pdo, is_array($body) ? $body : []);
+    } elseif ($isCategoryRoute && count($parts) === 3 && $id !== null && ($method === 'PUT' || $method === 'PATCH')) {
+        updateExpenseCategory($pdo, $id, is_array($body) ? $body : []);
+    } elseif ($isCategoryRoute && count($parts) === 3 && $id !== null && $method === 'DELETE') {
+        deleteExpenseCategory($pdo, $id);
+    } elseif (!$isCategoryRoute && count($parts) === 1 && $method === 'GET') {
+        getExpenses($pdo);
+    } elseif (!$isCategoryRoute && count($parts) === 1 && $method === 'POST') {
+        createExpense($pdo, $body, $user);
+    } elseif (!$isCategoryRoute && count($parts) === 2 && $id !== null && $method === 'GET') {
+        getExpenses($pdo, $id);
+    } elseif (!$isCategoryRoute && count($parts) === 2 && $id !== null && ($method === 'PUT' || $method === 'PATCH')) {
+        updateExpense($pdo, $id, is_array($body) ? $body : []);
+    } elseif (!$isCategoryRoute && count($parts) === 2 && $id !== null && $method === 'DELETE') {
+        deleteExpense($pdo, $id);
+    } elseif (!$isCategoryRoute && count($parts) === 3 && $parts[2] === 'receipt' && $id !== null && $method === 'GET') {
+        getExpenseReceipt($pdo, $id);
+    } else {
+        http_response_code(404);
+        echo json_encode(["message" => "Expense endpoint not found."]);
+    }
+} elseif ($route === "student-portal") {
+    require "controllers/StudentPortalController.php";
+    $user = requireAuth($authSecret);
+    if (strtolower($user['role'] ?? '') !== 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "This endpoint is reserved for linked student accounts."]);
+        exit();
+    }
+    if ($method === 'GET') getStudentPortalData($pdo, $user);
+    else {
+        http_response_code(405);
+        echo json_encode(["message" => "Method not allowed"]);
+    }
 } elseif (strpos($route, "students") === 0) {
     require "controllers/StudentController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'students', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
+    if ($id === "import-csv" && $method === "POST") {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can import student CSV data."]);
+        } else {
+            require "controllers/CsvImportController.php";
+            $sub = $parts[2] ?? 'preview';
+            if ($sub === "commit") {
+                commitCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+            } else {
+                previewCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+            }
+        }
+    }
+    elseif ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
+    elseif (count($parts) === 3 && $parts[2] === "batch-assignment" && ($method === "PUT" || $method === "PATCH")) {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can change student batch assignments."]);
+        } else {
+            updateStudentBatchAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+        }
+    }
     elseif ($method === "GET") getStudents($pdo);
     elseif ($method === "POST") createStudent($pdo, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateStudent($pdo, $id, $body);
@@ -220,9 +342,23 @@ if ($route === 'auth/login') {
     require "controllers/EnrollmentController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'students', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($id === "bulk" && $method === "POST") bulkCreateEnrollments($pdo, $body);
+    if ($id === "batch-assignments" && ($parts[2] ?? null) === "import" && $method === "POST") {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can import enrollment schedule assignments."]);
+        } else {
+            importEnrollmentScheduleAssignments($pdo, is_array($body) ? $body : [], $user);
+        }
+    } elseif (isset($parts[2]) && $parts[2] === "schedule-assignment" && is_numeric($id) && ($method === "PUT" || $method === "PATCH")) {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            echo json_encode(["message" => "Only administrators can change enrollment schedule assignments."]);
+        } else {
+            updateEnrollmentScheduleAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+        }
+    } elseif ($id === "bulk" && $method === "POST") bulkCreateEnrollments($pdo, $body);
     elseif ($method === "GET") getEnrollments($pdo);
     elseif ($method === "POST") createEnrollment($pdo, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateEnrollment($pdo, $id, $body);
@@ -233,10 +369,37 @@ if ($route === 'auth/login') {
     requireMenuPermission($user, 'attendance', $pdo);
     $parts = explode("/", $route);
     $action = isset($parts[1]) ? $parts[1] : null;
-    if ($method === "GET" && ($action === "options" || $action === "filters")) getAttendanceFilterOptions($pdo, $user);
-    elseif ($method === "GET") getAttendance($pdo, $user);
-    elseif ($method === "POST" && $action === "clock-in") clockIn($pdo, $user);
-    elseif ($method === "PUT" && $action === "clock-out") clockOut($pdo, $user, $body);
+    $subAction = isset($parts[2]) ? $parts[2] : null;
+
+    if ($method === "GET" && ($action === "options" || $action === "filters")) {
+        getAttendanceFilterOptions($pdo, $user);
+    } elseif ($method === "GET" && $action === "audit-logs") {
+        getAttendanceAuditLogs($pdo, $user, $subAction);
+    } elseif ($action === "leave-requests" && $method === "GET") {
+        getStaffLeaveRequests($pdo, $user);
+    } elseif ($action === "leave-requests" && $method === "POST" && $subAction === null) {
+        submitStaffLeaveRequest($pdo, $user, is_array($body) ? $body : []);
+    } elseif ($action === "leave-requests" && $method === "POST" && is_numeric($subAction) && ($parts[3] ?? null) === "review") {
+        reviewStaffLeaveRequest($pdo, $user, $subAction, is_array($body) ? $body : []);
+    } elseif ($method === "POST" && $action === "assign-leave") {
+        assignStaffLeave($pdo, $user, is_array($body) ? $body : []);
+    } elseif ($method === "GET") {
+        getAttendance($pdo, $user);
+    } elseif ($method === "POST" && $action === "clock-in") {
+        clockIn($pdo, $user);
+    } elseif ($method === "PUT" && $action === "clock-out") {
+        clockOut($pdo, $user, $body);
+    } elseif ($method === "POST" && $action === "leave") {
+        markStaffLeave($pdo, $user, $body);
+    } elseif ($method === "POST" && ($action === "admin-record" || $action === "record")) {
+        adminAddAttendance($pdo, $user, $body);
+    } elseif (($method === "PUT" || $method === "PATCH") && ($action === "admin-update" || is_numeric($action))) {
+        $targetId = is_numeric($action) ? $action : $subAction;
+        adminUpdateAttendance($pdo, $targetId, $user, $body);
+    } else {
+        http_response_code(404);
+        echo json_encode(["message" => "Attendance endpoint not found."]);
+    }
 } elseif (strpos($route, "tasks") === 0) {
     require "controllers/TaskController.php";
     $user = requireAuth($authSecret);
@@ -256,33 +419,123 @@ if ($route === 'auth/login') {
     require "controllers/BatchController.php";
     $user = requireAuth($authSecret);
     requireMenuPermission($user, 'batches', $pdo);
-    $parts = explode("/", $route);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
+    $sub = isset($parts[2]) ? $parts[2] : null;
     if ($method === "GET" && ($id === "options" || $id === "filters")) getBatchFilterOptions($pdo);
+    elseif ($method === "GET" && $id && $sub === "students") getBatchStudents($pdo, $id);
     elseif ($method === "GET") getBatches($pdo);
     elseif ($method === "POST") createBatch($pdo, $user, $body);
     elseif ($method === "PUT" || $method === "PATCH") updateBatch($pdo, $user, $id, $body);
     elseif ($method === "DELETE") deleteBatch($pdo, $user, $id);
+} elseif (strpos($route, "courses") === 0) {
+    require "controllers/CourseContentController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'course_content', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET") getCourses($pdo);
+    elseif ($method === "POST") createCourse($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateCourse($pdo, $id, $body);
+    elseif ($method === "DELETE") deleteCourse($pdo, $id);
+} elseif (strpos($route, "course-resources") === 0) {
+    require "controllers/CourseContentController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'course_content', $pdo);
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
+    $resourceId = isset($parts[1]) && is_numeric($parts[1]) ? (int)$parts[1] : null;
+    if ($method === "GET" && !$resourceId) getCourseResources($pdo);
+    elseif ($method === "POST" && ($parts[1] ?? null) === "upload") uploadCourseResource($pdo, $user);
+    elseif ($method === "GET" && $resourceId && ($parts[2] ?? null) === "file") getCourseResourceFile($pdo, $resourceId);
+    elseif ($method === "DELETE" && $resourceId) deleteCourseResource($pdo, $user, $resourceId);
+    else {
+        http_response_code(404);
+        echo json_encode(["message" => "Course material endpoint not found."]);
+    }
+} elseif (strpos($route, "course-content") === 0) {
+    require "controllers/CourseContentController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'course_content', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET") getCourseContent($pdo);
+    elseif ($method === "POST") createCourseContent($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateCourseContent($pdo, $id, $body);
+    elseif ($method === "DELETE") deleteCourseContent($pdo, $id);
+} elseif (strpos($route, "course-syllabus") === 0) {
+    require "controllers/CourseContentController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'course_content', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET") getCourseSyllabus($pdo);
+    elseif ($method === "POST") createCourseSyllabus($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateCourseSyllabus($pdo, $id, $body);
+    elseif ($method === "DELETE") deleteCourseSyllabus($pdo, $id);
+} elseif (strpos($route, "course-notes") === 0) {
+    require "controllers/CourseContentController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'course_content', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET") getCourseNotes($pdo);
+    elseif ($method === "POST") createCourseNotes($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateCourseNotes($pdo, $id, $body);
+    elseif ($method === "DELETE") deleteCourseNotes($pdo, $id);
+} elseif (strpos($route, "student-attendance") === 0) {
+    require "controllers/StudentAttendanceController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'student_attendance', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET" && $id === "roster") getStudentAttendanceRoster($pdo);
+    elseif ($method === "GET" && $id === "history") getStudentAttendanceHistory($pdo);
+    elseif ($method === "GET" && $id === "summary") getStudentAttendanceSummary($pdo);
+    elseif ($method === "GET") getStudentAttendance($pdo);
+    elseif ($method === "POST") recordStudentAttendance($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateStudentAttendance($pdo, $id, $body);
+} elseif (strpos($route, "social-planner") === 0) {
+    require "controllers/SocialPlannerController.php";
+    $user = requireAuth($authSecret);
+    requireMenuPermission($user, 'social_planner', $pdo);
+    $parts = explode("/", $route);
+    $id = isset($parts[1]) ? $parts[1] : null;
+    if ($method === "GET") getSocialPosts($pdo);
+    elseif ($method === "POST") createSocialPost($pdo, $body, $user);
+    elseif ($method === "PUT" || $method === "PATCH") updateSocialPost($pdo, $id, $body);
+    elseif ($method === "DELETE") deleteSocialPost($pdo, $id);
+} elseif (strpos($route, "calendar") === 0) {
+    require "controllers/CalendarController.php";
+    $user = requireAuth($authSecret);
+    if (strtolower(trim($user['role'] ?? '')) === 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "The staff calendar is not available to student accounts."]);
+        exit();
+    }
+    $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
+    $id = $parts[1] ?? null;
+
+    if ($method === "GET" && $id === "updates") getCalendarEventUpdates($pdo);
+    elseif ($method === "GET" && ($id === null || $id === "")) getCalendarEvents($pdo);
+    elseif ($method === "POST" && ($id === null || $id === "")) createCalendarEvent($pdo, $user, is_array($body) ? $body : []);
+    elseif (($method === "PUT" || $method === "PATCH") && is_numeric($id)) updateCalendarEvent($pdo, $user, $id, is_array($body) ? $body : []);
+    elseif ($method === "DELETE" && is_numeric($id)) deleteCalendarEvent($pdo, $user, $id);
+    else {
+        http_response_code(404);
+        echo json_encode(["message" => "Calendar endpoint not found."]);
+    }
 } elseif ($route === "search-students") {
     require_once 'controllers/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
 
     $user = requireAuth($authSecret);
-
-    // Allow staff with 'students' OR 'payments' permission, or admin
-    if (isset($user['role']) && strtolower($user['role']) !== 'admin') {
-        $stmtPerm = $pdo->prepare("SELECT menu_permissions, role FROM portal_users WHERE id = ?");
-        $stmtPerm->execute([$user['sub']]);
-        $dbU = $stmtPerm->fetch();
-        if ($dbU && strtolower($dbU['role']) !== 'admin') {
-            $perms = !empty($dbU['menu_permissions']) ? json_decode($dbU['menu_permissions'], true) : [];
-            if (!empty($perms) && !in_array('students', $perms, true) && !in_array('payments', $perms, true)) {
-                http_response_code(403);
-                echo json_encode(["message" => "Access denied. Requires students or payments permission."]);
-                exit();
-            }
-        }
+    if (strtolower($user['role'] ?? '') === 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "Student accounts can only access their own student portal."]);
+        exit();
     }
+
+    requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
 
     $q = isset($_GET['q']) ? trim($_GET['q']) : '';
     if (strlen($q) < 1) {
