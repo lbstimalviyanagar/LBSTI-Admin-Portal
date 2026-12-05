@@ -258,6 +258,26 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return counts;
   }, [enrollments]);
 
+  const currentMonthEnrollments = useMemo(() => {
+    const curMonthRange = rangeOf("month");
+    return enrollments.filter(enrollment => {
+      const date = parseDate(enrollment.doa) || parseDate(enrollment.createdAt);
+      return date && (!curMonthRange.start || date >= curMonthRange.start) &&
+        (!curMonthRange.end || date < curMonthRange.end);
+    });
+  }, [enrollments]);
+
+  const currentMonthStatusCounts = useMemo(() => {
+    const counts = { active: 0, dropped: 0, completed: 0 };
+    currentMonthEnrollments.forEach(enrollment => {
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
+      if (status === "active") counts.active += 1;
+      else if (status === "dropped") counts.dropped += 1;
+      else if (status === "completed") counts.completed += 1;
+    });
+    return counts;
+  }, [currentMonthEnrollments]);
+
   const summaryEnrollments = useMemo(() => {
     const dateRange = rangeOf(summaryDateRange, summaryCustomFrom, summaryCustomTo);
     if (!dateRange.start && !dateRange.end) return enrollments;
@@ -292,7 +312,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       if (!studentId) return;
       ids.enrolled.add(studentId);
     });
-    enrollments.forEach(enrollment => {
+    currentMonthEnrollments.forEach(enrollment => {
       const studentId = String(enrollment.studentId || "").trim().toLowerCase();
       if (!studentId) return;
       const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
@@ -300,7 +320,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       if (status === "completed") ids.completed.add(studentId);
     });
     return ids;
-  }, [students, summaryEnrollments, enrollments]);
+  }, [students, summaryEnrollments, currentMonthEnrollments]);
 
   // Filtered students for Students List tab
   const filteredStudents = useMemo(() => {
@@ -994,28 +1014,28 @@ export default function StudentsSection({ students = [], enrollments = [], user,
             <button
               className="card stat kpi-interactive"
               type="button"
-              onClick={() => openEnrollmentsFiltered({ status: "Dropped" })}
-              title="Show all dropped enrollments"
+              onClick={() => openEnrollmentsFiltered({ status: "Dropped", dateFilter: "month" })}
+              title="Show dropped enrollments for current month"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="userX" size={20} /></span>
                 <span className="stat-label">Dropped Enrollments</span>
               </div>
-              <div className="stat-val">{allStatusCounts.dropped}</div>
-              <div className="stat-sub">All-time dropped</div>
+              <div className="stat-val">{currentMonthStatusCounts.dropped}</div>
+              <div className="stat-sub">Current month only</div>
             </button>
             <button
               className="card stat kpi-interactive"
               type="button"
-              onClick={() => openEnrollmentsFiltered({ status: "Completed" })}
-              title="Show all completed course enrollments"
+              onClick={() => openEnrollmentsFiltered({ status: "Completed", dateFilter: "month" })}
+              title="Show completed course enrollments for current month"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="award" size={20} /></span>
                 <span className="stat-label">Completed Enrollments</span>
               </div>
-              <div className="stat-val">{allStatusCounts.completed}</div>
-              <div className="stat-sub">Course completed students</div>
+              <div className="stat-val">{currentMonthStatusCounts.completed}</div>
+              <div className="stat-sub">Current month only</div>
             </button>
           </div>
           
