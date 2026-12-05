@@ -856,6 +856,49 @@ export const api = {
       method: "POST",
       body: { notes }
     });
+  },
+
+  // Website Blog Manager
+  async getBlogs() {
+    const data = await request("/blogs", { method: "GET" });
+    if (Array.isArray(data)) {
+      return {
+        posts: data,
+        counts: {
+          total: data.length,
+          published: data.filter((p) => p.status === "Published").length,
+          draft: data.filter((p) => p.status !== "Published").length
+        }
+      };
+    }
+    const posts = Array.isArray(data?.posts)
+      ? data.posts
+      : (Array.isArray(data?.data) ? data.data : []);
+    return {
+      posts,
+      counts: data?.counts || {
+        total: posts.length,
+        published: posts.filter((p) => p.status === "Published").length,
+        draft: posts.filter((p) => p.status !== "Published").length
+      }
+    };
+  },
+  async createBlog(payload) {
+    return request("/blogs", {
+      method: "POST",
+      body: payload
+    });
+  },
+  async updateBlog(id, payload) {
+    return request(`/blogs/${id}`, {
+      method: "PUT",
+      body: payload
+    });
+  },
+  async deleteBlog(id) {
+    return request(`/blogs/${id}`, {
+      method: "DELETE"
+    });
   }
 };
 

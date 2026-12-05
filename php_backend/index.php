@@ -8,7 +8,7 @@ ini_set("display_errors", 0);
 ini_set("log_errors", 1);
 
 header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
+header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type, Authorization");
 header("Content-Type: application/json");
 
@@ -154,6 +154,37 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif ($route === 'public/admission' && $method === 'POST') {
     require 'controllers/AdmissionApplicationController.php';
     submitPublicAdmission($pdo, is_array($body) ? $body : []);
+} elseif (strpos($route, 'public/blogs') === 0 && $method === 'GET') {
+    require 'controllers/BlogController.php';
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $identifier = $parts[2] ?? null;
+    if ($identifier !== null && $identifier !== '') {
+        getPublicBlogDetail($pdo, $identifier);
+    } else {
+        getPublicBlogs($pdo);
+    }
+} elseif ($route === 'blogs' || strpos($route, 'blogs/') === 0) {
+    require 'controllers/BlogController.php';
+    $user = requireAuth($authSecret);
+    if (strtolower(trim($user['role'] ?? '')) === 'student') {
+        http_response_code(403);
+        echo json_encode(["message" => "Blog manager is only available to Admin and Staff accounts."]);
+        exit();
+    }
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $id = $parts[1] ?? null;
+    if ($method === 'GET' && ($id === null || $id === '')) {
+        getAdminBlogs($pdo);
+    } elseif ($method === 'POST' && ($id === null || $id === '')) {
+        createBlogPost($pdo, is_array($body) ? $body : [], $user);
+    } elseif (($method === 'PUT' || $method === 'PATCH') && is_numeric($id)) {
+        updateBlogPost($pdo, $id, is_array($body) ? $body : [], $user);
+    } elseif ($method === 'DELETE' && is_numeric($id)) {
+        deleteBlogPost($pdo, $id);
+    } else {
+        http_response_code(404);
+        echo json_encode(["message" => "Blog endpoint not found."]);
+    }
 } elseif (strpos($route, 'admissions') === 0) {
     require 'controllers/AdmissionApplicationController.php';
     $user = requireAuth($authSecret);

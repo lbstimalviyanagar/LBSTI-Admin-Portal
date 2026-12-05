@@ -13,6 +13,7 @@ import AttendancePage from './pages/AttendancePage';
 import CourseContentPage from './pages/CourseContentPage';
 import StudentAttendancePage from './pages/StudentAttendancePage';
 import SocialPlannerPage from './pages/SocialPlannerPage';
+import BlogManagerPage from './pages/BlogManagerPage';
 import CalendarPage from './pages/CalendarPage';
 import StudentPortalPage from './pages/StudentPortalPage';
 import TasksPage from './pages/TasksPage';
@@ -44,6 +45,7 @@ const VALID_TABS = [
   'calendar',
   'course-content',
   'social-planner',
+  'blog-manager',
   'tasks',
   'batches',
   'users'
@@ -130,6 +132,7 @@ export default function App() {
       calendar: null,
       'course-content': 'course_content',
       'social-planner': 'social_planner',
+      'blog-manager': null,
       tasks: 'tasks',
       batches: 'batches',
       users: 'admin'
@@ -145,7 +148,7 @@ export default function App() {
     const requiredPermission = TAB_PERMISSION_MAP[tab];
     const isAllowed = userRole === 'student'
       ? tab === 'dashboard'
-      : tab === 'calendar'
+      : (tab === 'calendar' || tab === 'blog-manager')
         ? true
         : checkPerm(requiredPermission);
 
@@ -777,6 +780,13 @@ export default function App() {
 
           {tab === 'social-planner' && (
             <SocialPlannerPage
+              user={user}
+              onToast={addToast}
+            />
+          )}
+
+          {tab === 'blog-manager' && userRole !== 'student' && (
+            <BlogManagerPage
               user={user}
               onToast={addToast}
             />

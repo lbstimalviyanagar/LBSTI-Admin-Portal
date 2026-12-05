@@ -266,6 +266,20 @@ export default function Sidebar({
             </button>
           )}
 
+          {/* Website Blog */}
+          {role !== 'student' && (
+            <button
+              className="nav-item"
+              type="button"
+              aria-current={tab === "blog-manager" ? "page" : undefined}
+              onClick={() => { setTab("blog-manager"); if (onNavClick) onNavClick(); }}
+              data-tooltip-right={collapsed ? "Website Blog" : undefined}
+            >
+              <span className="ic"><Icon name="document" size={20} /></span>
+              <span className="label">Website Blog</span>
+            </button>
+          )}
+
           {/* Tasks */}
           {hasMenuAccess(user, 'tasks') && (
             <button
