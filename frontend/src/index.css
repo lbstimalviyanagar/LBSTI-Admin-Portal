@@ -6264,9 +6264,13 @@ td:has(.empty), td:has(.skel) {
   min-height: 240px;
 }
 
+.expense-chart-container .recharts-responsive-container {
+  width: 100% !important;
+}
+
 .expense-chart-container .recharts-wrapper,
 .expense-chart-container .recharts-surface {
-  max-width: 100%;
+  max-width: none;
 }
 
 .expense-report-selectors {

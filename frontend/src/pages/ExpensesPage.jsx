@@ -678,9 +678,9 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
             <div className="expense-chart-grid">
               <div className="expense-chart-card">
                 <div className="expense-chart-title"><h4>Category share</h4><span>{reportMonth === 'all' ? reportYear : MONTHS[Number(reportMonth) - 1]}</span></div>
-                <div className="expense-chart-container expense-pie-chart" style={{ width: '100%', height: 285, minWidth: 0 }}>
+                <div className="expense-chart-container expense-pie-chart" style={{ width: '100%', height: '285px', minWidth: 0 }}>
                   {reportCategories.length > 0 ? (
-                    <ResponsiveContainer width="100%" height={285} minWidth={200} initialDimension={{ width: 420, height: 285 }}>
+                    <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie data={reportCategories} dataKey="amount" nameKey="name" innerRadius={60} outerRadius={94} paddingAngle={2} isAnimationActive={false}>
                           {reportCategories.map(item => <Cell key={item.name} fill={item.color} />)}
@@ -698,9 +698,9 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
               </div>
               <div className="expense-chart-card">
                 <div className="expense-chart-title"><h4>Category comparison</h4><span>{reportCategories.length} categories</span></div>
-                <div className="expense-chart-container expense-bar-chart" style={{ width: '100%', height: 285, minWidth: 0 }}>
+                <div className="expense-chart-container expense-bar-chart" style={{ width: '100%', height: '285px', minWidth: 0 }}>
                   {reportCategories.length > 0 ? (
-                    <ResponsiveContainer width="100%" height={285} minWidth={200} initialDimension={{ width: 420, height: 285 }}>
+                    <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={reportCategories} margin={{ top: 12, right: 12, left: 8, bottom: 30 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} />
                         <XAxis dataKey="name" interval={0} angle={-25} textAnchor="end" height={64} tick={{ fontSize: 10 }} />
@@ -721,8 +721,8 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
             </div>
             <div className="expense-monthly-chart-card">
               <div className="expense-chart-title"><h4>Monthly spending</h4><span>{reportYear}</span></div>
-              <div className="expense-chart-container expense-monthly-chart" style={{ width: '100%', height: 270, minWidth: 0 }}>
-                <ResponsiveContainer width="100%" height={270} minWidth={240} initialDimension={{ width: 720, height: 270 }}>
+              <div className="expense-chart-container expense-monthly-chart" style={{ width: '100%', height: '270px', minWidth: 0 }}>
+                <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={monthlyReport} margin={{ top: 12, right: 18, left: 8, bottom: 6 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="month" tick={{ fontSize: 12 }} />

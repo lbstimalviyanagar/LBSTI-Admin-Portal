@@ -74,6 +74,41 @@ function getBatchStudentRoster(batch) {
     .filter(Boolean);
 }
 
+function getBatchPresentation(batch) {
+  const course = String(batch?.course_name || '').trim();
+  const topic = String(batch?.topic || '').trim();
+  const batchName = String(batch?.batch_name || '').trim();
+  const isCustomBatchName =
+    batchName !== '' &&
+    batchName.toLowerCase() !== course.toLowerCase() &&
+    !batchName.toLowerCase().startsWith(`${course.toLowerCase()} (`);
+
+  let primaryTitle = course || 'Batch';
+  let secondaryTag = '';
+  let topicNote = '';
+
+  if (topic !== '') {
+    if (topic.length > 45 && isCustomBatchName) {
+      primaryTitle = batchName;
+      topicNote = topic;
+    } else {
+      primaryTitle = topic;
+      if (isCustomBatchName && batchName.toLowerCase() !== topic.toLowerCase()) {
+        secondaryTag = batchName;
+      }
+    }
+  } else if (isCustomBatchName) {
+    primaryTitle = batchName;
+  }
+
+  const courseLabel =
+    course && primaryTitle.toLowerCase() !== course.toLowerCase()
+      ? course
+      : '';
+
+  return { primaryTitle, secondaryTag, courseLabel, topicNote };
+}
+
 export default function BatchesPage({ user, users = [], enrollments = [], enquiries = [], onToast }) {
   const isAdmin = user?.role === 'admin';
   const isTeacher = user?.role === 'teacher';
@@ -401,7 +436,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     batch_time: (b) => parseTimeSlotMinutes(b.batch_time),
     student_count: (b) => (b.student_count != null ? Number(b.student_count) : 0),
     instructor_name: (b) => b.instructor_name || 'Unassigned',
-    batch_name: (b) => b.batch_name || b.topic || b.course_name
+    batch_name: (b) => getBatchPresentation(b).primaryTitle
   }), []);
 
   const sortedBatches = useMemo(() => {
@@ -1165,26 +1200,39 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                           </span>
                         </div>
 
-                        {/* Batch Name & Course */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '4px' }}>
-                          {b.batch_code && (
-                            <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
-                              {b.batch_code}
-                            </span>
-                          )}
-                          <h4 style={{ margin: 0, fontSize: '1.02rem', color: '#0f172a' }}>
-                            {b.batch_name || b.topic || b.course_name}
-                          </h4>
-                        </div>
-                        <div style={{ color: '#2563eb', fontWeight: 600, fontSize: '0.86rem', marginBottom: '8px' }}>
-                          {b.course_name}
-                        </div>
-
-                        {b.topic && b.topic !== b.batch_name && (
-                          <div style={{ fontSize: '0.82rem', color: '#64748b', marginBottom: '10px' }}>
-                            <b>Topic:</b> {b.topic}
-                          </div>
-                        )}
+                        {/* Topic / Application Name on top, Course below */}
+                        {(() => {
+                          const { primaryTitle, secondaryTag, courseLabel, topicNote } = getBatchPresentation(b);
+                          return (
+                            <>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                                {b.batch_code && (
+                                  <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
+                                    {b.batch_code}
+                                  </span>
+                                )}
+                                <h4 style={{ margin: 0, fontSize: '1.02rem', color: '#0f172a' }}>
+                                  {primaryTitle}
+                                </h4>
+                                {secondaryTag && (
+                                  <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#2563eb' }}>
+                                    ({secondaryTag})
+                                  </span>
+                                )}
+                              </div>
+                              {courseLabel && (
+                                <div style={{ color: '#2563eb', fontWeight: 600, fontSize: '0.84rem', marginBottom: '6px' }}>
+                                  Course: {courseLabel}
+                                </div>
+                              )}
+                              {topicNote && (
+                                <div style={{ fontSize: '0.8rem', color: '#64748b', marginBottom: '10px' }}>
+                                  {topicNote}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {/* Details Grid */}
                         <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.82rem', color: '#475569' }}>
@@ -1370,31 +1418,43 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                                 </td>
                               )}
                               <td data-label="Course & Batch Details" data-card-primary style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                  {batch.batch_code && (
-                                    <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
-                                      {batch.batch_code}
-                                    </span>
-                                  )}
-                                  <strong style={{ fontSize: '0.94rem', color: '#0f172a' }}>
-                                    {batch.course_name}
-                                  </strong>
-                                </div>
-                                {batch.batch_name && batch.batch_name !== batch.course_name && (
-                                  <div style={{ fontSize: '0.85rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
-                                    {batch.batch_name}
-                                  </div>
-                                )}
-                                {batch.topic && (
-                                  <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
-                                    <b>Topic:</b> {batch.topic}
-                                  </div>
-                                )}
-                                {batch.students && (
-                                  <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '2px' }}>
-                                    <b>Students:</b> {batch.students}
-                                  </div>
-                                )}
+                                {(() => {
+                                  const { primaryTitle, secondaryTag, courseLabel, topicNote } = getBatchPresentation(batch);
+                                  return (
+                                    <>
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                        {batch.batch_code && (
+                                          <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 7px', borderRadius: '5px', background: '#e0e7ff', color: '#3730a3' }}>
+                                            {batch.batch_code}
+                                          </span>
+                                        )}
+                                        <strong style={{ fontSize: '0.94rem', color: '#0f172a' }}>
+                                          {primaryTitle}
+                                        </strong>
+                                        {secondaryTag && (
+                                          <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#2563eb' }}>
+                                            ({secondaryTag})
+                                          </span>
+                                        )}
+                                      </div>
+                                      {courseLabel && (
+                                        <div style={{ fontSize: '0.84rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
+                                          Course: {courseLabel}
+                                        </div>
+                                      )}
+                                      {topicNote && (
+                                        <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
+                                          {topicNote}
+                                        </div>
+                                      )}
+                                      {batch.students && (
+                                        <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '2px' }}>
+                                          <b>Students:</b> {batch.students}
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
                               </td>
                               <td data-label="Instructor" style={{ verticalAlign: 'middle', padding: '12px 14px', fontWeight: '500' }}>
                                 {batch.instructor_name || 'Unassigned'}
@@ -1584,22 +1644,36 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                               </td>
                             )}
                             <td data-label="Course & Batch Details" data-card-primary style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                              <strong style={{ display: 'block', fontSize: '0.94rem', color: '#0f172a' }}>{batch.course_name}</strong>
-                              {batch.batch_name && batch.batch_name !== batch.course_name && (
-                                <div style={{ fontSize: '0.85rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
-                                  {batch.batch_name}
-                                </div>
-                              )}
-                              {batch.topic && (
-                                <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
-                                  <b>Topic:</b> {batch.topic}
-                                </div>
-                              )}
-                              {batch.students && (
-                                <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '2px' }}>
-                                  <b>Students:</b> {batch.students}
-                                </div>
-                              )}
+                              {(() => {
+                                const { primaryTitle, secondaryTag, courseLabel, topicNote } = getBatchPresentation(batch);
+                                return (
+                                  <>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <strong style={{ fontSize: '0.94rem', color: '#0f172a' }}>{primaryTitle}</strong>
+                                      {secondaryTag && (
+                                        <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#2563eb' }}>
+                                          ({secondaryTag})
+                                        </span>
+                                      )}
+                                    </div>
+                                    {courseLabel && (
+                                      <div style={{ fontSize: '0.84rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
+                                        Course: {courseLabel}
+                                      </div>
+                                    )}
+                                    {topicNote && (
+                                      <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
+                                        {topicNote}
+                                      </div>
+                                    )}
+                                    {batch.students && (
+                                      <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: '2px' }}>
+                                        <b>Students:</b> {batch.students}
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </td>
                             <td data-label="Instructor" style={{ verticalAlign: 'middle', padding: '12px 14px', fontWeight: '500' }}>
                               {batch.instructor_name || 'Unassigned'}
@@ -1684,17 +1758,31 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                             </div>
                           </td>
                           <td data-label="Course & Batch Details" data-card-primary style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                            <strong style={{ display: 'block', fontSize: '0.94rem', color: '#0f172a' }}>{batch.course_name}</strong>
-                            {batch.batch_name && batch.batch_name !== batch.course_name && (
-                              <div style={{ fontSize: '0.85rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
-                                {batch.batch_name}
-                              </div>
-                            )}
-                            {batch.topic && (
-                              <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
-                                <b>Topic:</b> {batch.topic}
-                              </div>
-                            )}
+                            {(() => {
+                              const { primaryTitle, secondaryTag, courseLabel, topicNote } = getBatchPresentation(batch);
+                              return (
+                                <>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <strong style={{ fontSize: '0.94rem', color: '#0f172a' }}>{primaryTitle}</strong>
+                                    {secondaryTag && (
+                                      <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#2563eb' }}>
+                                        ({secondaryTag})
+                                      </span>
+                                    )}
+                                  </div>
+                                  {courseLabel && (
+                                    <div style={{ fontSize: '0.84rem', color: '#2563eb', fontWeight: 600, marginTop: '2px' }}>
+                                      Course: {courseLabel}
+                                    </div>
+                                  )}
+                                  {topicNote && (
+                                    <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
+                                      {topicNote}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
                           <td data-label="Instructor" style={{ verticalAlign: 'middle', padding: '12px 14px', fontWeight: '500' }}>
                             {batch.instructor_name || 'Unassigned'}
