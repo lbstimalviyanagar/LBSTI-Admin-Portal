@@ -170,48 +170,56 @@ export default function Topbar({
           </button>
 
           {bellOpen && (
-            <div className="rem-panel" style={{ width: '380px', maxHeight: '520px', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
-              <div className="rp-head" style={{ padding: '12px 16px', borderBottom: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                  <b style={{ color: '#0f172a' }}>Priority Lead Follow-ups</b>
-                  <div style={{ display: 'flex', gap: '6px' }}>
+            <div className="rem-panel" style={{ width: 'min(420px, calc(100vw - 24px))', maxHeight: '520px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+              <div className="rp-head" style={{ padding: '12px 14px', borderBottom: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <b style={{ color: '#0f172a', fontSize: '0.94rem', whiteSpace: 'nowrap' }}>Priority Lead Follow-ups</b>
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                     {allFollowUps.length > 0 && (
-                      <button type="button" className="btn link sm" onClick={clearAllNotifications} style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                      <button type="button" className="btn link sm" onClick={clearAllNotifications} style={{ fontSize: '0.75rem', color: '#64748b', padding: '2px 6px' }}>
                         Clear all
                       </button>
                     )}
                     {dismissedIds.length > 0 && (
-                      <button type="button" className="btn link sm" onClick={resetDismissed} style={{ fontSize: '0.74rem', color: '#2563eb' }}>
+                      <button type="button" className="btn link sm" onClick={resetDismissed} style={{ fontSize: '0.75rem', color: '#2563eb', padding: '2px 6px' }}>
                         Restore ({dismissedIds.length})
                       </button>
                     )}
+                    {canNotify && (
+                      <button
+                        className="btn link sm"
+                        type="button"
+                        onClick={requestNotificationPermission}
+                        style={{ fontSize: '0.75rem', padding: '2px 6px' }}
+                      >
+                        Enable alerts
+                      </button>
+                    )}
                   </div>
-                  {canNotify && (
-                    <button
-                      className="btn link sm"
-                      type="button"
-                      onClick={requestNotificationPermission}
-                      style={{ fontSize: '0.78rem' }}
-                    >
-                      Enable desktop alerts
-                    </button>
-                  )}
                 </div>
 
                 {/* Filter Tabs for Categorized View (Phase 2.7) */}
-                <div style={{ display: 'flex', gap: '6px', marginTop: '10px' }}>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className={`btn sm ${filterTab === 'all' ? 'primary' : ''}`}
-                    style={{ padding: '3px 8px', fontSize: '0.75rem', height: '26px' }}
+                    style={{ padding: '4px 9px', fontSize: '0.75rem', minHeight: '28px', whiteSpace: 'nowrap' }}
                     onClick={() => setFilterTab('all')}
                   >
                     All ({allFollowUps.length})
                   </button>
                   <button
                     type="button"
-                    className={`btn sm ${filterTab === 'overdue' ? 'danger' : ''}`}
-                    style={{ padding: '3px 8px', fontSize: '0.75rem', height: '26px', color: filterTab === 'overdue' ? '#fff' : '#b91c1c' }}
+                    className={`btn sm ${filterTab === 'overdue' ? 'danger-solid' : ''}`}
+                    style={{
+                      padding: '4px 9px',
+                      fontSize: '0.75rem',
+                      minHeight: '28px',
+                      whiteSpace: 'nowrap',
+                      color: filterTab === 'overdue' ? '#ffffff' : '#b91c1c',
+                      borderColor: filterTab === 'overdue' ? '#dc2626' : '#fecaca',
+                      background: filterTab === 'overdue' ? '#dc2626' : '#fef2f2'
+                    }}
                     onClick={() => setFilterTab('overdue')}
                   >
                     Overdue ({overdueList.length})
@@ -219,7 +227,15 @@ export default function Topbar({
                   <button
                     type="button"
                     className={`btn sm ${filterTab === 'today' ? 'primary' : ''}`}
-                    style={{ padding: '3px 8px', fontSize: '0.75rem', height: '26px', color: filterTab === 'today' ? '#fff' : '#d97706' }}
+                    style={{
+                      padding: '4px 9px',
+                      fontSize: '0.75rem',
+                      minHeight: '28px',
+                      whiteSpace: 'nowrap',
+                      color: filterTab === 'today' ? '#ffffff' : '#b45309',
+                      borderColor: filterTab === 'today' ? '#d97706' : '#fde68a',
+                      background: filterTab === 'today' ? '#d97706' : '#fffbeb'
+                    }}
                     onClick={() => setFilterTab('today')}
                   >
                     Today ({todayList.length})
@@ -227,7 +243,7 @@ export default function Topbar({
                   <button
                     type="button"
                     className={`btn sm ${filterTab === 'upcoming' ? 'primary' : ''}`}
-                    style={{ padding: '3px 8px', fontSize: '0.75rem', height: '26px' }}
+                    style={{ padding: '4px 9px', fontSize: '0.75rem', minHeight: '28px', whiteSpace: 'nowrap' }}
                     onClick={() => setFilterTab('upcoming')}
                   >
                     Upcoming ({upcomingList.length})
@@ -250,25 +266,25 @@ export default function Topbar({
                     return (
                       <li key={x.e.id} style={{ borderBottom: '1px solid #f1f5f9', borderLeft: rowBorder, background: rowBg, padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                         <div
-                          style={{ flex: 1, cursor: 'pointer', textAlign: 'left' }}
+                          style={{ flex: 1, minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
                           onClick={() => {
                             setBellOpen(false);
                             onOpenEdit(x.e.id);
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <b style={{ fontSize: '0.88rem', color: '#1e293b' }}>{x.e.name}</b>
-                            <span className={`when ${cls}`} style={{ fontSize: '0.72rem', padding: '1px 6px', borderRadius: '4px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            <b style={{ fontSize: '0.88rem', color: '#1e293b', wordBreak: 'break-word' }}>{x.e.name}</b>
+                            <span className={`when ${cls}`} style={{ fontSize: '0.72rem', padding: '1px 6px', borderRadius: '4px', whiteSpace: 'nowrap' }}>
                               {txt}
                             </span>
                           </div>
-                          <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-                            {x.e.course || 'Course not specified'} · {x.e.phone}
+                          <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', overflowWrap: 'anywhere' }}>
+                            {x.e.course || 'Course not specified'} &middot; {x.e.phone}
                           </div>
                         </div>
 
                         {/* Direct action buttons (Phase 2.8) */}
-                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexShrink: 0 }}>
                           {getTelUrl(x.e.phone) && (
                             <a
                               href={getTelUrl(x.e.phone)}

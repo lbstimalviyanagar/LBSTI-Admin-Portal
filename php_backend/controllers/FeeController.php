@@ -421,12 +421,14 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
 
         // Index active students with balance > 0 in case any lack an active enrollment row
         $stuBalStmt = $pdo->query("
-            SELECT id AS student_record_id, student_id, name AS student_name, phone, email,
-                   balance AS stu_balance, total_fees, course, created_at
-            FROM students
-            WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
-              AND COALESCE(balance, 0) > 0
-            ORDER BY name ASC
+            SELECT s.id AS student_record_id, s.student_id, s.name AS student_name, s.phone, s.email,
+                   s.balance AS stu_balance, s.total_fees,
+                   (SELECT e.course FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS course,
+                   s.created_at
+            FROM students s
+            WHERE LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+              AND COALESCE(s.balance, 0) > 0
+            ORDER BY s.name ASC
         ");
         $activeStudentsWithBalance = $stuBalStmt->fetchAll(PDO::FETCH_ASSOC);
 

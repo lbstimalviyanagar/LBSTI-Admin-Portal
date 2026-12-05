@@ -106,6 +106,22 @@ select {
   }
 }
 
+/* Notification popover header & list guards */
+.rem-panel {
+  width: min(420px, calc(100vw - 24px)) !important;
+  max-width: calc(100vw - 24px) !important;
+}
+
+.rp-head {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+}
+
+.rp-list > li {
+  min-width: 0;
+}
+
 /* Mobile breakpoint (<= 640px) */
 @media (max-width: 640px) {
   .content {
