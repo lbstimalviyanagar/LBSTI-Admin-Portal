@@ -219,6 +219,12 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif (($route === 'public/rss' || $route === 'public/rss.xml') && $method === 'GET') {
     require 'controllers/BlogController.php';
     getPublicRssXml($pdo);
+} elseif ($route === 'public/sitemap' && $method === 'GET') {
+    require 'controllers/BlogController.php';
+    getPublicSitemapXml($pdo);
+} elseif ($route === 'public/rss' && $method === 'GET') {
+    require 'controllers/BlogController.php';
+    getPublicRssXml($pdo);
 } elseif (strpos($route, 'public/blogs') === 0 && $method === 'GET') {
     require 'controllers/BlogController.php';
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));

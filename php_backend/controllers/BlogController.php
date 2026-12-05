@@ -548,6 +548,7 @@ function getPublicSitemapXml($pdo) {
         ['loc' => $baseUrl . '/contact/', 'priority' => '0.85', 'changefreq' => 'weekly', 'lastmod' => $today],
         ['loc' => $baseUrl . '/privacy-policy/', 'priority' => '0.40', 'changefreq' => 'yearly', 'lastmod' => $today],
         ['loc' => $baseUrl . '/terms/', 'priority' => '0.40', 'changefreq' => 'yearly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/llms.txt', 'priority' => '0.50', 'changefreq' => 'monthly', 'lastmod' => $today],
     ];
 
     $flagshipCourseSlugs = [
@@ -652,7 +653,7 @@ function getPublicRssXml($pdo) {
     echo "    <description>" . htmlspecialchars('Latest career guides, Tally Prime & GST tips, Data Analytics roadmaps, Spoken English habits, and vocational updates from Lal Bahadur Shastri Training Institute, South Delhi.', ENT_XML1, 'UTF-8') . "</description>\n";
     echo "    <language>en-in</language>\n";
     echo "    <lastBuildDate>" . htmlspecialchars($lastBuild, ENT_XML1, 'UTF-8') . "</lastBuildDate>\n";
-    echo '    <atom:link href="' . htmlspecialchars('https://admin.lbstimn.com/api/public/rss', ENT_XML1, 'UTF-8') . '" rel="self" type="application/rss+xml" />' . "\n";
+    echo '    <atom:link href="' . htmlspecialchars('https://lbstimn.com/rss.xml', ENT_XML1, 'UTF-8') . '" rel="self" type="application/rss+xml" />' . "\n";
 
     foreach ($posts as $post) {
         $slug = trim((string)($post['slug'] ?? ''));
