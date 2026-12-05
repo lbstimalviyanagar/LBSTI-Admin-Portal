@@ -1,8 +1,27 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 
+const getMonthIST = () => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit'
+    }).format(new Date());
+  } catch (e) {
+    return new Date().toISOString().slice(0, 7);
+  }
+};
+
+const escapeHtml = (val) => String(val ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 export default function StaffMonthlyReportPanel({ onToast }) {
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [month, setMonth] = useState(getMonthIST);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
@@ -58,19 +77,19 @@ export default function StaffMonthlyReportPanel({ onToast }) {
     if (!win) return;
     const trs = rows.map(r => `
       <tr>
-        <td>${r.staffCode}</td>
-        <td><b>${r.staffName}</b></td>
-        <td>${r.role}</td>
-        <td>${r.presentDays}</td>
-        <td>${r.halfDays}</td>
-        <td>${r.leaveDays}</td>
-        <td>${r.absentDays}</td>
-        <td>${r.totalHours}h</td>
-        <td><b>${r.attendanceRate}%</b></td>
+        <td>${escapeHtml(r.staffCode)}</td>
+        <td><b>${escapeHtml(r.staffName)}</b></td>
+        <td>${escapeHtml(r.role)}</td>
+        <td>${escapeHtml(r.presentDays)}</td>
+        <td>${escapeHtml(r.halfDays)}</td>
+        <td>${escapeHtml(r.leaveDays)}</td>
+        <td>${escapeHtml(r.absentDays)}</td>
+        <td>${escapeHtml(r.totalHours)}h</td>
+        <td><b>${escapeHtml(r.attendanceRate)}%</b></td>
       </tr>
     `).join('');
     win.document.write(`
-      <html><head><title>Staff Monthly Attendance Report - ${month}</title>
+      <html><head><title>Staff Monthly Attendance Report - ${escapeHtml(month)}</title>
       <style>
         body { font-family: Arial, sans-serif; padding: 24px; color: #0f172a; }
         h2 { margin: 0 0 4px; }
@@ -81,7 +100,7 @@ export default function StaffMonthlyReportPanel({ onToast }) {
       </style></head>
       <body>
         <h2>LBSTI Malviya Nagar — Staff Monthly Attendance Report</h2>
-        <p>Month: ${month} | Generated: ${new Date().toLocaleString('en-IN')}</p>
+        <p>Month: ${escapeHtml(month)} | Generated: ${escapeHtml(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }))}</p>
         <table>
           <thead><tr><th>Code</th><th>Name</th><th>Role</th><th>Present</th><th>Half Day</th><th>Leave</th><th>Absent</th><th>Total Hours</th><th>Rate</th></tr></thead>
           <tbody>${trs}</tbody>

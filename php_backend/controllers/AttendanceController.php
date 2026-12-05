@@ -1480,6 +1480,7 @@ function getAttendanceAuditLogs($pdo, $user, $attendanceId = null) {
 
 
 function getStaffMonthlyAttendanceReport($pdo, $user) {
+    date_default_timezone_set('Asia/Kolkata');
     ensureStaffAttendanceTables($pdo);
     $month = trim($_GET['month'] ?? date('Y-m'));
     if (!preg_match('/^\d{4}-\d{2}$/', $month)) {

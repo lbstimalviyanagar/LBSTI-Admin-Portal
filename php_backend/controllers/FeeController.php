@@ -419,47 +419,66 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             }
         }
 
+        // Index active students with balance > 0 in case any lack an active enrollment row
+        $stuBalStmt = $pdo->query("
+            SELECT id AS student_record_id, student_id, name AS student_name, phone, email,
+                   balance AS stu_balance, total_fees, course, created_at
+            FROM students
+            WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+              AND COALESCE(balance, 0) > 0
+            ORDER BY name ASC
+        ");
+        $activeStudentsWithBalance = $stuBalStmt->fetchAll(PDO::FETCH_ASSOC);
+
         $overdue = [];
-        $dueTodayOrSoon = [];
+        $dueToday = [];
+        $dueSoon = [];
         $upcoming = [];
         $seenStudents = [];
+        $seenStudentIds = [];
 
-        foreach ($activeEnrollments as $row) {
-            $sid = $row['student_id'];
-            $recKey = 'REC_' . $row['student_record_id'];
-            $dedupKey = $sid . '::' . $row['enrollment_id'];
-            if (isset($seenStudents[$dedupKey])) continue;
-            $seenStudents[$dedupKey] = true;
-
+        $computeDueItem = function($row) use ($curYear, $curMonth, $curDay, $paidThisMonthByStudent, $lastPaymentByStudent) {
+            $sid = trim((string)($row['student_id'] ?? ''));
+            $recKey = 'REC_' . (string)$row['student_record_id'];
             $paidThisMonth = !empty($paidThisMonthByStudent[$sid]) || !empty($paidThisMonthByStudent[$recKey]);
             $balance = max((float)($row['enr_balance'] ?? 0), (float)($row['stu_balance'] ?? 0));
 
             // If already paid this month and no pending balance, skip
-            if ($paidThisMonth && $balance <= 0) continue;
+            if ($paidThisMonth && $balance <= 0) return null;
 
-            // 2-Slot Rule:
-            // DOA day 1-15 -> Due by 10th of the month (reminders before 10th)
-            // DOA day 16-31 -> Due by 20th of the month (reminders before 20th)
+            // Exact 4-tier Fee Reminder Cycle Rule (maximum collection by 20th):
+            // 1st-10th -> exact DOA day
+            // 11th-15th -> 10th of the month
+            // 16th-20th -> exact DOA day
+            // 21st-31st -> 20th of the month
             $doaStr = (string)($row['doa'] ?? '');
             $doaDay = 1;
             if ($doaStr && preg_match('/^\d{4}-\d{2}-(\d{2})/', $doaStr, $dm)) {
                 $doaDay = (int)$dm[1];
             }
 
-            if ($doaDay <= 15) {
+            if ($doaDay >= 1 && $doaDay <= 10) {
+                $dueDay = $doaDay;
+                $slotLabel = "DOA 1–10 (On Admission Date)";
+            } elseif ($doaDay >= 11 && $doaDay <= 15) {
                 $dueDay = 10;
-                $slotLabel = "DOA 1–15 (Due by 10th)";
+                $slotLabel = "DOA 11–15 (Early Alert by 10th)";
+            } elseif ($doaDay >= 16 && $doaDay <= 20) {
+                $dueDay = $doaDay;
+                $slotLabel = "DOA 16–20 (On Admission Date)";
             } else {
                 $dueDay = 20;
-                $slotLabel = "DOA 16–31 (Due by 20th)";
+                $slotLabel = "DOA 21–31 (Capped Alert by 20th)";
             }
 
             $dueDateStr = sprintf("%04d-%02d-%02d", $curYear, $curMonth, $dueDay);
             $daysLeft = $dueDay - $curDay;
 
-            if ($daysLeft < 0 || ($paidThisMonth && $balance > 0)) {
+            if ($daysLeft === 0) {
+                $urgency = "due_today";
+            } elseif ($daysLeft < 0 || ($paidThisMonth && $balance > 0)) {
                 $urgency = "overdue";
-            } elseif ($daysLeft <= 4) {
+            } elseif ($daysLeft <= 3) {
                 $urgency = "due_soon";
             } else {
                 $urgency = "upcoming";
@@ -467,15 +486,15 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
 
             $lastPay = $lastPaymentByStudent[$sid] ?? ($lastPaymentByStudent[$recKey] ?? null);
             $name = $row['student_name'];
-            $course = $row['course'];
+            $course = $row['course'] ?: 'Course';
             $dueHuman = date('d M Y', strtotime($dueDateStr));
             $balText = $balance > 0 ? " (Pending balance: Rs. " . number_format($balance, 0) . ")" : "";
             $waMsg = "Hello {$name}, this is a gentle fee reminder from LBSTI Malviya Nagar for your {$course} course. Your monthly fee due date is {$dueHuman}{$balText}. Kindly submit your fee on time. Ignore if already paid. Thank you!";
 
-            $item = [
+            return [
                 "studentRecordId" => (int)$row['student_record_id'],
                 "studentId" => $sid,
-                "enrollmentId" => $row['enrollment_id'],
+                "enrollmentId" => $row['enrollment_id'] ?? '',
                 "studentName" => $name,
                 "phone" => $row['phone'] ?? '',
                 "email" => $row['email'] ?? '',
@@ -494,9 +513,51 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 "batchTime" => $row['batch_time'] ?? '',
                 "whatsappMessage" => $waMsg
             ];
+        };
 
-            if ($urgency === 'overdue') $overdue[] = $item;
-            elseif ($urgency === 'due_soon') $dueTodayOrSoon[] = $item;
+        foreach ($activeEnrollments as $row) {
+            $sid = trim((string)($row['student_id'] ?? ''));
+            $dedupKey = $sid . '::' . $row['enrollment_id'];
+            if (isset($seenStudents[$dedupKey])) continue;
+            $seenStudents[$dedupKey] = true;
+            $seenStudentIds[$sid] = true;
+
+            $item = $computeDueItem($row);
+            if (!$item) continue;
+
+            if ($item['urgency'] === 'due_today') $dueToday[] = $item;
+            elseif ($item['urgency'] === 'overdue') $overdue[] = $item;
+            elseif ($item['urgency'] === 'due_soon') $dueSoon[] = $item;
+            else $upcoming[] = $item;
+        }
+
+        // Also check any Active student with balance > 0 without an active enrollment row
+        foreach ($activeStudentsWithBalance as $srow) {
+            $sid = trim((string)($srow['student_id'] ?? ''));
+            if (!$sid || isset($seenStudentIds[$sid])) continue;
+            $seenStudentIds[$sid] = true;
+
+            $row = [
+                'student_record_id' => $srow['student_record_id'],
+                'student_id' => $sid,
+                'enrollment_id' => '',
+                'student_name' => $srow['student_name'],
+                'phone' => $srow['phone'],
+                'email' => $srow['email'],
+                'course' => $srow['course'],
+                'doa' => substr((string)($srow['created_at'] ?? ''), 0, 10),
+                'enr_balance' => 0,
+                'stu_balance' => $srow['stu_balance'],
+                'total_fees' => $srow['total_fees'],
+                'faculty_name' => '',
+                'batch_time' => ''
+            ];
+            $item = $computeDueItem($row);
+            if (!$item) continue;
+
+            if ($item['urgency'] === 'due_today') $dueToday[] = $item;
+            elseif ($item['urgency'] === 'overdue') $overdue[] = $item;
+            elseif ($item['urgency'] === 'due_soon') $dueSoon[] = $item;
             else $upcoming[] = $item;
         }
 
@@ -504,13 +565,15 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             "date" => $todayStr,
             "month" => $curYm,
             "summary" => [
+                "dueTodayCount" => count($dueToday),
                 "overdueCount" => count($overdue),
-                "dueSoonCount" => count($dueTodayOrSoon),
+                "dueSoonCount" => count($dueSoon),
                 "upcomingCount" => count($upcoming),
-                "totalActionable" => count($overdue) + count($dueTodayOrSoon)
+                "totalActionable" => count($dueToday) + count($overdue) + count($dueSoon)
             ],
+            "dueToday" => $dueToday,
             "overdue" => $overdue,
-            "dueSoon" => $dueTodayOrSoon,
+            "dueSoon" => $dueSoon,
             "upcoming" => $upcoming
         ];
         if ($returnArray) return $result;

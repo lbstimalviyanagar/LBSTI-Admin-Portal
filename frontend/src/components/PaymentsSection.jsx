@@ -770,7 +770,7 @@ export default function PaymentsSection({
     });
   }, [baseFeesList, hasDateFilter, activeRange]);
 
-  const historyFees = baseFeesList;
+  const historyFees = filteredFees;
 
   // Auto-initialize selectedReceiptPaymentId to first available record if unset
   useEffect(() => {
@@ -1334,14 +1334,6 @@ export default function PaymentsSection({
     if (cash > 0) items.push({ name: 'Cash', v: Math.round(cash), color: '#059669' });
     if (bank > 0) items.push({ name: 'Bank Transfer', v: Math.round(bank), color: '#d97706' });
 
-    if (items.length === 0 && !hasDateFilter) {
-      return [
-        { name: 'UPI', v: 4800, color: '#2563eb' },
-        { name: 'Cash', v: 4000, color: '#059669' },
-        { name: 'Bank Transfer', v: 250, color: '#d97706' }
-      ];
-    }
-
     return items;
   }, [filteredFees, hasDateFilter]);
 
@@ -1593,6 +1585,24 @@ export default function PaymentsSection({
           onClick={() => setFeeTab('dashboard')}
         >
           Dashboard
+        </button>
+        <button
+          className="fee-tab"
+          type="button"
+          role="tab"
+          aria-selected={feeTab === 'payment'}
+          onClick={() => setFeeTab('payment')}
+        >
+          Record Payment
+        </button>
+        <button
+          className="fee-tab"
+          type="button"
+          role="tab"
+          aria-selected={feeTab === 'history'}
+          onClick={() => setFeeTab('history')}
+        >
+          Payment History ({historyFees.length})
         </button>
       </div>
 
@@ -2003,7 +2013,7 @@ export default function PaymentsSection({
                         ₹{item.v.toLocaleString('en-IN')}
                       </div>
                       <div style={{ fontSize: '0.74rem', color: item.color, fontWeight: 700, marginTop: '2px' }}>
-                        {Math.round((item.v / totalCollected) * 100)}%
+                        {totalCollected > 0 ? Math.round((item.v / totalCollected) * 100) : 0}%
                       </div>
                     </div>
                   ))}

@@ -55,6 +55,10 @@ export default function StudentAttendancePage({ user, onToast }) {
 
   // Summary tab state
   const [summaryMonth, setSummaryMonth] = useState(() => getTodayIST().slice(0, 7)); // YYYY-MM
+  const [summaryCourse, setSummaryCourse] = useState('All');
+  const [summaryBatchTime, setSummaryBatchTime] = useState('All');
+  const [summaryFaculty, setSummaryFaculty] = useState(defaultFaculty || 'All');
+  const [summaryStats, setSummaryStats] = useState(null);
   const [summaryData, setSummaryData] = useState([]);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
@@ -138,43 +142,55 @@ export default function StudentAttendancePage({ user, onToast }) {
       if (name) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
     });
 
-    return students.map(s => {
+    const rows = [];
+    const seenKeys = new Set();
+    students.forEach(s => {
       const studentId = String(s.student_id || s.studentId || s.id);
-      const enr = enrollments.find(e =>
-        String(e.studentId || e.student_id || '') === studentId &&
-        normalizeAttendanceValue(e.status || 'Active') === 'active'
-      ) || enrollments.find(e => String(e.studentId || e.student_id || '') === studentId);
       const studentName = s.name || s.studentName || s.fullName || 'Student';
       const normalizedName = normalizeAttendanceValue(studentName);
-      const rosterBatch = batches.find(batch => {
-        const roster = String(batch.students || '').split(/[\r\n,]+/).map(normalizeAttendanceValue);
-        const courseMatches = !enr?.course || normalizeAttendanceValue(batch.course_name) === normalizeAttendanceValue(enr.course);
-        return courseMatches && (
-          roster.includes(normalizeAttendanceValue(studentId)) ||
-          roster.includes(String(s.id)) ||
-          (nameCounts.get(normalizedName) === 1 && roster.includes(normalizedName))
-        );
+      const matchingEnrs = enrollments.filter(e => String(e.studentId || e.student_id || '') === studentId);
+      const activeEnrs = matchingEnrs.filter(e => normalizeAttendanceValue(e.status || 'Active') === 'active');
+      const enrsToUse = activeEnrs.length > 0 ? activeEnrs : (matchingEnrs.length === 0 ? [null] : []);
+
+      enrsToUse.forEach((enr, idx) => {
+        const rosterBatch = batches.find(batch => {
+          const roster = String(batch.students || '').split(/[\r\n,]+/).map(normalizeAttendanceValue);
+          const courseMatches = !enr?.course || normalizeAttendanceValue(batch.course_name) === normalizeAttendanceValue(enr.course);
+          return courseMatches && (
+            roster.includes(normalizeAttendanceValue(studentId)) ||
+            roster.includes(String(s.id)) ||
+            (nameCounts.get(normalizedName) === 1 && roster.includes(normalizedName))
+          );
+        });
+        const savedRecord = Object.values(attendanceMap).find(record => record.studentId === studentId);
+        const resolvedCourse = enr?.course || enr?.course_name || s.course || savedRecord?.course || 'General';
+        const resolvedBatchTime = enr?.batch_time || enr?.batchTime || rosterBatch?.batch_time || s.batchTime || s.batch_time || savedRecord?.batchTime || 'General Batch';
+        const resolvedBatchId = enr?.batch_id || rosterBatch?.id || savedRecord?.batchId || '';
+        const resolvedFacultyName = enr?.faculty_name || rosterBatch?.instructor_name || '';
+        const resolvedFacultyId = enr?.faculty_id || rosterBatch?.instructor_id || '';
+        const attendanceKey = getAttendanceRowKey(studentId, resolvedBatchId, resolvedBatchTime);
+        const rowKey = `${attendanceKey}::${normalizeAttendanceValue(resolvedCourse)}::${idx}`;
+        if (seenKeys.has(rowKey)) return;
+        seenKeys.add(rowKey);
+
+        rows.push({
+          id: s.id || s.studentId,
+          rowKey,
+          studentId,
+          name: studentName,
+          phone: s.phone || s.contactNumber || s.contact_number || '',
+          course: resolvedCourse,
+          batchTime: resolvedBatchTime,
+          batchId: resolvedBatchId,
+          batchName: enr?.batch_name || rosterBatch?.batch_name || rosterBatch?.topic || savedRecord?.batchName || '',
+          facultyId: resolvedFacultyId,
+          facultyName: resolvedFacultyName,
+          attendanceKey,
+          status: enr?.status || s.status || 'Active'
+        });
       });
-      const savedRecord = Object.values(attendanceMap).find(record => record.studentId === studentId);
-      const resolvedBatchTime = enr?.batch_time || enr?.batchTime || rosterBatch?.batch_time || s.batchTime || s.batch_time || savedRecord?.batchTime || 'General Batch';
-      const resolvedBatchId = enr?.batch_id || rosterBatch?.id || savedRecord?.batchId || '';
-      const resolvedFacultyName = enr?.faculty_name || rosterBatch?.instructor_name || '';
-      const resolvedFacultyId = enr?.faculty_id || rosterBatch?.instructor_id || '';
-      return {
-        id: s.id || s.studentId,
-        studentId,
-        name: studentName,
-        phone: s.phone || s.contactNumber || s.contact_number || '',
-        course: enr?.course || enr?.course_name || s.course || savedRecord?.course || 'General',
-        batchTime: resolvedBatchTime,
-        batchId: resolvedBatchId,
-        batchName: enr?.batch_name || rosterBatch?.batch_name || rosterBatch?.topic || savedRecord?.batchName || '',
-        facultyId: resolvedFacultyId,
-        facultyName: resolvedFacultyName,
-        attendanceKey: getAttendanceRowKey(studentId, resolvedBatchId, resolvedBatchTime),
-        status: enr?.status || s.status || 'Active'
-      };
     });
+    return rows;
   }, [students, enrollments, batches, attendanceMap]);
 
   // Courses list
@@ -360,14 +376,20 @@ export default function StudentAttendancePage({ user, onToast }) {
   const loadSummary = useCallback(async () => {
     setSummaryLoading(true);
     try {
-      const res = await api.getStudentAttendanceSummary({ month: summaryMonth });
+      const res = await api.getStudentAttendanceSummary({
+        month: summaryMonth,
+        course: summaryCourse,
+        batch_time: summaryBatchTime,
+        faculty: summaryFaculty
+      });
+      setSummaryStats(res?.stats || null);
       setSummaryData(Array.isArray(res?.students) ? res.students : (Array.isArray(res) ? res : (res?.data || [])));
     } catch (err) {
       console.error(err);
     } finally {
       setSummaryLoading(false);
     }
-  }, [summaryMonth]);
+  }, [summaryMonth, summaryCourse, summaryBatchTime, summaryFaculty]);
 
   useEffect(() => {
     if (activeTab === 'summary') {
@@ -375,32 +397,101 @@ export default function StudentAttendancePage({ user, onToast }) {
     }
   }, [activeTab, loadSummary]);
 
-  // Export to CSV
+  // Export daily attendance to CSV safely with Blob
   const handleExportCSV = () => {
     const headers = ['Student ID', 'Student Name', 'Course', 'Batch Time', 'Phone', 'Date', 'Status', 'Remarks'];
     const rows = filteredStudents.map(s => {
       const rec = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)] || {};
       return [
-        `"${s.studentId || s.id}"`,
-        `"${s.name}"`,
-        `"${s.course}"`,
-        `"${s.batchTime}"`,
-        `"${s.phone}"`,
+        `"${String(s.studentId || s.id).replace(/"/g, '""')}"`,
+        `"${String(s.name || '').replace(/"/g, '""')}"`,
+        `"${String(s.course || '').replace(/"/g, '""')}"`,
+        `"${String(s.batchTime || '').replace(/"/g, '""')}"`,
+        `"${String(s.phone || '').replace(/"/g, '""')}"`,
         `"${attendanceDate}"`,
-        `"${rec.status || 'Not Marked'}"`,
-        `"${(rec.remarks || '').replace(/"/g, '""')}"`
+        `"${String(rec.status || 'Not Marked').replace(/"/g, '""')}"`,
+        `"${String(rec.remarks || '').replace(/"/g, '""')}"`
       ].join(',');
     });
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `Student_Attendance_${attendanceDate}.csv`);
+    link.href = url;
+    link.download = `Student_Attendance_${attendanceDate}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     if (onToast) onToast('Attendance report exported to CSV');
+  };
+
+  const handleExportSummaryCSV = () => {
+    if (!summaryData.length) {
+      if (onToast) onToast('No monthly summary records to export.', true);
+      return;
+    }
+    const headers = ['Student ID', 'Student Name', 'Course', 'Batch', 'Total Classes', 'Present', 'Absent', 'Leave', 'Attendance %'];
+    const rows = summaryData.map(r => [
+      `"${String(r.student_id || '').replace(/"/g, '""')}"`,
+      `"${String(r.student_name || '').replace(/"/g, '""')}"`,
+      `"${String(r.course || r.course_name || '').replace(/"/g, '""')}"`,
+      `"${String(r.batch_name || '').replace(/"/g, '""')}"`,
+      r.total_classes || 0,
+      r.present_count || 0,
+      r.absent_count || 0,
+      r.leave_count || 0,
+      `${r.percentage || 0}%`
+    ].join(','));
+    const blob = new Blob([[headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Student_Monthly_Summary_${summaryMonth}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    if (onToast) onToast('Monthly summary exported to CSV');
+  };
+
+  const handlePrintSummary = () => {
+    const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const win = window.open('', '_blank', 'width=960,height=700');
+    if (!win) return;
+    const trs = summaryData.map(r => `
+      <tr>
+        <td>${esc(r.student_id)}</td>
+        <td><b>${esc(r.student_name)}</b></td>
+        <td>${esc(r.course || r.course_name || '–')}</td>
+        <td>${esc(r.total_classes)}</td>
+        <td>${esc(r.present_count)}</td>
+        <td>${esc(r.absent_count)}</td>
+        <td>${esc(r.leave_count)}</td>
+        <td><b>${esc(r.percentage)}%</b></td>
+      </tr>
+    `).join('');
+    win.document.write(`
+      <html><head><title>Student Monthly Attendance Report - ${esc(summaryMonth)}</title>
+      <style>
+        body { font-family: Arial, sans-serif; padding: 24px; color: #0f172a; }
+        h2 { margin: 0 0 4px; }
+        p { color: #64748b; margin: 0 0 16px; font-size: 13px; }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }
+        th { background: #f1f5f9; }
+      </style></head>
+      <body>
+        <h2>LBSTI Malviya Nagar — Student Monthly Attendance Report</h2>
+        <p>Month: ${esc(summaryMonth)} | Course: ${esc(summaryCourse)} | Batch: ${esc(summaryBatchTime)} | Faculty: ${esc(summaryFaculty)} | Generated: ${esc(new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }))}</p>
+        <table>
+          <thead><tr><th>ID</th><th>Student Name</th><th>Course</th><th>Total</th><th>Present</th><th>Absent</th><th>Leave</th><th>Rate</th></tr></thead>
+          <tbody>${trs}</tbody>
+        </table>
+      </body></html>
+    `);
+    win.document.close();
+    win.print();
   };
 
   return (
@@ -640,7 +731,7 @@ export default function StudentAttendancePage({ user, onToast }) {
 
                       return (
                         <tr
-                          key={s.id || idx}
+                          key={s.rowKey || s.attendanceKey || s.id || idx}
                           style={{
                             borderBottom: '1px solid #f1f5f9',
                             backgroundColor: currentStatus === 'Present' ? '#f0fdf4' : currentStatus === 'Absent' ? '#fef2f2' : currentStatus === 'Leave' ? '#fffbeb' : '#ffffff'
@@ -934,27 +1025,90 @@ export default function StudentAttendancePage({ user, onToast }) {
       {activeTab === 'summary' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           
-          {/* Month Selector Bar */}
+          {/* Month & Filter Selector Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '0.85rem' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 600 }}>Monthly Attendance Summary</h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>
                   Comprehensive breakdown of student presence, absence, and attendance percentages for {summaryMonth}.
                 </p>
               </div>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button type="button" className="btn sm" onClick={loadSummary} disabled={summaryLoading}>
+                  Refresh
+                </button>
+                <button type="button" className="btn sm" onClick={handleExportSummaryCSV} disabled={!summaryData.length}>
+                  Export CSV
+                </button>
+                <button type="button" className="btn sm primary" onClick={handlePrintSummary} disabled={!summaryData.length}>
+                  Print / PDF
+                </button>
+              </div>
+            </div>
 
-              <div className="student-attendance-month-picker" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-                <label className="label" style={{ margin: 0 }}>Select Month:</label>
+            <div className="filter-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+              <div>
+                <label className="label" style={{ marginBottom: '0.3rem', display: 'block', fontSize: '0.78rem' }}>Month</label>
                 <input
                   type="month"
                   className="input"
                   value={summaryMonth}
                   onChange={(e) => setSummaryMonth(e.target.value)}
-                  style={{ fontWeight: 600 }}
+                  style={{ fontWeight: 600, width: '100%' }}
                 />
               </div>
+              <div>
+                <label className="label" style={{ marginBottom: '0.3rem', display: 'block', fontSize: '0.78rem' }}>Faculty</label>
+                <select
+                  className="input"
+                  value={summaryFaculty}
+                  onChange={(e) => setSummaryFaculty(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  {facultyOptions.map(f => (
+                    <option key={f} value={f}>{f === 'All' ? 'All Faculty' : f}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label" style={{ marginBottom: '0.3rem', display: 'block', fontSize: '0.78rem' }}>Course</label>
+                <select
+                  className="input"
+                  value={summaryCourse}
+                  onChange={(e) => setSummaryCourse(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  {courses.map(c => (
+                    <option key={c} value={c}>{c === 'All' ? 'All Courses' : c}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label" style={{ marginBottom: '0.3rem', display: 'block', fontSize: '0.78rem' }}>Batch Time</label>
+                <select
+                  className="input"
+                  value={summaryBatchTime}
+                  onChange={(e) => setSummaryBatchTime(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  {batchOptions.map(b => (
+                    <option key={b} value={b}>{b === 'All' ? 'All Batches' : b}</option>
+                  ))}
+                </select>
+              </div>
             </div>
+
+            {summaryStats && (
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '0.9rem', fontSize: '0.82rem', color: '#334155' }}>
+                <span><b>Students:</b> {summaryStats.distinctStudents || summaryData.length}</span>
+                <span><b>Class Days Logged:</b> {summaryStats.distinctDates || 0}</span>
+                <span style={{ color: '#16a34a' }}><b>Present:</b> {summaryStats.presentCount || 0}</span>
+                <span style={{ color: '#dc2626' }}><b>Absent:</b> {summaryStats.absentCount || 0}</span>
+                <span style={{ color: '#d97706' }}><b>Leave:</b> {summaryStats.leaveCount || 0}</span>
+                <span><b>Overall Rate:</b> {summaryStats.percentage || 0}%</span>
+              </div>
+            )}
           </div>
 
           {/* Summary Data Table */}
@@ -989,7 +1143,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                       const rateColor = pct >= 75 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626';
 
                       return (
-                        <tr key={row.student_id || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <tr key={`${row.student_id || idx}-${row.course || ''}-${row.batch_id || idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
                           <td data-label="Student Name" data-card-primary style={{ padding: '0.85rem 1rem' }}>
                             <b style={{ color: '#0f172a' }}>{row.student_name}</b>
                             <span style={{ fontSize: '0.78rem', color: '#64748b', display: 'block' }}>ID: {row.student_id}</span>

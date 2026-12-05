@@ -54,6 +54,9 @@ export function sortBatchesChronologically(list) {
 }
 
 function getBatchStudentCount(batch) {
+  if (batch?.active_student_count != null && Number.isFinite(Number(batch.active_student_count))) {
+    return Math.max(0, Math.trunc(Number(batch.active_student_count)));
+  }
   const students = String(batch?.students || '')
     .split(/[\r\n,]+/)
     .map(student => student.trim())

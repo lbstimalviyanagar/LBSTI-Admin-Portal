@@ -89,7 +89,11 @@ export default function CourseContentPage({ user, onToast }) {
 
   // Modals state
   const [showCourseModal, setShowCourseModal] = useState(false);
-  const [courseFormData, setCourseFormData] = useState({ id: null, name: '', code: '', category: 'General', duration: '3 Months', timing: '', schedule: '', description: '', is_active: 1 });
+  const [courseFormData, setCourseFormData] = useState({
+    id: null, name: '', code: '', category: 'General', duration: '3 Months',
+    timing: '', schedule: '', description: '', is_active: 1,
+    show_on_website: 1, website_fee: '', website_highlights: '', website_image_url: ''
+  });
   const [courseUploadFile, setCourseUploadFile] = useState(null);
   const [savingCourse, setSavingCourse] = useState(false);
 
@@ -572,7 +576,11 @@ export default function CourseContentPage({ user, onToast }) {
             className="btn primary"
             type="button"
             onClick={() => {
-              setCourseFormData({ id: null, name: '', code: '', category: 'IT & Software', duration: '3 Months', timing: '', schedule: '', description: '', is_active: 1 });
+              setCourseFormData({
+                id: null, name: '', code: '', category: 'IT & Software', duration: '3 Months',
+                timing: '', schedule: '', description: '', is_active: 1,
+                show_on_website: 1, website_fee: '', website_highlights: '', website_image_url: ''
+              });
               setCourseUploadFile(null);
               setShowCourseModal(true);
             }}
@@ -720,6 +728,10 @@ export default function CourseContentPage({ user, onToast }) {
                     <span>⏱ <b>Duration:</b> {selectedCourse.duration || 'Flexible'}</span>
                     {selectedCourse.timing && <span>🕒 <b>Timing:</b> {selectedCourse.timing}</span>}
                     {selectedCourse.schedule && <span>📅 <b>Schedule:</b> {selectedCourse.schedule}</span>}
+                    {selectedCourse.website_fee && <span>💰 <b>Website Fee:</b> {selectedCourse.website_fee}</span>}
+                    <span style={{ color: Number(selectedCourse.show_on_website ?? 1) === 1 ? '#047857' : '#64748b', fontWeight: 600 }}>
+                      🌐 {Number(selectedCourse.show_on_website ?? 1) === 1 ? 'Synced to lbstimn.com' : 'Hidden from Website'}
+                    </span>
                     <span>📚 <b>Modules:</b> {contentList.length}</span>
                     <span>📑 <b>Syllabus docs:</b> {syllabusList.length}</span>
                     <span>📝 <b>Study notes:</b> {notesList.length}</span>
@@ -732,7 +744,13 @@ export default function CourseContentPage({ user, onToast }) {
                     type="button"
                     style={{ fontSize: '0.85rem', padding: '0.4rem 0.75rem' }}
                     onClick={() => {
-                      setCourseFormData({ ...selectedCourse });
+                      setCourseFormData({
+                        ...selectedCourse,
+                        show_on_website: selectedCourse.show_on_website ?? 1,
+                        website_fee: selectedCourse.website_fee ?? '',
+                        website_highlights: selectedCourse.website_highlights ?? '',
+                        website_image_url: selectedCourse.website_image_url ?? ''
+                      });
                       setCourseUploadFile(null);
                       setShowCourseModal(true);
                     }}
@@ -1559,6 +1577,51 @@ export default function CourseContentPage({ user, onToast }) {
                     onChange={(e) => setCourseFormData({ ...courseFormData, description: e.target.value })}
                     placeholder="Brief description of the course, target audience, and key skills taught."
                   />
+                </div>
+                <div style={{ padding: '12px', borderRadius: '10px', background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <b style={{ fontSize: '0.86rem', color: '#0f172a' }}>Official Website CMS (lbstimn.com)</b>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 600, cursor: 'pointer', color: '#1e293b' }}>
+                      <input
+                        type="checkbox"
+                        checked={Number(courseFormData.show_on_website ?? 1) === 1}
+                        onChange={(e) => setCourseFormData({ ...courseFormData, show_on_website: e.target.checked ? 1 : 0 })}
+                      />
+                      Show on lbstimn.com
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label className="label">Website Fee Display</label>
+                      <input
+                        type="text"
+                        className="input"
+                        value={courseFormData.website_fee || ''}
+                        onChange={(e) => setCourseFormData({ ...courseFormData, website_fee: e.target.value })}
+                        placeholder="e.g., ₹8,500 or ₹1,500/mo"
+                      />
+                    </div>
+                    <div>
+                      <label className="label">Website Cover Image URL</label>
+                      <input
+                        type="url"
+                        className="input"
+                        value={courseFormData.website_image_url || ''}
+                        onChange={(e) => setCourseFormData({ ...courseFormData, website_image_url: e.target.value })}
+                        placeholder="https://lbstimn.com/images/..."
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="label">Website Course Highlights</label>
+                    <textarea
+                      className="input"
+                      rows={2}
+                      value={courseFormData.website_highlights || ''}
+                      onChange={(e) => setCourseFormData({ ...courseFormData, website_highlights: e.target.value })}
+                      placeholder="Key highlights shown on lbstimn.com (e.g., Live Projects, Govt. Recognized Certificate, 100% Practical)"
+                    />
+                  </div>
                 </div>
                 {isAdmin && (
                   <div>

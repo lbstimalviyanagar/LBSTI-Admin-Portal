@@ -4,6 +4,7 @@ export const STATUSES = [
   "New Enquiry",
   "In Discussion",
   "Campus Visit Booked",
+  "Verification",
   "Admission Confirmed",
   "Deferred / Follow-up",
   "Lost / Closed"
@@ -12,6 +13,7 @@ export const OPEN_STATUSES = [
   "New Enquiry",
   "In Discussion",
   "Campus Visit Booked",
+  "Verification",
   "Deferred / Follow-up",
   "New",
   "No Response",
@@ -26,6 +28,7 @@ export function normalizeStatus(st) {
   if (lower === "new" || lower === "new enquiry") return "New Enquiry";
   if (lower === "in discussion" || lower === "counseling scheduled" || lower === "counseling done") return "In Discussion";
   if (lower === "campus visit booked" || lower === "visit booked") return "Campus Visit Booked";
+  if (lower === "verification" || lower === "pending verification" || lower === "for verification") return "Verification";
   if (lower === "admission confirmed" || lower === "confirmed" || lower === "admitted" || lower === "enrolled") return "Admission Confirmed";
   if (lower === "deferred / follow-up" || lower === "deferred" || lower === "follow-up" || lower === "followup" || lower === "no response") return "Deferred / Follow-up";
   if (lower === "lost / closed" || lower === "lost" || lower === "closed" || lower === "dropped") return "Lost / Closed";
@@ -201,6 +204,7 @@ export const SCOL = {
   "New Enquiry": "#2563eb",
   "In Discussion": "#7c3aed",
   "Campus Visit Booked": "#0d9488",
+  "Verification": "#6366f1",
   "Admission Confirmed": "#047857",
   "Deferred / Follow-up": "#d97706",
   "Lost / Closed": "#b91c1c",
@@ -246,7 +250,7 @@ export const dayDiff = (a, b) => {
 
 export const localDate = (s) => {
   if (!s) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s));
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s).trim());
   return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
 };
 

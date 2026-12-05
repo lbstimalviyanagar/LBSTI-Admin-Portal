@@ -1,0 +1,154 @@
+/* Global Responsive UI/UX Hardening (Desktop, Tablet, Mobile) */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root,
+#app,
+.app,
+.app-shell {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+body {
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  line-height: 1.35;
+}
+
+p, li, td, th, label, span, div {
+  overflow-wrap: break-word;
+}
+
+/* Prevent long strings/URLs/codes inside flex & grid children from pushing width */
+.main,
+.content,
+.card,
+.stats,
+.kpi-grid,
+.dash-kpi-grid,
+.filter-grid,
+.expense-summary-grid,
+.dashboard-master-container,
+.dashboard-hero-v2 {
+  min-width: 0;
+}
+
+.app-shell > *,
+.content > *,
+.card > *,
+.main > * {
+  min-width: 0;
+}
+
+/* Status pill for Enquiries Verification state */
+.pill.s-verification {
+  background: #e0e7ff;
+  color: #4338ca;
+  border-color: #c7d2fe;
+}
+
+/* Scrollable wide data tables without page-level horizontal overflow */
+.table-scroll,
+.tbl-scroll,
+.table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Wrap toolbars, tabs, action rows, and modal footers cleanly */
+.page-head,
+.controls,
+.acts,
+.tabs,
+.fees-tabs,
+.modal-footer,
+.modal > footer,
+.expenses-heading-actions,
+.student-attendance-actions,
+.dashboard-filter-bar {
+  flex-wrap: wrap;
+}
+
+/* Prevent oversized inputs/selects/textareas from overflowing parent grid/flex */
+.input,
+.select,
+textarea,
+input,
+select {
+  max-width: 100%;
+}
+
+/* Responsive container padding */
+.content {
+  padding: 24px;
+}
+
+/* Tablet breakpoint (<= 1024px) */
+@media (max-width: 1024px) {
+  .content {
+    padding: 16px;
+  }
+
+  .card {
+    max-width: 100%;
+  }
+}
+
+/* Mobile breakpoint (<= 640px) */
+@media (max-width: 640px) {
+  .content {
+    padding: 12px;
+  }
+
+  .page-head {
+    gap: 10px;
+    align-items: flex-start !important;
+  }
+
+  .page-head .controls,
+  .dashboard-filter-bar,
+  .expenses-heading-actions {
+    width: 100%;
+  }
+
+  .filter-grid,
+  .fgrid,
+  .filters,
+  .expense-filters {
+    grid-template-columns: 1fr !important;
+  }
+
+  .dashboard-hero-v2 {
+    padding: 14px 16px !important;
+  }
+
+  .modal,
+  .dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    max-height: 90vh !important;
+    overflow-y: auto !important;
+  }
+
+  .modal-body {
+    padding: 14px;
+  }
+
+  .fees-tabs .fee-tab {
+    flex: 1 1 auto;
+    text-align: center;
+  }
+}
+

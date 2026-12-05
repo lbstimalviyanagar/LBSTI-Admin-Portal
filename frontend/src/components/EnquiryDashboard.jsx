@@ -536,7 +536,7 @@ export default function EnquiryDashboard({
                         {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
                       </td>
                       <td data-label="Follow-up">
-                        {!OPEN_STATUSES.includes(e.status) ? (
+                        {!OPEN_STATUSES.includes(normalizeStatus(e.status)) ? (
                           <span className="muted">–</span>
                         ) : !d ? (
                           <span className="muted">Not set</span>

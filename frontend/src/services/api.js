@@ -756,6 +756,8 @@ export const api = {
     const params = new URLSearchParams();
     if (filters.month) params.append("month", filters.month);
     if (filters.course && filters.course !== "All") params.append("course", filters.course);
+    if (filters.batch_time && filters.batch_time !== "All") params.append("batch_time", filters.batch_time);
+    if (filters.faculty && filters.faculty !== "All") params.append("faculty", filters.faculty);
     const qs = params.toString();
     return request(`/student-attendance/summary${qs ? '?' + qs : ''}`, { method: "GET" });
   },

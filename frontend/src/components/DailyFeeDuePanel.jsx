@@ -7,7 +7,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('dueSoon'); // 'overdue' | 'dueSoon' | 'upcoming'
+  const [tab, setTab] = useState('dueToday'); // 'dueToday' | 'overdue' | 'dueSoon' | 'upcoming'
   const [search, setSearch] = useState('');
   const [sendingId, setSendingId] = useState(null);
   const [expanded, setExpanded] = useState(!compact);
@@ -18,11 +18,13 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
     try {
       const res = await api.getDailyDueFeeReminders();
       setData(res);
-      if (res?.summary?.overdueCount > 0 && res?.summary?.dueSoonCount === 0) {
+      if ((res?.summary?.dueTodayCount || 0) > 0) {
+        setTab('dueToday');
+      } else if ((res?.summary?.overdueCount || 0) > 0) {
         setTab('overdue');
-      } else if (res?.summary?.dueSoonCount > 0) {
+      } else if ((res?.summary?.dueSoonCount || 0) > 0) {
         setTab('dueSoon');
-      } else if (res?.summary?.upcomingCount > 0) {
+      } else if ((res?.summary?.upcomingCount || 0) > 0) {
         setTab('upcoming');
       }
     } catch (err) {
@@ -38,7 +40,11 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
 
   const list = useMemo(() => {
     if (!data) return [];
-    const base = tab === 'overdue' ? (data.overdue || []) : tab === 'dueSoon' ? (data.dueSoon || []) : (data.upcoming || []);
+    const base =
+      tab === 'dueToday' ? (data.dueToday || []) :
+      tab === 'overdue' ? (data.overdue || []) :
+      tab === 'dueSoon' ? (data.dueSoon || []) :
+      (data.upcoming || []);
     if (!search.trim()) return base;
     const q = search.toLowerCase();
     return base.filter(item =>
@@ -89,14 +95,17 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
     );
   }
 
-  const summary = data?.summary || { overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, totalActionable: 0 };
+  const summary = data?.summary || { dueTodayCount: 0, overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, totalActionable: 0 };
 
   return (
     <div className="card" style={{ padding: '16px 20px', borderLeft: '4px solid #d97706', background: '#fffdf7' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <b style={{ fontSize: '1rem', color: '#0f172a' }}>Daily Fee Due & Reminders ({data?.month})</b>
+            <b style={{ fontSize: '1rem', color: '#0f172a' }}>Daily Fee Due &amp; Reminders ({data?.month})</b>
+            <span style={{ background: '#dcfce7', color: '#15803d', fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
+              Due Today: {summary.dueTodayCount || 0}
+            </span>
             <span style={{ background: '#fee2e2', color: '#b91c1c', fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
               Overdue: {summary.overdueCount}
             </span>
@@ -108,11 +117,11 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
             </span>
           </div>
           <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-            Cycle Rule: DOA 1–15 due before 10th &bull; DOA 16–31 due before 20th (Active students only)
+            Cycle Rule: DOA 1–10 &amp; 16–20 on exact date &bull; DOA 11–15 by 10th &bull; DOA 21–31 by 20th (Active only)
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <button type="button" className="btn sm" onClick={loadReminders}>Refresh</button>
           {compact && (
             <button type="button" className="btn sm primary" onClick={() => setExpanded(v => !v)}>
@@ -122,10 +131,26 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
         </div>
       </div>
 
+      {(data?.dueToday?.length > 0) && (
+        <div style={{ marginTop: '12px', padding: '10px 14px', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #86efac', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div style={{ fontSize: '0.84rem', color: '#166534' }}>
+            <b>Due Today ({data.dueToday.length}):</b> Immediate on-date reminders pending for {data.date}.
+          </div>
+          {(!expanded || tab !== 'dueToday') && (
+            <button type="button" className="btn sm primary" onClick={() => { setExpanded(true); setTab('dueToday'); }}>
+              Review Due Today
+            </button>
+          )}
+        </div>
+      )}
+
       {expanded && (
         <div style={{ marginTop: '14px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button type="button" className={`btn sm ${tab === 'dueToday' ? 'primary' : ''}`} onClick={() => setTab('dueToday')}>
+                Due Today ({summary.dueTodayCount || 0})
+              </button>
               <button type="button" className={`btn sm ${tab === 'overdue' ? 'danger' : ''}`} onClick={() => setTab('overdue')}>
                 Overdue ({summary.overdueCount})
               </button>
@@ -183,7 +208,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
                       <td>
                         <span style={{
                           fontWeight: 700,
-                          color: item.urgency === 'overdue' ? '#b91c1c' : item.urgency === 'due_soon' ? '#b45309' : '#0369a1'
+                          color: item.urgency === 'due_today' ? '#15803d' : item.urgency === 'overdue' ? '#b91c1c' : item.urgency === 'due_soon' ? '#b45309' : '#0369a1'
                         }}>
                           {item.dueDate}
                         </span>

@@ -201,6 +201,7 @@ function seedDefaultCourses($pdo) {
 
 function getCourses($pdo) {
     ensureCourseContentTables($pdo);
+    ensureCourseWebsiteColumns($pdo);
     try {
         $all = isset($_GET['all']) && $_GET['all'] === 'true';
         $sql = "SELECT c.*,
@@ -224,6 +225,7 @@ function getCourses($pdo) {
 
 function createCourse($pdo, $body, $user = null) {
     ensureCourseContentTables($pdo);
+    ensureCourseWebsiteColumns($pdo);
     $name = trim($body['name'] ?? '');
     if (!$name) {
         http_response_code(400);
@@ -237,10 +239,24 @@ function createCourse($pdo, $body, $user = null) {
     $schedule = trim($body['schedule'] ?? '');
     $category = trim($body['category'] ?? 'General');
     $description = trim($body['description'] ?? '');
+    $showOnWebsite = (isset($body['show_on_website']) || isset($body['showOnWebsite']))
+        ? ((!empty($body['show_on_website']) || !empty($body['showOnWebsite'])) ? 1 : 0)
+        : 1;
+    $websiteFee = trim((string)($body['website_fee'] ?? $body['websiteFee'] ?? ''));
+    $websiteHighlights = trim((string)($body['website_highlights'] ?? $body['websiteHighlights'] ?? ''));
+    $websiteImageUrl = trim((string)($body['website_image_url'] ?? $body['websiteImageUrl'] ?? ''));
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO courses (name, code, duration, timing, schedule, category, description, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)");
-        $stmt->execute([$name, $code, $duration, $timing ?: null, $schedule ?: null, $category, $description]);
+        $stmt = $pdo->prepare("
+            INSERT INTO courses (
+                name, code, duration, timing, schedule, category, description,
+                show_on_website, website_fee, website_highlights, website_image_url, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        ");
+        $stmt->execute([
+            $name, $code, $duration, $timing ?: null, $schedule ?: null, $category, $description,
+            $showOnWebsite, $websiteFee ?: null, $websiteHighlights ?: null, $websiteImageUrl ?: null
+        ]);
         $id = $pdo->lastInsertId();
 
         $fetchStmt = $pdo->prepare("SELECT * FROM courses WHERE id = ?");
@@ -254,6 +270,7 @@ function createCourse($pdo, $body, $user = null) {
 
 function updateCourse($pdo, $id, $body) {
     ensureCourseContentTables($pdo);
+    ensureCourseWebsiteColumns($pdo);
     $id = (int)$id;
     if (!$id) {
         http_response_code(400);
@@ -306,6 +323,26 @@ function updateCourse($pdo, $id, $body) {
     if (isset($body['is_active']) || isset($body['isActive'])) {
         $fields[] = "is_active = ?";
         $params[] = (!empty($body['is_active']) || !empty($body['isActive'])) ? 1 : 0;
+    }
+    if (array_key_exists('show_on_website', $body) || array_key_exists('showOnWebsite', $body)) {
+        $val = array_key_exists('show_on_website', $body) ? $body['show_on_website'] : $body['showOnWebsite'];
+        $fields[] = "show_on_website = ?";
+        $params[] = !empty($val) ? 1 : 0;
+    }
+    if (array_key_exists('website_fee', $body) || array_key_exists('websiteFee', $body)) {
+        $val = trim((string)($body['website_fee'] ?? $body['websiteFee'] ?? ''));
+        $fields[] = "website_fee = ?";
+        $params[] = $val !== '' ? $val : null;
+    }
+    if (array_key_exists('website_highlights', $body) || array_key_exists('websiteHighlights', $body)) {
+        $val = trim((string)($body['website_highlights'] ?? $body['websiteHighlights'] ?? ''));
+        $fields[] = "website_highlights = ?";
+        $params[] = $val !== '' ? $val : null;
+    }
+    if (array_key_exists('website_image_url', $body) || array_key_exists('websiteImageUrl', $body)) {
+        $val = trim((string)($body['website_image_url'] ?? $body['websiteImageUrl'] ?? ''));
+        $fields[] = "website_image_url = ?";
+        $params[] = $val !== '' ? $val : null;
     }
 
     if (empty($fields)) {

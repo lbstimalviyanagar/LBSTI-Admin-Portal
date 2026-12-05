@@ -26,10 +26,19 @@ const EMPTY_FORM = {
 };
 
 function localDate(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch (e) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
 }
 
 function currency(amount) {
@@ -73,9 +82,10 @@ function chartTooltip({ active, payload, label }) {
   );
 }
 
-export default function ExpensesPage({ onToast }) {
+export default function ExpensesPage({ user, fees = [], onToast }) {
   const [expenses, setExpenses] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [localFees, setLocalFees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -142,15 +152,30 @@ export default function ExpensesPage({ onToast }) {
       .reduce((sum, expense) => sum + Number(expense.amount), 0);
     const pending = expenses.filter(expense => expense.paymentStatus === 'Pending');
     const paid = expenses.filter(expense => expense.paymentStatus === 'Paid');
+    const effectiveFees = Array.isArray(fees) && fees.length > 0 ? fees : localFees;
+    const monthIncome = effectiveFees
+      .filter(f => String(f.paymentDate || f.payment_date || '').startsWith(thisMonth))
+      .reduce((sum, f) => sum + Number(f.amount || 0), 0);
+    const netSurplus = monthIncome - monthTotal;
     return {
       total,
       today: todayTotal,
       month: monthTotal,
+      monthIncome,
+      netSurplus,
       pending: pending.reduce((sum, expense) => sum + Number(expense.amount), 0),
       pendingCount: pending.length,
       paid: paid.reduce((sum, expense) => sum + Number(expense.amount), 0)
     };
-  }, [expenses, thisMonth, today]);
+  }, [expenses, fees, localFees, thisMonth, today]);
+
+  useEffect(() => {
+    if ((!fees || fees.length === 0) && String(user?.role || '').toLowerCase() === 'admin') {
+      api.getFees().then(res => {
+        if (Array.isArray(res)) setLocalFees(res);
+      }).catch(() => {});
+    }
+  }, [fees, user?.role]);
 
   const visibleExpenses = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -460,6 +485,41 @@ export default function ExpensesPage({ onToast }) {
             <small>{card.hint}</small>
           </button>
         ))}
+      </section>
+
+      <section
+        className="card"
+        aria-label="Monthly Income vs Expense Net Surplus"
+        style={{
+          marginBottom: '16px',
+          padding: '14px 18px',
+          borderLeft: `4px solid ${summary.netSurplus >= 0 ? '#059669' : '#dc2626'}`,
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '14px'
+        }}
+      >
+        <div>
+          <div style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
+            Monthly Income vs. Expense ({thisMonth})
+          </div>
+          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: summary.netSurplus >= 0 ? '#047857' : '#b91c1c', marginTop: '2px' }}>
+            {summary.netSurplus >= 0 ? 'Net Surplus: ' : 'Net Deficit: '}
+            {currency(Math.abs(summary.netSurplus))}
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap', fontSize: '0.88rem' }}>
+          <div>
+            <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Fee Income (This Month)</span>
+            <b style={{ color: '#047857' }}>{currency(summary.monthIncome)}</b>
+          </div>
+          <div>
+            <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Expenses (This Month)</span>
+            <b style={{ color: '#dc2626' }}>{currency(summary.month)}</b>
+          </div>
+        </div>
       </section>
 
       <section className="card expense-records-card">

@@ -435,7 +435,7 @@ export default function DashboardPage({
         )}
 
         {canSeeEnquiries && (
-          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('enquiries')} style={{ borderTop: '3px solid #2563eb', cursor: 'pointer' }}>
+          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('table')} style={{ borderTop: '3px solid #2563eb', cursor: 'pointer' }}>
             <div className="dash-kpi-label">Admissions Funnel</div>
             <div className="dash-kpi-value" style={{ color: '#1d4ed8' }}>{metrics.totalEnq} <span style={{ fontSize: '0.9rem', fontWeight: 600, color: '#047857' }}>({metrics.conversionRate}% conv)</span></div>
             <div className="dash-kpi-sub">{metrics.confirmedEnq} confirmed &bull; {metrics.priorityFollowUps} pending follow-ups</div>
@@ -443,7 +443,7 @@ export default function DashboardPage({
         )}
 
         {(canSeeStudents || isTeacher) && (
-          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate(isTeacher ? 'student_attendance' : 'students')} style={{ borderTop: '3px solid #8b5cf6', cursor: 'pointer' }}>
+          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate(isTeacher ? 'student-attendance' : 'students')} style={{ borderTop: '3px solid #8b5cf6', cursor: 'pointer' }}>
             <div className="dash-kpi-label">Active Students &amp; Enrollments</div>
             <div className="dash-kpi-value" style={{ color: '#6d28d9' }}>{metrics.activeStu} <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#64748b' }}>({metrics.activeEnr} active courses)</span></div>
             <div className="dash-kpi-sub">{metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped</div>
@@ -451,7 +451,7 @@ export default function DashboardPage({
         )}
 
         {canSeeStudentAttendance && (
-          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('student_attendance')} style={{ borderTop: '3px solid #f59e0b', cursor: 'pointer' }}>
+          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('student-attendance')} style={{ borderTop: '3px solid #f59e0b', cursor: 'pointer' }}>
             <div className="dash-kpi-label">Today&apos;s Student Attendance</div>
             <div className="dash-kpi-value" style={{ color: '#b45309' }}>{metrics.stuPresentToday} Present</div>
             <div className="dash-kpi-sub">{metrics.stuAbsentToday} Absent today &bull; Tap to mark batch</div>
@@ -564,7 +564,7 @@ export default function DashboardPage({
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
             {canSeeStudentAttendance && (
-              <button type="button" className="btn sm primary" onClick={() => onNavigate && onNavigate('student_attendance')}>
+              <button type="button" className="btn sm primary" onClick={() => onNavigate && onNavigate('student-attendance')}>
                 Mark Student Attendance
               </button>
             )}

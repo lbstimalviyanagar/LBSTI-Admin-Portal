@@ -10,8 +10,8 @@ export function parseSortableDate(val) {
 
   const str = String(val).trim();
 
-  // Check for time slot range like "07:00 AM - 08:00 AM", "06:00 AM", or "7 AM"
-  const timeSlotMatch = str.match(/(\d{1,2})(?::(\d{2}))?\s*(AM|PM)/i);
+  // Check for pure time slot range like "07:00 AM - 08:00 AM", "06:00 AM", or "7 AM"
+  const timeSlotMatch = str.match(/^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b/i);
   if (timeSlotMatch) {
     let hours = parseInt(timeSlotMatch[1], 10);
     const minutes = timeSlotMatch[2] ? parseInt(timeSlotMatch[2], 10) : 0;
@@ -21,8 +21,9 @@ export function parseSortableDate(val) {
     return hours * 60 + minutes; // Minute of day
   }
 
-  // Standard date parsing (YYYY-MM-DD or ISO)
-  const parsed = Date.parse(str.replace(' ', 'T'));
+  // Standard date parsing (YYYY-MM-DD, "25 Oct 2023", or ISO)
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(str) ? str.replace(' ', 'T') : str;
+  const parsed = Date.parse(isoCandidate);
   if (!isNaN(parsed)) return parsed;
 
   const direct = new Date(str).getTime();

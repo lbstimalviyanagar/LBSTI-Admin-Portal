@@ -96,7 +96,7 @@ export default function EnquiriesTable({
     if (course !== "All" && e.course !== course) return false;
     if (source !== "All" && normalizeLeadSource(e.source) !== source) return false;
     if (counselor !== "All" && canonicalCounselorName(e.assignedTo) !== counselor && e.assignedTo !== counselor) return false;
-    if (status !== "All" && e.status !== status) return false;
+    if (status !== "All" && normalizedStatus !== status) return false;
     if (!inRange(e, dateRange)) return false;
 
     if (queryTerms.length > 0) {
@@ -115,8 +115,8 @@ export default function EnquiriesTable({
     let y = b[sortKey];
 
     if (sortKey === "status") {
-      x = STATUSES.indexOf(x);
-      y = STATUSES.indexOf(y);
+      x = STATUSES.indexOf(normalizeStatus(x));
+      y = STATUSES.indexOf(normalizeStatus(y));
     } else if (sortKey === "createdAt" || sortKey === "inquiryDate" || sortKey === "followUpDate") {
       const inf = sortDir > 0 ? Infinity : -Infinity;
       const valA = sortKey === "inquiryDate" ? (a.inquiryDate || a.createdAt) : x;
@@ -475,15 +475,20 @@ export default function EnquiriesTable({
                       <td data-label="Phone"><span className="mobile-cell-value">{e.phone}</span></td>
                       <td data-label="Source"><span className="mobile-cell-value">{normalizeLeadSource(e.source)}</span></td>
                       <td data-label="Status">
-                        <span className={`pill s-${slug(e.status)}`}>
-                          {e.status}
-                        </span>
+                        {(() => {
+                          const normSt = normalizeStatus(e.status);
+                          return (
+                            <span className={`pill s-${slug(normSt)}`}>
+                              {normSt}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td data-label="Counselor">
                         {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
                       </td>
                       <td data-label="Follow-up Date">
-                        {e.status === "Admission Confirmed" || e.status === "Confirmed" || e.status === "Lost / Closed" || e.status === "Dropped" ? (
+                        {normalizeStatus(e.status) === "Admission Confirmed" || normalizeStatus(e.status) === "Lost / Closed" ? (
                           <span className="muted">–</span>
                         ) : !d ? (
                           <span className="muted">Not set</span>
@@ -553,7 +558,18 @@ export default function EnquiriesTable({
                             <span className="desktop-action-label">Edit</span>
                             <span className="mobile-action-label">Edit lead</span>
                           </button>
-                          {e.status !== "Admission Confirmed" && e.status !== "Confirmed" && isPendingFU(e) && (
+                          {normalizeStatus(e.status) === "Verification" ? (
+                            <button
+                              className="btn sm ok"
+                              type="button"
+                              title="Verify details and confirm admission"
+                              aria-label={`Verify and confirm admission for ${e.name}`}
+                              onClick={() => onConfirmAdmission(e.id)}
+                            >
+                              <Icon name="check" size={16} />
+                              <span>Verify &amp; Confirm</span>
+                            </button>
+                          ) : normalizeStatus(e.status) !== "Admission Confirmed" && isPendingFU(e) && (
                             <button
                               className="btn sm ok icon"
                               type="button"

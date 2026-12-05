@@ -61,8 +61,13 @@ export default function App() {
   const [feeLoadError, setFeeLoadError] = useState('');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
 
-  // Start each session in Enquiries; the logo is the dashboard entry point.
-  const [tab, setTabState] = useState('table');
+  const [tab, setTabState] = useState(() => {
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (VALID_TABS.includes(hash)) return hash;
+    } catch (e) {}
+    return 'table';
+  });
 
   const setTab = useCallback((newTab) => {
     const nextTab = VALID_TABS.includes(newTab) ? newTab : 'dashboard';
@@ -79,8 +84,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setTab('table');
-  }, [setTab]);
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (!hash) {
+        window.location.hash = tab;
+      } else if (VALID_TABS.includes(hash) && hash !== tab) {
+        setTabState(hash);
+      }
+    } catch (e) {}
+  }, [tab]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -557,16 +569,6 @@ export default function App() {
               </div>
 
               <div className="controls" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <DateRangeFilter
-                  id="dash-range"
-                  value={dashRangeKind}
-                  onChange={setDashRangeKind}
-                  from={dashFrom}
-                  to={dashTo}
-                  onFromChange={setDashFrom}
-                  onToChange={setDashTo}
-                />
-
                 <button
                   className="btn"
                   type="button"
@@ -711,6 +713,7 @@ export default function App() {
           {tab === 'expenses' && (
             <ExpensesPage
               user={user}
+              fees={fees}
               onToast={addToast}
             />
           )}

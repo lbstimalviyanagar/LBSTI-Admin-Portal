@@ -146,40 +146,99 @@ function getBatches($pdo) {
         ");
         $stmt->execute($params);
         $batches = $stmt->fetchAll(PDO::FETCH_ASSOC);
-        $assignedCounts = [];
+        $activeStudentsMap = []; // batchId => [uniqueKey => displayName]
+        $stuStatusByToken = [];
+        try {
+            $allStuStmt = $pdo->query("SELECT id, student_id, name, status FROM students");
+            while ($sr = $allStuStmt->fetch(PDO::FETCH_ASSOC)) {
+                $isStuActive = strtolower(trim((string)($sr['status'] ?? 'Active'))) === 'active';
+                $tokens = array_filter([
+                    strtolower(trim((string)($sr['student_id'] ?? ''))),
+                    strtolower(trim(preg_replace('/\s+/', ' ', (string)($sr['name'] ?? ''))))
+                ]);
+                foreach ($tokens as $tok) {
+                    if (!isset($stuStatusByToken[$tok])) {
+                        $stuStatusByToken[$tok] = $isStuActive;
+                    } else {
+                        // Active wins if duplicate names exist
+                        $stuStatusByToken[$tok] = $stuStatusByToken[$tok] || $isStuActive;
+                    }
+                }
+            }
+        } catch (Exception $e) {}
+
         try {
             $cntStmt = $pdo->query("
-                SELECT sba.batch_id, COUNT(DISTINCT sba.student_record_id) AS cnt
+                SELECT sba.batch_id, s.student_id, s.name
                 FROM student_batch_assignments sba
                 JOIN students s ON s.id = sba.student_record_id
                 WHERE sba.batch_id IS NOT NULL
                   AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
-                GROUP BY sba.batch_id
+                  AND (
+                      NOT EXISTS (SELECT 1 FROM enrollments e0 WHERE e0.student_id = s.student_id)
+                      OR EXISTS (SELECT 1 FROM enrollments e1 WHERE e1.student_id = s.student_id AND LOWER(TRIM(COALESCE(e1.status, 'Active'))) = 'active')
+                  )
             ");
             while ($r = $cntStmt->fetch(PDO::FETCH_ASSOC)) {
-                $assignedCounts[(string)$r['batch_id']] = (int)$r['cnt'];
+                $bid = (string)$r['batch_id'];
+                $ukey = strtolower(trim((string)($r['student_id'] ?: $r['name'])));
+                if ($ukey !== '') $activeStudentsMap[$bid][$ukey] = trim((string)$r['name']);
             }
         } catch (Exception $e) {}
         try {
             $enrCntStmt = $pdo->query("
-                SELECT e.batch_id, COUNT(DISTINCT e.student_id) AS cnt
+                SELECT e.batch_id, s.student_id, s.name
                 FROM enrollments e
                 JOIN students s ON s.student_id = e.student_id
                 WHERE e.batch_id IS NOT NULL
                   AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
                   AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
-                GROUP BY e.batch_id
             ");
             while ($r = $enrCntStmt->fetch(PDO::FETCH_ASSOC)) {
                 $bid = (string)$r['batch_id'];
-                $assignedCounts[$bid] = max($assignedCounts[$bid] ?? 0, (int)$r['cnt']);
+                $ukey = strtolower(trim((string)($r['student_id'] ?: $r['name'])));
+                if ($ukey !== '') $activeStudentsMap[$bid][$ukey] = trim((string)$r['name']);
             }
         } catch (Exception $e) {}
 
         foreach ($batches as &$batch) {
-            $rosterCount = trim((string)($batch['students'] ?? '')) !== '' ? countBatchStudentRoster($batch['students']) : 0;
-            $dbAssignedCount = $assignedCounts[(string)$batch['id']] ?? 0;
-            $batch['student_count'] = max((int)($batch['student_count'] ?? 0), $rosterCount, $dbAssignedCount);
+            $bid = (string)$batch['id'];
+            $dbRoster = $activeStudentsMap[$bid] ?? [];
+            $rawStudents = trim((string)($batch['students'] ?? ''));
+            $filteredRosterNames = [];
+            $seenNamesLower = [];
+
+            foreach ($dbRoster as $dName) {
+                $nl = strtolower(trim(preg_replace('/\s+/', ' ', (string)$dName)));
+                if ($nl !== '' && !isset($seenNamesLower[$nl])) {
+                    $seenNamesLower[$nl] = true;
+                    $filteredRosterNames[] = $dName;
+                }
+            }
+
+            if ($rawStudents !== '') {
+                $items = array_filter(array_map('trim', preg_split('/[\r\n,]+/', $rawStudents)), function($v) { return $v !== ''; });
+                foreach ($items as $item) {
+                    $norm = strtolower(preg_replace('/\s+/', ' ', $item));
+                    // Exclude any token known to belong strictly to an inactive/completed/dropped student
+                    if (isset($stuStatusByToken[$norm]) && $stuStatusByToken[$norm] === false) {
+                        continue;
+                    }
+                    if (!isset($seenNamesLower[$norm])) {
+                        $seenNamesLower[$norm] = true;
+                        $filteredRosterNames[] = $item;
+                    }
+                }
+            }
+
+            if (count($filteredRosterNames) > 0 || $rawStudents !== '' || !empty($dbRoster)) {
+                $activeCount = count($filteredRosterNames);
+                $batch['students'] = implode(', ', $filteredRosterNames);
+            } else {
+                $activeCount = max(0, (int)($batch['student_count'] ?? 0));
+            }
+            $batch['active_student_count'] = $activeCount;
+            $batch['student_count'] = $activeCount;
         }
         unset($batch);
 
@@ -569,12 +628,16 @@ function getBatchStudents($pdo, $batchIdentifier) {
         try {
             $sbaStmt = $pdo->prepare("
                 SELECT s.id, s.student_id, s.name, s.guardian_name, s.phone, s.email, s.status,
-                       (SELECT e.enrollment_id FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS enrollment_id,
-                       (SELECT e.course FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS course
+                       (SELECT e.enrollment_id FROM enrollments e WHERE e.student_id = s.student_id AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' ORDER BY e.id DESC LIMIT 1) AS enrollment_id,
+                       (SELECT e.course FROM enrollments e WHERE e.student_id = s.student_id AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' ORDER BY e.id DESC LIMIT 1) AS course
                 FROM student_batch_assignments sba
                 JOIN students s ON s.id = sba.student_record_id
                 WHERE sba.batch_id = ?
                   AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                  AND (
+                      NOT EXISTS (SELECT 1 FROM enrollments e0 WHERE e0.student_id = s.student_id)
+                      OR EXISTS (SELECT 1 FROM enrollments e1 WHERE e1.student_id = s.student_id AND LOWER(TRIM(COALESCE(e1.status, 'Active'))) = 'active')
+                  )
                 ORDER BY s.name ASC
             ");
             $sbaStmt->execute([$bid]);

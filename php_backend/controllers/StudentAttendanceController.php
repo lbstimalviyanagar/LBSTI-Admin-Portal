@@ -117,6 +117,7 @@ function getStudentAttendanceRoster($pdo) {
         $includeAll = isset($_GET['include_all']) && $_GET['include_all'] === '1';
         $stuWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'";
         $enrWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'";
+        $batchWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived')";
 
         $students = $pdo->query("
             SELECT id, student_id, name, phone, email, status
@@ -130,6 +131,7 @@ function getStudentAttendanceRoster($pdo) {
                    b.instructor_id, COALESCE(NULLIF(u.full_name, ''), u.username) AS instructor_name
             FROM institute_batches b
             LEFT JOIN portal_users u ON u.id = b.instructor_id
+            {$batchWhere}
             ORDER BY b.date DESC, b.batch_time ASC, b.id ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -485,6 +487,7 @@ function getStudentAttendanceHistory($pdo) {
 }
 
 function getStudentAttendanceSummary($pdo) {
+    date_default_timezone_set('Asia/Kolkata');
     ensureStudentAttendanceTable($pdo);
     ensureStudentAttendanceSources($pdo);
     try {
@@ -493,33 +496,57 @@ function getStudentAttendanceSummary($pdo) {
         $batchTime = $_GET['batch_time'] ?? null;
         $faculty = $_GET['faculty'] ?? null;
 
-        $conditions = ["DATE_FORMAT(date, '%Y-%m') = ?"];
+        $conditions = ["DATE_FORMAT(sa.date, '%Y-%m') = ?"];
         $params = [$month];
 
         if (!empty($course) && strtolower($course) !== 'all') {
-            $conditions[] = "LOWER(TRIM(course)) = LOWER(TRIM(?))";
+            $conditions[] = "LOWER(TRIM(sa.course)) = LOWER(TRIM(?))";
             $params[] = $course;
         }
         if (!empty($batchTime) && strtolower($batchTime) !== 'all') {
-            $conditions[] = "LOWER(TRIM(batch_time)) = LOWER(TRIM(?))";
+            $conditions[] = "LOWER(TRIM(sa.batch_time)) = LOWER(TRIM(?))";
             $params[] = $batchTime;
         }
         if (!empty($faculty) && strtolower($faculty) !== 'all') {
-            $conditions[] = "LOWER(TRIM(recorded_by)) LIKE LOWER(CONCAT('%', TRIM(?), '%'))";
+            $conditions[] = "(
+                LOWER(TRIM(COALESCE(sa.recorded_by, ''))) LIKE LOWER(CONCAT('%', TRIM(?), '%'))
+                OR LOWER(TRIM(COALESCE(bu.full_name, ''))) LIKE LOWER(CONCAT('%', TRIM(?), '%'))
+                OR LOWER(TRIM(COALESCE(bu.username, ''))) LIKE LOWER(CONCAT('%', TRIM(?), '%'))
+                OR EXISTS (
+                    SELECT 1 FROM enrollments e
+                    LEFT JOIN enrollment_schedule_assignments esa ON esa.enrollment_record_id = e.id
+                    LEFT JOIN portal_users eu ON eu.id = esa.faculty_id
+                    WHERE e.student_id = sa.student_id
+                      AND (COALESCE(sa.course, '') = '' OR LOWER(TRIM(e.course)) = LOWER(TRIM(sa.course)))
+                      AND (
+                          LOWER(TRIM(COALESCE(eu.full_name, ''))) LIKE LOWER(CONCAT('%', TRIM(?), '%'))
+                          OR LOWER(TRIM(COALESCE(eu.username, ''))) LIKE LOWER(CONCAT('%', TRIM(?), '%'))
+                      )
+                )
+            )";
+            $params[] = $faculty;
+            $params[] = $faculty;
+            $params[] = $faculty;
+            $params[] = $faculty;
             $params[] = $faculty;
         }
 
         $whereClause = "WHERE " . implode(" AND ", $conditions);
+        $fromJoin = "
+            FROM student_attendance sa
+            LEFT JOIN institute_batches ib ON ib.id = sa.batch_id
+            LEFT JOIN portal_users bu ON bu.id = ib.instructor_id
+        ";
 
         $stmt = $pdo->prepare("
             SELECT 
                 COUNT(*) as total_records,
-                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) as present_count,
-                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) as absent_count,
-                SUM(CASE WHEN status = 'Leave' THEN 1 ELSE 0 END) as leave_count,
-                COUNT(DISTINCT date) as distinct_dates,
-                COUNT(DISTINCT student_id) as distinct_students
-            FROM student_attendance
+                SUM(CASE WHEN sa.status = 'Present' THEN 1 ELSE 0 END) as present_count,
+                SUM(CASE WHEN sa.status = 'Absent' THEN 1 ELSE 0 END) as absent_count,
+                SUM(CASE WHEN sa.status = 'Leave' THEN 1 ELSE 0 END) as leave_count,
+                COUNT(DISTINCT sa.date) as distinct_dates,
+                COUNT(DISTINCT sa.student_id) as distinct_students
+            {$fromJoin}
             {$whereClause}
         ");
         $stmt->execute($params);
@@ -533,20 +560,20 @@ function getStudentAttendanceSummary($pdo) {
 
         $studentStmt = $pdo->prepare("
             SELECT
-                student_id,
-                student_name,
-                course,
-                batch_id,
-                batch_name,
+                sa.student_id,
+                sa.student_name,
+                sa.course,
+                sa.batch_id,
+                sa.batch_name,
                 COUNT(*) AS total_classes,
-                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present_count,
-                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent_count,
-                SUM(CASE WHEN status = 'Leave' THEN 1 ELSE 0 END) AS leave_count,
-                ROUND(100 * SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) / COUNT(*), 1) AS percentage
-            FROM student_attendance
+                SUM(CASE WHEN sa.status = 'Present' THEN 1 ELSE 0 END) AS present_count,
+                SUM(CASE WHEN sa.status = 'Absent' THEN 1 ELSE 0 END) AS absent_count,
+                SUM(CASE WHEN sa.status = 'Leave' THEN 1 ELSE 0 END) AS leave_count,
+                ROUND(100 * SUM(CASE WHEN sa.status = 'Present' THEN 1 ELSE 0 END) / COUNT(*), 1) AS percentage
+            {$fromJoin}
             {$whereClause}
-            GROUP BY student_id, student_name, course, batch_id, batch_name
-            ORDER BY student_name ASC, course ASC, batch_name ASC
+            GROUP BY sa.student_id, sa.student_name, sa.course, sa.batch_id, sa.batch_name
+            ORDER BY sa.student_name ASC, sa.course ASC, sa.batch_name ASC
         ");
         $studentStmt->execute($params);
 
