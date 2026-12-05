@@ -238,24 +238,56 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
 }
 
 function generateNextStudentId($pdo) {
-    $stmt = $pdo->query("SELECT student_id FROM students ORDER BY id DESC LIMIT 100");
-    $maxNum = 1000;
-    while ($row = $stmt->fetch()) {
-        if (preg_match('/(?:S|STU-?)([0-9]+)/i', $row['student_id'], $m)) {
-            $num = (int)$m[1];
-            if ($num > $maxNum) $maxNum = $num;
+    $rows = $pdo->query("SELECT student_id FROM students ORDER BY id ASC")->fetchAll(PDO::FETCH_COLUMN);
+    $stuPrefixCounts = [];
+    $maxStuNum = 0;
+    $padLen = 0;
+
+    $scanId = function($raw) use (&$stuPrefixCounts, &$maxStuNum, &$padLen) {
+        $idStr = trim((string)$raw);
+        if ($idStr === '') return;
+        // Follow the existing STU + numeric pattern (e.g., STU1001, STU-1001, STU0123)
+        if (preg_match('/^(STU-?)(\d+)$/i', $idStr, $m)) {
+            $prefix = strtoupper($m[1]);
+            $digits = $m[2];
+            $num = (int)$digits;
+            // Ignore extreme phone-length outlier numbers (>= 1000000) unless no normal IDs exist
+            if ($num < 1000000) {
+                $stuPrefixCounts[$prefix] = ($stuPrefixCounts[$prefix] ?? 0) + 1;
+                if ($num > $maxStuNum) $maxStuNum = $num;
+                if (strlen($digits) > 1 && $digits[0] === '0') {
+                    $padLen = max($padLen, strlen($digits));
+                }
+            }
         }
+    };
+
+    foreach ($rows as $sid) {
+        $scanId($sid);
     }
-    $aliases = $pdo->query("SELECT legacy_student_id FROM student_identity_aliases");
-    while ($row = $aliases->fetch(PDO::FETCH_ASSOC)) {
-        if (preg_match('/(?:S|STU-?)([0-9]+)/i', $row['legacy_student_id'], $m)) {
-            $num = (int)$m[1];
-            if ($num > $maxNum) $maxNum = $num;
+    try {
+        $aliases = $pdo->query("SELECT legacy_student_id FROM student_identity_aliases")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($aliases as $aid) {
+            $scanId($aid);
         }
+    } catch (Exception $e) {}
+
+    $bestPrefix = 'STU';
+    if (!empty($stuPrefixCounts)) {
+        arsort($stuPrefixCounts);
+        $bestPrefix = (string)array_key_first($stuPrefixCounts);
     }
+
+    if ($maxStuNum <= 0) {
+        $maxStuNum = 1000;
+    }
+
     do {
-        $maxNum++;
-        $newId = "S" . $maxNum;
+        $maxStuNum++;
+        $numPart = $padLen > 0
+            ? str_pad((string)$maxStuNum, $padLen, '0', STR_PAD_LEFT)
+            : (string)$maxStuNum;
+        $newId = $bestPrefix . $numPart;
         $chk = $pdo->prepare("SELECT id FROM students WHERE student_id = ?");
         $chk->execute([$newId]);
     } while ($chk->fetch());
@@ -263,17 +295,60 @@ function generateNextStudentId($pdo) {
 }
 
 function generateNextEnrollmentId($pdo) {
-    $stmt = $pdo->query("SELECT enrollment_id FROM enrollments ORDER BY id DESC LIMIT 100");
-    $maxNum = 200000;
-    while ($row = $stmt->fetch()) {
-        if (preg_match('/([0-9]{4,})$/', $row['enrollment_id'], $m)) {
-            $num = (int)$m[1];
-            if ($num > $maxNum) $maxNum = $num;
+    $rows = $pdo->query("SELECT id, enrollment_id FROM enrollments ORDER BY id DESC LIMIT 1000")->fetchAll(PDO::FETCH_ASSOC);
+    $groups = [];
+
+    foreach ($rows as $idx => $row) {
+        $eid = trim((string)($row['enrollment_id'] ?? ''));
+        if ($eid === '') continue;
+        if (preg_match('/^(.*?\D)(\d+)$/', $eid, $m)) {
+            $prefix = $m[1];
+            $digits = $m[2];
+        } elseif (preg_match('/^(\d+)$/', $eid, $m)) {
+            $prefix = '';
+            $digits = $m[1];
+        } else {
+            continue;
+        }
+        if (strlen($digits) > 9) continue;
+        $num = (int)$digits;
+        if (!isset($groups[$prefix])) {
+            $groups[$prefix] = [
+                'prefix' => $prefix,
+                'count' => 0,
+                'maxNum' => 0,
+                'padLen' => 0,
+                'firstSeenIdx' => $idx
+            ];
+        }
+        $groups[$prefix]['count']++;
+        if ($num > $groups[$prefix]['maxNum']) {
+            $groups[$prefix]['maxNum'] = $num;
+        }
+        if (strlen($digits) > 1 && $digits[0] === '0') {
+            $groups[$prefix]['padLen'] = max($groups[$prefix]['padLen'], strlen($digits));
         }
     }
+
+    $chosen = null;
+    if (!empty($groups)) {
+        uasort($groups, function($a, $b) {
+            if ($a['count'] !== $b['count']) return $b['count'] <=> $a['count'];
+            return $a['firstSeenIdx'] <=> $b['firstSeenIdx'];
+        });
+        $chosen = reset($groups);
+    }
+
+    $bestPrefix = $chosen ? $chosen['prefix'] : 'M';
+    $maxNum = $chosen && $chosen['maxNum'] > 0 ? $chosen['maxNum'] : 200000;
+    $padLen = $chosen ? $chosen['padLen'] : 0;
+
     do {
         $maxNum++;
-        $newEnrId = "M" . $maxNum;
+        $numPart = $padLen > 0
+            ? str_pad((string)$maxNum, $padLen, '0', STR_PAD_LEFT)
+            : (string)$maxNum;
+        $newEnrId = $bestPrefix . $numPart;
         $chk = $pdo->prepare("SELECT id FROM enrollments WHERE enrollment_id = ?");
         $chk->execute([$newEnrId]);
     } while ($chk->fetch());

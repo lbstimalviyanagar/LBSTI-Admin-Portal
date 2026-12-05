@@ -80,6 +80,8 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [facultyOptionsError, setFacultyOptionsError] = useState("");
   const [editingEnrollmentAssignment, setEditingEnrollmentAssignment] = useState(null);
   const [savingEnrollmentAssignment, setSavingEnrollmentAssignment] = useState(false);
+  const [editingEnrollmentBatch, setEditingEnrollmentBatch] = useState(null);
+  const [savingEnrollmentBatch, setSavingEnrollmentBatch] = useState(false);
   const [csvImportModal, setCsvImportModal] = useState({
     open: false,
     loading: false,
@@ -494,6 +496,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       addToast(err.message || "Failed to update student batch assignment.", true);
     } finally {
       setSavingBatchAssignment(false);
+    }
+  };
+
+  const handleUpdateEnrollmentBatch = async (enrollmentRecordId) => {
+    if (!editingEnrollmentBatch || Number(editingEnrollmentBatch.enrollmentRecordId) !== Number(enrollmentRecordId)) return;
+    setSavingEnrollmentBatch(true);
+    try {
+      const nextBatchId = editingEnrollmentBatch.batchId ? Number(editingEnrollmentBatch.batchId) : null;
+      await api.updateEnrollment(enrollmentRecordId, { batchId: nextBatchId });
+      addToast("Batch ID updated and synced.");
+      setEditingEnrollmentBatch(null);
+      refreshBatchOptions();
+      await onRefresh();
+    } catch (err) {
+      addToast(err.message || "Failed to update batch ID.", true);
+    } finally {
+      setSavingEnrollmentBatch(false);
     }
   };
 
@@ -1455,30 +1474,103 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Batch ID">
                               {enrollmentRows.length ? (
-                                <div style={{ display: "grid", gap: "4px" }}>
+                                <div style={{ display: "grid", gap: "6px" }}>
                                   {enrollmentRows.map(en => {
                                     const batchId = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
+                                    const isEditingEnBatch = editingEnrollmentBatch?.enrollmentRecordId === en.id;
                                     return (
-                                      <span key={en.id} style={{
-                                        display: "inline-block",
-                                        width: "fit-content",
-                                        fontSize: "0.76rem",
-                                        fontWeight: 700,
-                                        padding: "2px 7px",
-                                        borderRadius: "5px",
-                                        background: batchId ? "#e0e7ff" : "#f1f5f9",
-                                        color: batchId ? "#3730a3" : "#64748b"
-                                      }}>
-                                        {batchId || "Not Assigned"}
-                                      </span>
+                                      <div key={en.id} style={{ display: "grid", gap: "4px" }}>
+                                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                          <span style={{
+                                            display: "inline-block",
+                                            width: "fit-content",
+                                            fontSize: "0.76rem",
+                                            fontWeight: 700,
+                                            padding: "2px 7px",
+                                            borderRadius: "5px",
+                                            background: batchId ? "#e0e7ff" : "#f1f5f9",
+                                            color: batchId ? "#3730a3" : "#64748b"
+                                          }}>
+                                            {batchId || "Not Assigned"}
+                                          </span>
+                                          {isAdmin && !isEditingEnBatch && (
+                                            <button
+                                              type="button"
+                                              className="btn sm"
+                                              style={{ padding: "2px 7px", fontSize: "0.74rem", minHeight: "24px" }}
+                                              onClick={() => setEditingEnrollmentBatch({
+                                                enrollmentRecordId: en.id,
+                                                batchId: en.batchRecordId ? String(en.batchRecordId) : ""
+                                              })}
+                                            >
+                                              {batchId ? "Edit" : "Assign"}
+                                            </button>
+                                          )}
+                                        </div>
+                                        {isEditingEnBatch && (
+                                          <div style={{ display: "grid", gap: "5px", minWidth: "180px" }}>
+                                            <select
+                                              className="select"
+                                              value={editingEnrollmentBatch.batchId}
+                                              onChange={event => setEditingEnrollmentBatch({
+                                                ...editingEnrollmentBatch,
+                                                batchId: event.target.value
+                                              })}
+                                              disabled={savingEnrollmentBatch}
+                                            >
+                                              <option value="">No batch assigned</option>
+                                              {batchOptions.map(batch => (
+                                                <option key={batch.id} value={String(batch.id)}>
+                                                  {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
+                                                </option>
+                                              ))}
+                                            </select>
+                                            <div style={{ display: "flex", gap: "5px" }}>
+                                              <button
+                                                type="button"
+                                                className="btn primary sm"
+                                                disabled={savingEnrollmentBatch}
+                                                onClick={() => handleUpdateEnrollmentBatch(en.id)}
+                                              >
+                                                {savingEnrollmentBatch ? "Saving..." : "Save"}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="btn sm"
+                                                disabled={savingEnrollmentBatch}
+                                                onClick={() => setEditingEnrollmentBatch(null)}
+                                              >
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
                                     );
                                   })}
                                 </div>
-                              ) : assignedBatch?.batchCode ? (
-                                <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
-                                  {assignedBatch.batchCode}
-                                </span>
-                              ) : assignedBatch?.id ? `#${assignedBatch.id}` : "Not Assigned"}
+                              ) : (
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                  {assignedBatch?.batchCode ? (
+                                    <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
+                                      {assignedBatch.batchCode}
+                                    </span>
+                                  ) : assignedBatch?.id ? `#${assignedBatch.id}` : "Not Assigned"}
+                                  {isAdmin && (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      style={{ padding: "2px 7px", fontSize: "0.74rem", minHeight: "24px" }}
+                                      onClick={() => setEditingBatchAssignment({
+                                        studentId: st.id,
+                                        batchId: String(assignedBatch?.id || "")
+                                      })}
+                                    >
+                                      {assignedBatch ? "Edit" : "Assign"}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
                             </td>
                             <td data-label="Batch Timing">
                               <div style={{ minWidth: 0 }}>
@@ -1916,6 +2008,22 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
                               <input className="input" type="date" value={editingEnrollment.doa} onChange={e=>setEditingEnrollment({...editingEnrollment, doa: e.target.value})} />
                               <input className="input" value={editingEnrollment.course} onChange={e=>setEditingEnrollment({...editingEnrollment, course: e.target.value})} placeholder="Course" />
+                              <select
+                                className="select"
+                                value={editingEnrollment.batchId ?? editingEnrollment.batchRecordId ?? ""}
+                                onChange={e => setEditingEnrollment({
+                                  ...editingEnrollment,
+                                  batchId: e.target.value,
+                                  batchRecordId: e.target.value
+                                })}
+                              >
+                                <option value="">No Batch Assigned</option>
+                                {batchOptions.map(batch => (
+                                  <option key={batch.id} value={String(batch.id)}>
+                                    {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
+                                  </option>
+                                ))}
+                              </select>
                               <select className="select" value={editingEnrollment.status} onChange={e=>setEditingEnrollment({...editingEnrollment, status: e.target.value})}>
                                 <option value="Active">Active</option>
                                 <option value="Completed">Completed</option>

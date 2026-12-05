@@ -347,7 +347,19 @@ function updateEnrollment($pdo, $id, $body) {
         $stmt->execute($params);
     }
 
-    if (
+    $explicitNullBatch = (array_key_exists('batchId', $body) && ($body['batchId'] === null || $body['batchId'] === ''))
+        || (array_key_exists('batchRecordId', $body) && ($body['batchRecordId'] === null || $body['batchRecordId'] === ''));
+
+    if ($explicitNullBatch && empty($body['facultyId']) && empty($body['batchTime'])) {
+        $prevBidStmt = $pdo->prepare("SELECT batch_id FROM enrollments WHERE id = ? LIMIT 1");
+        $prevBidStmt->execute([(int)$id]);
+        $prevBid = $prevBidStmt->fetchColumn();
+        $pdo->prepare("UPDATE enrollments SET batch_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([(int)$id]);
+        if ($prevBid) {
+            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            recalculateBatchRosterCount($pdo, (int)$prevBid);
+        }
+    } elseif (
         array_key_exists('batchId', $body) ||
         array_key_exists('batchRecordId', $body) ||
         array_key_exists('facultyId', $body) ||
