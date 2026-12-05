@@ -1046,3 +1046,84 @@ function deleteCourseResource($pdo, $user, $id) {
     }
 }
 
+
+
+function ensureCourseWebsiteColumns($pdo) {
+    try {
+        $cols = array_column($pdo->query("SHOW COLUMNS FROM `courses`")->fetchAll(PDO::FETCH_ASSOC), "Field");
+        $additions = [
+            "show_on_website"    => "TINYINT(1) NOT NULL DEFAULT 1",
+            "website_fee"        => "VARCHAR(100) DEFAULT NULL",
+            "website_highlights" => "TEXT DEFAULT NULL",
+            "website_image_url"  => "TEXT DEFAULT NULL"
+        ];
+        foreach ($additions as $col => $def) {
+            if (!in_array($col, $cols, true)) {
+                $pdo->exec("ALTER TABLE `courses` ADD COLUMN `{$col}` {$def}");
+            }
+        }
+    } catch (Exception $e) {}
+}
+
+function getPublicCourses($pdo) {
+    ensureCourseContentTables($pdo);
+    ensureCourseWebsiteColumns($pdo);
+    try {
+        $category = isset($_GET['category']) ? trim($_GET['category']) : '';
+        $where = "WHERE is_active = 1 AND COALESCE(show_on_website, 1) = 1";
+        $params = [];
+        if ($category !== '' && strtolower($category) !== 'all') {
+            $where .= " AND LOWER(TRIM(category)) = LOWER(TRIM(?))";
+            $params[] = $category;
+        }
+        $stmt = $pdo->prepare("
+            SELECT id, name, code, duration, timing, schedule, category, description,
+                   website_fee, website_highlights, website_image_url, updated_at
+            FROM courses
+            {$where}
+            ORDER BY category ASC, id ASC
+        ");
+        $stmt->execute($params);
+        $courses = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        echo json_encode([
+            "institute" => "Lal Bahadur Shastri Training Institute (LBSTI), Malviya Nagar",
+            "count" => count($courses),
+            "courses" => $courses
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}
+
+function getPublicCourseDetail($pdo, $identifier) {
+    ensureCourseContentTables($pdo);
+    ensureCourseWebsiteColumns($pdo);
+    try {
+        if (is_numeric($identifier)) {
+            $stmt = $pdo->prepare("SELECT id, name, code, duration, timing, schedule, category, description, website_fee, website_highlights, website_image_url, updated_at FROM courses WHERE id = ? AND is_active = 1 AND COALESCE(show_on_website, 1) = 1 LIMIT 1");
+            $stmt->execute([(int)$identifier]);
+        } else {
+            $stmt = $pdo->prepare("SELECT id, name, code, duration, timing, schedule, category, description, website_fee, website_highlights, website_image_url, updated_at FROM courses WHERE LOWER(TRIM(code)) = LOWER(TRIM(?)) AND is_active = 1 AND COALESCE(show_on_website, 1) = 1 LIMIT 1");
+            $stmt->execute([trim((string)$identifier)]);
+        }
+        $course = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$course) {
+            http_response_code(404);
+            echo json_encode(["message" => "Course not found."]);
+            return;
+        }
+        $cid = (int)$course['id'];
+        $modStmt = $pdo->prepare("SELECT id, module_title, topic_title, content_order, description, learning_objectives FROM course_content WHERE course_id = ? ORDER BY content_order ASC, id ASC");
+        $modStmt->execute([$cid]);
+        $sylStmt = $pdo->prepare("SELECT id, title, version, summary FROM course_syllabus WHERE course_id = ? ORDER BY id DESC");
+        $sylStmt->execute([$cid]);
+
+        $course['modules'] = $modStmt->fetchAll(PDO::FETCH_ASSOC);
+        $course['syllabus'] = $sylStmt->fetchAll(PDO::FETCH_ASSOC);
+        echo json_encode($course);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}

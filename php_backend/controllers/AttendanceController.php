@@ -1477,3 +1477,99 @@ function getAttendanceAuditLogs($pdo, $user, $attendanceId = null) {
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
     }
 }
+
+
+function getStaffMonthlyAttendanceReport($pdo, $user) {
+    ensureStaffAttendanceTables($pdo);
+    $month = trim($_GET['month'] ?? date('Y-m'));
+    if (!preg_match('/^\d{4}-\d{2}$/', $month)) {
+        $month = date('Y-m');
+    }
+    $isAdmin = strtolower(trim($user['role'] ?? '')) === 'admin';
+    $staffIdFilter = isset($_GET['staff_id']) && is_numeric($_GET['staff_id']) ? (int)$_GET['staff_id'] : null;
+
+    try {
+        $userWhere = "WHERE is_active = 1";
+        $userParams = [];
+        if (!$isAdmin) {
+            $userWhere .= " AND id = ?";
+            $userParams[] = (int)$user['sub'];
+        } elseif ($staffIdFilter) {
+            $userWhere .= " AND id = ?";
+            $userParams[] = $staffIdFilter;
+        }
+
+        $uStmt = $pdo->prepare("SELECT id, username, COALESCE(NULLIF(TRIM(full_name), ''), username) AS full_name, role FROM portal_users {$userWhere} ORDER BY full_name ASC");
+        $uStmt->execute($userParams);
+        $staffUsers = $uStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $aStmt = $pdo->prepare("
+            SELECT staff_id, date, status, total_hours, leave_type
+            FROM staff_attendance
+            WHERE DATE_FORMAT(date, '%Y-%m') = ?
+        ");
+        $aStmt->execute([$month]);
+        $attByStaff = [];
+        $distinctWorkingDates = [];
+        while ($row = $aStmt->fetch(PDO::FETCH_ASSOC)) {
+            $sid = (int)$row['staff_id'];
+            $attByStaff[$sid][] = $row;
+            $distinctWorkingDates[$row['date']] = true;
+        }
+
+        $report = [];
+        $totPresent = 0; $totHalf = 0; $totLeave = 0; $totAbsent = 0; $totHours = 0.0;
+        foreach ($staffUsers as $su) {
+            $sid = (int)$su['id'];
+            $rows = $attByStaff[$sid] ?? [];
+            $present = 0; $half = 0; $leave = 0; $absent = 0; $hours = 0.0;
+            foreach ($rows as $r) {
+                $st = strtolower(trim($r['status'] ?? ''));
+                if ($st === 'present' || $st === 'late') $present++;
+                elseif (strpos($st, 'half') !== false) $half++;
+                elseif (strpos($st, 'leave') !== false) $leave++;
+                elseif ($st === 'absent') $absent++;
+                else $present++;
+                $hours += (float)($r['total_hours'] ?? 0);
+            }
+            $marked = count($rows);
+            $effectivePresent = $present + ($half * 0.5);
+            $rate = $marked > 0 ? round(($effectivePresent / $marked) * 100, 1) : 0.0;
+            $avgHrs = ($present + $half) > 0 ? round($hours / ($present + $half), 2) : 0.0;
+
+            $totPresent += $present; $totHalf += $half; $totLeave += $leave; $totAbsent += $absent; $totHours += $hours;
+            $report[] = [
+                "staffId" => $sid,
+                "staffCode" => formatStaffCode($sid),
+                "staffName" => $su['full_name'],
+                "username" => $su['username'],
+                "role" => $su['role'],
+                "presentDays" => $present,
+                "halfDays" => $half,
+                "leaveDays" => $leave,
+                "absentDays" => $absent,
+                "totalDaysMarked" => $marked,
+                "totalHours" => round($hours, 2),
+                "avgHours" => $avgHrs,
+                "attendanceRate" => $rate
+            ];
+        }
+
+        echo json_encode([
+            "month" => $month,
+            "summary" => [
+                "totalStaff" => count($report),
+                "workingDaysLogged" => count($distinctWorkingDates),
+                "totalPresent" => $totPresent,
+                "totalHalfDay" => $totHalf,
+                "totalLeave" => $totLeave,
+                "totalAbsent" => $totAbsent,
+                "totalHours" => round($totHours, 2)
+            ],
+            "staff" => $report
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}

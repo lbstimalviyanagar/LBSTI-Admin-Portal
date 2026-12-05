@@ -21,6 +21,7 @@ import {
   getWhatsAppUrl
 } from '../utils/helpers';
 import api from '../services/api';
+import DailyFeeDuePanel from './DailyFeeDuePanel';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
 
@@ -1577,6 +1578,12 @@ export default function PaymentsSection({
       )}
 
       {/* Sub Tabs Container */}
+      {feeTab === 'dashboard' && (
+        <div style={{ marginBottom: '16px' }}>
+          <DailyFeeDuePanel onToast={onToast} compact={false} />
+        </div>
+      )}
+
       <div className="tabs fees-tabs" role="tablist" style={{ marginBottom: '20px' }}>
         <button
           className="fee-tab"

@@ -114,26 +114,53 @@ function getStudentAttendanceRoster($pdo) {
     ensureStudentAttendanceTable($pdo);
     ensureStudentAttendanceSources($pdo);
     try {
+        $includeAll = isset($_GET['include_all']) && $_GET['include_all'] === '1';
+        $stuWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'";
+        $enrWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'";
+
         $students = $pdo->query("
-            SELECT id, student_id, name, phone, status
+            SELECT id, student_id, name, phone, email, status
             FROM students
+            {$stuWhere}
             ORDER BY name ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
+
         $batches = $pdo->query("
-            SELECT id, batch_name, batch_time, course_name, topic, students, status
-            FROM institute_batches
-            ORDER BY date DESC, batch_time ASC, id ASC
+            SELECT b.id, b.batch_name, b.batch_time, b.course_name, b.topic, b.students, b.status,
+                   b.instructor_id, COALESCE(NULLIF(u.full_name, ''), u.username) AS instructor_name
+            FROM institute_batches b
+            LEFT JOIN portal_users u ON u.id = b.instructor_id
+            ORDER BY b.date DESC, b.batch_time ASC, b.id ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
+
         $enrollments = $pdo->query("
-            SELECT student_id, course, status
-            FROM enrollments
-            ORDER BY doa DESC, id DESC
+            SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.status, e.batch_id,
+                   COALESCE(a.faculty_id, b.instructor_id) AS faculty_id,
+                   COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS faculty_name,
+                   COALESCE(a.batch_time, b.batch_time) AS batch_time,
+                   COALESCE(b.batch_name, b.topic) AS batch_name
+            FROM enrollments e
+            INNER JOIN students s ON s.student_id = e.student_id
+            LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+            LEFT JOIN portal_users u ON u.id = a.faculty_id
+            LEFT JOIN institute_batches b ON b.id = e.batch_id
+            LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+            {$enrWhere}
+            ORDER BY e.doa DESC, e.id DESC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+
+        $faculty = $pdo->query("
+            SELECT id, username, COALESCE(NULLIF(TRIM(full_name), ''), username) AS name, role
+            FROM portal_users
+            WHERE is_active = 1
+            ORDER BY full_name ASC, username ASC
         ")->fetchAll(PDO::FETCH_ASSOC);
 
         echo json_encode([
             "students" => $students,
             "batches" => $batches,
-            "enrollments" => $enrollments
+            "enrollments" => $enrollments,
+            "faculty" => $faculty
         ]);
     } catch (PDOException $e) {
         http_response_code(500);
@@ -463,6 +490,8 @@ function getStudentAttendanceSummary($pdo) {
     try {
         $month = $_GET['month'] ?? date('Y-m');
         $course = $_GET['course'] ?? null;
+        $batchTime = $_GET['batch_time'] ?? null;
+        $faculty = $_GET['faculty'] ?? null;
 
         $conditions = ["DATE_FORMAT(date, '%Y-%m') = ?"];
         $params = [$month];
@@ -470,6 +499,14 @@ function getStudentAttendanceSummary($pdo) {
         if (!empty($course) && strtolower($course) !== 'all') {
             $conditions[] = "LOWER(TRIM(course)) = LOWER(TRIM(?))";
             $params[] = $course;
+        }
+        if (!empty($batchTime) && strtolower($batchTime) !== 'all') {
+            $conditions[] = "LOWER(TRIM(batch_time)) = LOWER(TRIM(?))";
+            $params[] = $batchTime;
+        }
+        if (!empty($faculty) && strtolower($faculty) !== 'all') {
+            $conditions[] = "LOWER(TRIM(recorded_by)) LIKE LOWER(CONCAT('%', TRIM(?), '%'))";
+            $params[] = $faculty;
         }
 
         $whereClause = "WHERE " . implode(" AND ", $conditions);
@@ -532,3 +569,157 @@ function getStudentAttendanceSummary($pdo) {
     }
 }
 
+
+
+function getConsecutiveAbsentAlerts($pdo, $minDays = 5, $returnArray = false) {
+    ensureStudentAttendanceTable($pdo);
+    ensureStudentAttendanceSources($pdo);
+    $minDays = max(2, (int)($_GET['min_days'] ?? $minDays));
+
+    try {
+        $stuStmt = $pdo->query("
+            SELECT s.id, s.student_id, s.name, s.phone, s.email, s.status,
+                   e.course,
+                   COALESCE(a.batch_time, b.batch_time) AS batch_time,
+                   COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS faculty_name
+            FROM students s
+            LEFT JOIN enrollments e ON e.student_id = s.student_id AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+            LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+            LEFT JOIN portal_users u ON u.id = a.faculty_id
+            LEFT JOIN institute_batches b ON b.id = e.batch_id
+            LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+            WHERE LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+            GROUP BY s.student_id
+        ");
+        $activeStudents = [];
+        while ($row = $stuStmt->fetch(PDO::FETCH_ASSOC)) {
+            $activeStudents[$row['student_id']] = $row;
+        }
+
+        $attStmt = $pdo->query("
+            SELECT student_id, date, status, course, batch_time
+            FROM student_attendance
+            ORDER BY student_id ASC, date DESC, id DESC
+        ");
+        $byStudent = [];
+        while ($row = $attStmt->fetch(PDO::FETCH_ASSOC)) {
+            $sid = $row['student_id'];
+            if (!isset($activeStudents[$sid])) continue;
+            $byStudent[$sid][] = $row;
+        }
+
+        $alerts = [];
+        foreach ($byStudent as $sid => $records) {
+            $streak = 0;
+            $lastAbsentDate = null;
+            $lastPresentDate = null;
+            $seenDates = [];
+            foreach ($records as $rec) {
+                $d = $rec['date'];
+                if (isset($seenDates[$d])) continue;
+                $seenDates[$d] = true;
+                if ($rec['status'] === 'Absent') {
+                    if ($streak === 0) $lastAbsentDate = $d;
+                    $streak++;
+                } else {
+                    if ($rec['status'] === 'Present' && $lastPresentDate === null) {
+                        $lastPresentDate = $d;
+                    }
+                    break;
+                }
+            }
+
+            if ($streak >= $minDays) {
+                $stu = $activeStudents[$sid];
+                $name = $stu['name'];
+                $course = $stu['course'] ?: ($records[0]['course'] ?? 'your course');
+                $waMsg = "Hello {$name}, we noticed you have been absent from your {$course} classes at LBSTI Malviya Nagar for {$streak} consecutive days (last absent: {$lastAbsentDate}). Please contact your faculty or institute office so you don't miss important topics.";
+                $alerts[] = [
+                    "studentRecordId" => (int)$stu['id'],
+                    "studentId" => $sid,
+                    "studentName" => $name,
+                    "phone" => $stu['phone'] ?? '',
+                    "email" => $stu['email'] ?? '',
+                    "course" => $course,
+                    "batchTime" => $stu['batch_time'] ?: ($records[0]['batch_time'] ?? ''),
+                    "facultyName" => $stu['faculty_name'] ?? '',
+                    "consecutiveAbsentDays" => $streak,
+                    "lastAbsentDate" => $lastAbsentDate,
+                    "lastPresentDate" => $lastPresentDate,
+                    "whatsappMessage" => $waMsg
+                ];
+            }
+        }
+
+        usort($alerts, function($a, $b) {
+            return $b['consecutiveAbsentDays'] <=> $a['consecutiveAbsentDays'];
+        });
+
+        $result = [
+            "minDays" => $minDays,
+            "count" => count($alerts),
+            "alerts" => $alerts
+        ];
+        if ($returnArray) return $result;
+        echo json_encode($result);
+    } catch (PDOException $e) {
+        if ($returnArray) throw $e;
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}
+
+function sendAbsentAlertNotification($pdo, $body) {
+    $name = trim($body['studentName'] ?? 'Student');
+    $email = trim($body['email'] ?? '');
+    $phone = trim($body['phone'] ?? '');
+    $course = trim($body['course'] ?? 'Course');
+    $days = (int)($body['consecutiveAbsentDays'] ?? 5);
+    $customMessage = trim($body['message'] ?? '');
+
+    $msg = $customMessage ?: "Dear {$name}, you have been absent for {$days} consecutive days in your {$course} batch at LBSTI Malviya Nagar. Please resume classes or contact the office if you need assistance.";
+    $results = ["email" => "skipped", "whatsapp_api" => "skipped"];
+
+    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $subject = "Attendance Alert: {$days} Days Continuous Absence - LBSTI Malviya Nagar";
+        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: LBSTI Malviya Nagar <notifications@lbstimn.com>\r\n";
+        $html = "<div style='font-family:sans-serif;max-width:560px;padding:20px;border:1px solid #e2e8f0;border-radius:10px;'>"
+              . "<h3 style='color:#b91c1c;margin-top:0;'>LBSTI Attendance Alert</h3>"
+              . "<p>" . nl2br(htmlspecialchars($msg)) . "</p>"
+              . "<p style='color:#64748b;font-size:12px;'>Lal Bahadur Shastri Training Institute, Malviya Nagar, New Delhi</p>"
+              . "</div>";
+        $sent = @mail($email, $subject, $html, $headers);
+        $results["email"] = $sent ? "sent" : "logged";
+    }
+
+    $webhookUrl = getenv("WHATSAPP_WEBHOOK_URL") ?: (defined('WHATSAPP_WEBHOOK_URL') ? WHATSAPP_WEBHOOK_URL : null);
+    $waToken = getenv("WHATSAPP_API_TOKEN") ?: (defined('WHATSAPP_API_TOKEN') ? WHATSAPP_API_TOKEN : null);
+    $cleanPhone = preg_replace('/[^0-9]/', '', $phone);
+    if (strlen($cleanPhone) === 10) $cleanPhone = '91' . $cleanPhone;
+    if ($webhookUrl && $cleanPhone) {
+        $ch = curl_init($webhookUrl);
+        $payload = json_encode([
+            "messaging_product" => "whatsapp",
+            "to" => $cleanPhone,
+            "type" => "text",
+            "text" => ["body" => $msg]
+        ]);
+        $hdrs = ["Content-Type: application/json"];
+        if ($waToken) $hdrs[] = "Authorization: Bearer {$waToken}";
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $hdrs);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 6);
+        $resp = @curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        $results["whatsapp_api"] = ($code >= 200 && $code < 300) ? "sent" : "failed";
+    }
+
+    echo json_encode([
+        "ok" => true,
+        "message" => "Attendance alert processed for {$name}.",
+        "channels" => $results
+    ]);
+}

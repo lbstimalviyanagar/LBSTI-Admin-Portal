@@ -355,3 +355,224 @@ function normalizeFee($row) {
         "updatedAt"         => $row["updated_at"]          ?? ""
     ];
 }
+
+
+function getDailyDueFeeReminders($pdo, $returnArray = false) {
+    ensureFeesTable($pdo);
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+
+    try {
+        $today = new DateTime('now', new DateTimeZone('Asia/Kolkata'));
+        $todayStr = $today->format('Y-m-d');
+        $curYm = $today->format('Y-m');
+        $curDay = (int)$today->format('j');
+        $curYear = (int)$today->format('Y');
+        $curMonth = (int)$today->format('n');
+
+        // Fetch all Active enrollments with student & faculty info
+        $enrStmt = $pdo->query("
+            SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.doa,
+                   e.balance AS enr_balance, e.fee_due,
+                   s.id AS student_record_id, s.name AS student_name, s.phone, s.email,
+                   s.balance AS stu_balance, s.total_fees,
+                   COALESCE(a.batch_time, b.batch_time) AS batch_time,
+                   COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS faculty_name
+            FROM enrollments e
+            INNER JOIN students s ON s.student_id = e.student_id
+            LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+            LEFT JOIN portal_users u ON u.id = a.faculty_id
+            LEFT JOIN institute_batches b ON b.id = e.batch_id
+            LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+            WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+              AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+            ORDER BY s.name ASC
+        ");
+        $activeEnrollments = $enrStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        // Index fees by student_id & enquiry_id (student_record_id)
+        $feeStmt = $pdo->query("
+            SELECT id, enquiry_id, student_id, enrollment_id, amount, payment_date, billing_month, balance
+            FROM fees
+            ORDER BY payment_date DESC, id DESC
+        ");
+        $paidThisMonthByStudent = [];
+        $lastPaymentByStudent = [];
+        while ($frow = $feeStmt->fetch(PDO::FETCH_ASSOC)) {
+            $sid = trim((string)($frow['student_id'] ?? ''));
+            $recId = (string)($frow['enquiry_id'] ?? '');
+            $keys = array_filter([$sid, $recId ? 'REC_' . $recId : '']);
+            $pDate = (string)($frow['payment_date'] ?? '');
+            $bMonth = (string)($frow['billing_month'] ?? '');
+            $isCurMonth = (strpos($pDate, $curYm) === 0) || (strpos($bMonth, $curYm) === 0);
+
+            foreach ($keys as $k) {
+                if (!isset($lastPaymentByStudent[$k])) {
+                    $lastPaymentByStudent[$k] = [
+                        "date" => $pDate,
+                        "amount" => (float)$frow['amount']
+                    ];
+                }
+                if ($isCurMonth) {
+                    $paidThisMonthByStudent[$k] = true;
+                }
+            }
+        }
+
+        $overdue = [];
+        $dueTodayOrSoon = [];
+        $upcoming = [];
+        $seenStudents = [];
+
+        foreach ($activeEnrollments as $row) {
+            $sid = $row['student_id'];
+            $recKey = 'REC_' . $row['student_record_id'];
+            $dedupKey = $sid . '::' . $row['enrollment_id'];
+            if (isset($seenStudents[$dedupKey])) continue;
+            $seenStudents[$dedupKey] = true;
+
+            $paidThisMonth = !empty($paidThisMonthByStudent[$sid]) || !empty($paidThisMonthByStudent[$recKey]);
+            $balance = max((float)($row['enr_balance'] ?? 0), (float)($row['stu_balance'] ?? 0));
+
+            // If already paid this month and no pending balance, skip
+            if ($paidThisMonth && $balance <= 0) continue;
+
+            // 2-Slot Rule:
+            // DOA day 1-15 -> Due by 10th of the month (reminders before 10th)
+            // DOA day 16-31 -> Due by 20th of the month (reminders before 20th)
+            $doaStr = (string)($row['doa'] ?? '');
+            $doaDay = 1;
+            if ($doaStr && preg_match('/^\d{4}-\d{2}-(\d{2})/', $doaStr, $dm)) {
+                $doaDay = (int)$dm[1];
+            }
+
+            if ($doaDay <= 15) {
+                $dueDay = 10;
+                $slotLabel = "DOA 1–15 (Due by 10th)";
+            } else {
+                $dueDay = 20;
+                $slotLabel = "DOA 16–31 (Due by 20th)";
+            }
+
+            $dueDateStr = sprintf("%04d-%02d-%02d", $curYear, $curMonth, $dueDay);
+            $daysLeft = $dueDay - $curDay;
+
+            if ($daysLeft < 0 || ($paidThisMonth && $balance > 0)) {
+                $urgency = "overdue";
+            } elseif ($daysLeft <= 4) {
+                $urgency = "due_soon";
+            } else {
+                $urgency = "upcoming";
+            }
+
+            $lastPay = $lastPaymentByStudent[$sid] ?? ($lastPaymentByStudent[$recKey] ?? null);
+            $name = $row['student_name'];
+            $course = $row['course'];
+            $dueHuman = date('d M Y', strtotime($dueDateStr));
+            $balText = $balance > 0 ? " (Pending balance: Rs. " . number_format($balance, 0) . ")" : "";
+            $waMsg = "Hello {$name}, this is a gentle fee reminder from LBSTI Malviya Nagar for your {$course} course. Your monthly fee due date is {$dueHuman}{$balText}. Kindly submit your fee on time. Ignore if already paid. Thank you!";
+
+            $item = [
+                "studentRecordId" => (int)$row['student_record_id'],
+                "studentId" => $sid,
+                "enrollmentId" => $row['enrollment_id'],
+                "studentName" => $name,
+                "phone" => $row['phone'] ?? '',
+                "email" => $row['email'] ?? '',
+                "course" => $course,
+                "doa" => $doaStr,
+                "dueDate" => $dueDateStr,
+                "dueDay" => $dueDay,
+                "daysLeft" => $daysLeft,
+                "slotLabel" => $slotLabel,
+                "urgency" => $urgency,
+                "balance" => $balance,
+                "totalFees" => (float)($row['total_fees'] ?? 0),
+                "lastPaymentDate" => $lastPay ? $lastPay['date'] : null,
+                "lastPaymentAmount" => $lastPay ? $lastPay['amount'] : null,
+                "facultyName" => $row['faculty_name'] ?? '',
+                "batchTime" => $row['batch_time'] ?? '',
+                "whatsappMessage" => $waMsg
+            ];
+
+            if ($urgency === 'overdue') $overdue[] = $item;
+            elseif ($urgency === 'due_soon') $dueTodayOrSoon[] = $item;
+            else $upcoming[] = $item;
+        }
+
+        $result = [
+            "date" => $todayStr,
+            "month" => $curYm,
+            "summary" => [
+                "overdueCount" => count($overdue),
+                "dueSoonCount" => count($dueTodayOrSoon),
+                "upcomingCount" => count($upcoming),
+                "totalActionable" => count($overdue) + count($dueTodayOrSoon)
+            ],
+            "overdue" => $overdue,
+            "dueSoon" => $dueTodayOrSoon,
+            "upcoming" => $upcoming
+        ];
+        if ($returnArray) return $result;
+        echo json_encode($result);
+    } catch (PDOException $e) {
+        if ($returnArray) throw $e;
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
+}
+
+function sendFeeReminderNotification($pdo, $body) {
+    $name = trim($body['studentName'] ?? 'Student');
+    $email = trim($body['email'] ?? '');
+    $phone = trim($body['phone'] ?? '');
+    $course = trim($body['course'] ?? 'Course');
+    $dueDate = trim($body['dueDate'] ?? date('Y-m-d'));
+    $customMessage = trim($body['message'] ?? '');
+
+    $msg = $customMessage ?: "Hello {$name}, this is a gentle fee reminder from LBSTI Malviya Nagar for your {$course} course (Due Date: {$dueDate}). Kindly submit your fee on time. Ignore if already paid.";
+    $results = ["email" => "skipped", "whatsapp_api" => "skipped"];
+
+    if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $subject = "Fee Reminder ({$course}) - LBSTI Malviya Nagar";
+        $headers = "MIME-Version: 1.0\r\nContent-type:text/html;charset=UTF-8\r\nFrom: LBSTI Malviya Nagar <notifications@lbstimn.com>\r\n";
+        $html = "<div style='font-family:sans-serif;max-width:560px;padding:20px;border:1px solid #e2e8f0;border-radius:10px;'>"
+              . "<h3 style='color:#1d4ed8;margin-top:0;'>LBSTI Monthly Fee Reminder</h3>"
+              . "<p>" . nl2br(htmlspecialchars($msg)) . "</p>"
+              . "<p style='color:#64748b;font-size:12px;'>Lal Bahadur Shastri Training Institute, Malviya Nagar, New Delhi</p>"
+              . "</div>";
+        $sent = @mail($email, $subject, $html, $headers);
+        $results["email"] = $sent ? "sent" : "logged";
+    }
+
+    $webhookUrl = getenv("WHATSAPP_WEBHOOK_URL") ?: (defined('WHATSAPP_WEBHOOK_URL') ? WHATSAPP_WEBHOOK_URL : null);
+    $waToken = getenv("WHATSAPP_API_TOKEN") ?: (defined('WHATSAPP_API_TOKEN') ? WHATSAPP_API_TOKEN : null);
+    $cleanPhone = preg_replace('/[^0-9]/', '', $phone);
+    if (strlen($cleanPhone) === 10) $cleanPhone = '91' . $cleanPhone;
+    if ($webhookUrl && $cleanPhone) {
+        $ch = curl_init($webhookUrl);
+        $payload = json_encode([
+            "messaging_product" => "whatsapp",
+            "to" => $cleanPhone,
+            "type" => "text",
+            "text" => ["body" => $msg]
+        ]);
+        $hdrs = ["Content-Type: application/json"];
+        if ($waToken) $hdrs[] = "Authorization: Bearer {$waToken}";
+        curl_setopt($ch, CURLOPT_POST, true);
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $hdrs);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 6);
+        @curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        $results["whatsapp_api"] = ($code >= 200 && $code < 300) ? "sent" : "failed";
+    }
+
+    echo json_encode([
+        "ok" => true,
+        "message" => "Fee reminder processed for {$name}.",
+        "channels" => $results
+    ]);
+}

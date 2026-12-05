@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
 import { BATCHES, fmtDay, initials, parseDate } from '../utils/helpers';
+import AbsentAlertsPanel from '../components/AbsentAlertsPanel';
 
 // Helper to get today's date in IST (YYYY-MM-DD)
 const getTodayIST = () => {
@@ -29,9 +30,13 @@ export default function StudentAttendancePage({ user, onToast }) {
   const [students, setStudents] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
   const [batches, setBatches] = useState([]);
+  const [facultyList, setFacultyList] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Filters for recording
+  const isTeacherRole = ['teacher', 'faculty'].includes(String(user?.role || '').toLowerCase());
+  const defaultFaculty = isTeacherRole ? String(user?.name || user?.fullName || user?.username || 'All').trim() : 'All';
+  const [facultyFilter, setFacultyFilter] = useState(defaultFaculty || 'All');
   const [attendanceDate, setAttendanceDate] = useState(getTodayIST);
   const [batchFilter, setBatchFilter] = useState('All');
   const [courseFilter, setCourseFilter] = useState('All');
@@ -62,6 +67,7 @@ export default function StudentAttendancePage({ user, onToast }) {
         setStudents(Array.isArray(roster?.students) ? roster.students : []);
         setEnrollments(Array.isArray(roster?.enrollments) ? roster.enrollments : []);
         setBatches(Array.isArray(roster?.batches) ? roster.batches : []);
+        setFacultyList(Array.isArray(roster?.faculty) ? roster.faculty : []);
       } catch (rosterError) {
         console.error('Unable to load attendance roster:', rosterError);
         const [stuRes, enrRes] = await Promise.all([api.getStudents(), api.getEnrollments()]);
@@ -150,17 +156,23 @@ export default function StudentAttendancePage({ user, onToast }) {
         );
       });
       const savedRecord = Object.values(attendanceMap).find(record => record.studentId === studentId);
+      const resolvedBatchTime = enr?.batch_time || enr?.batchTime || rosterBatch?.batch_time || s.batchTime || s.batch_time || savedRecord?.batchTime || 'General Batch';
+      const resolvedBatchId = enr?.batch_id || rosterBatch?.id || savedRecord?.batchId || '';
+      const resolvedFacultyName = enr?.faculty_name || rosterBatch?.instructor_name || '';
+      const resolvedFacultyId = enr?.faculty_id || rosterBatch?.instructor_id || '';
       return {
         id: s.id || s.studentId,
         studentId,
         name: studentName,
         phone: s.phone || s.contactNumber || s.contact_number || '',
         course: enr?.course || enr?.course_name || s.course || savedRecord?.course || 'General',
-        batchTime: rosterBatch?.batch_time || enr?.batchTime || enr?.batch_time || s.batchTime || s.batch_time || savedRecord?.batchTime || 'General Batch',
-        batchId: rosterBatch?.id || savedRecord?.batchId || '',
-        batchName: rosterBatch?.batch_name || rosterBatch?.topic || savedRecord?.batchName || '',
-        attendanceKey: getAttendanceRowKey(studentId, rosterBatch?.id || savedRecord?.batchId, rosterBatch?.batch_time || savedRecord?.batchTime || enr?.batch_time || s.batch_time || 'General Batch'),
-        status: s.status || 'Active'
+        batchTime: resolvedBatchTime,
+        batchId: resolvedBatchId,
+        batchName: enr?.batch_name || rosterBatch?.batch_name || rosterBatch?.topic || savedRecord?.batchName || '',
+        facultyId: resolvedFacultyId,
+        facultyName: resolvedFacultyName,
+        attendanceKey: getAttendanceRowKey(studentId, resolvedBatchId, resolvedBatchTime),
+        status: enr?.status || s.status || 'Active'
       };
     });
   }, [students, enrollments, batches, attendanceMap]);
@@ -181,10 +193,23 @@ export default function StudentAttendancePage({ user, onToast }) {
     ]))];
   }, [studentList]);
 
-  // Filtered students for recording table
+  // Faculty options for filter dropdown
+  const facultyOptions = useMemo(() => {
+    const set = new Set();
+    facultyList.forEach(f => { if (f.name) set.add(String(f.name).trim()); });
+    studentList.forEach(s => { if (s.facultyName) set.add(String(s.facultyName).trim()); });
+    return ['All', ...Array.from(set).sort()];
+  }, [facultyList, studentList]);
+
+  // Filtered students for recording table (Active only + Faculty + Batch Time)
   const filteredStudents = useMemo(() => {
     return studentList.filter(s => {
-      if (String(s.status || 'Active').toLowerCase() === 'inactive') return false;
+      if (String(s.status || 'Active').trim().toLowerCase() !== 'active') return false;
+      if (facultyFilter !== 'All') {
+        const sf = String(s.facultyName || '').trim().toLowerCase();
+        const ff = String(facultyFilter || '').trim().toLowerCase();
+        if (!sf || (!sf.includes(ff) && !ff.includes(sf))) return false;
+      }
       if (courseFilter !== 'All' && s.course !== courseFilter) return false;
       if (batchFilter !== 'All' && s.batchTime !== batchFilter) return false;
       if (searchQuery.trim()) {
@@ -196,7 +221,7 @@ export default function StudentAttendancePage({ user, onToast }) {
       }
       return true;
     });
-  }, [studentList, courseFilter, batchFilter, searchQuery]);
+  }, [studentList, facultyFilter, courseFilter, batchFilter, searchQuery]);
 
   // Status counters for the selected date
   const dayStats = useMemo(() => {
@@ -479,6 +504,20 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
 
               <div>
+                <label className="label">Faculty</label>
+                <select
+                  className="select"
+                  value={facultyFilter}
+                  onChange={(e) => setFacultyFilter(e.target.value)}
+                  style={{ width: '100%' }}
+                >
+                  {facultyOptions.map(f => (
+                    <option key={f} value={f}>{f === 'All' ? 'All Faculty' : f}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label className="label">Course</label>
                 <select
                   className="select"
@@ -566,6 +605,8 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
             </div>
           </div>
+
+          <AbsentAlertsPanel onToast={onToast} minDays={5} />
 
           {/* Student Attendance Table */}
           <div className="card section" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>

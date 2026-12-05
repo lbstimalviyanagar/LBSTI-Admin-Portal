@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
+import StaffMonthlyReportPanel from '../components/StaffMonthlyReportPanel';
 import Icon from '../components/Icons';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from '../components/SortableHeader';
@@ -940,6 +941,8 @@ export default function AttendancePage({ user, users = [], onToast }) {
           )}
         </div>
       </div>
+
+      <StaffMonthlyReportPanel onToast={onToast} />
 
       <div className="card section staff-attendance-leave-card" style={{ marginBottom: '1.25rem', padding: '1.1rem 1.25rem' }}>
         <div className="staff-attendance-leave-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', marginBottom: '0.8rem' }}>

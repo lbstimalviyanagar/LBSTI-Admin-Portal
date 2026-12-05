@@ -142,7 +142,16 @@ function requireAnyMenuPermission($user, $requiredMenus, $pdo) {
     }
 }
 
-if ($route === 'auth/login') {
+if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
+    require 'controllers/CourseContentController.php';
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $identifier = $parts[2] ?? null;
+    if ($identifier !== null && $identifier !== '') {
+        getPublicCourseDetail($pdo, $identifier);
+    } else {
+        getPublicCourses($pdo);
+    }
+} elseif ($route === 'auth/login') {
     require 'controllers/AuthController.php';
     login($pdo, $body, $authSecret);
 } elseif ($route === 'auth/me') {
@@ -238,7 +247,9 @@ if ($route === 'auth/login') {
     $parts = explode('/', $route);
     $id = isset($parts[1]) ? $parts[1] : null;
     
-    if ($method === 'GET') getFees($pdo, $id);
+    if ($method === 'GET' && $id === 'due-reminders') getDailyDueFeeReminders($pdo);
+    elseif ($method === 'POST' && $id === 'send-reminder') sendFeeReminderNotification($pdo, is_array($body) ? $body : []);
+    elseif ($method === 'GET') getFees($pdo, $id);
     elseif ($method === 'POST') createFee($pdo, $body, $user);
     elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
     elseif ($method === 'DELETE') deleteFee($pdo, $id);
@@ -371,7 +382,9 @@ if ($route === 'auth/login') {
     $action = isset($parts[1]) ? $parts[1] : null;
     $subAction = isset($parts[2]) ? $parts[2] : null;
 
-    if ($method === "GET" && ($action === "options" || $action === "filters")) {
+    if ($method === "GET" && $action === "monthly-report") {
+        getStaffMonthlyAttendanceReport($pdo, $user);
+    } elseif ($method === "GET" && ($action === "options" || $action === "filters")) {
         getAttendanceFilterOptions($pdo, $user);
     } elseif ($method === "GET" && $action === "audit-logs") {
         getAttendanceAuditLogs($pdo, $user, $subAction);
@@ -489,6 +502,8 @@ if ($route === 'auth/login') {
     $parts = explode("/", $route);
     $id = isset($parts[1]) ? $parts[1] : null;
     if ($method === "GET" && $id === "roster") getStudentAttendanceRoster($pdo);
+    elseif ($method === "GET" && $id === "absent-alerts") getConsecutiveAbsentAlerts($pdo);
+    elseif ($method === "POST" && $id === "send-absent-alert") sendAbsentAlertNotification($pdo, is_array($body) ? $body : []);
     elseif ($method === "GET" && $id === "history") getStudentAttendanceHistory($pdo);
     elseif ($method === "GET" && $id === "summary") getStudentAttendanceSummary($pdo);
     elseif ($method === "GET") getStudentAttendance($pdo);

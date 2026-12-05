@@ -13,6 +13,27 @@ export default function Topbar({
   const [bellOpen, setBellOpen] = useState(false);
   const [canNotify, setCanNotify] = useState(false);
   const [filterTab, setFilterTab] = useState('all'); // 'all' | 'overdue' | 'today' | 'upcoming'
+  const [dismissedIds, setDismissedIds] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lbsti_cleared_notif_ids');
+      return saved ? JSON.parse(saved) : [];
+    } catch { return []; }
+  });
+  const clearNonUrgentNotifications = () => {
+    const idsToClear = allFollowUps.filter(x => x.cat === 'upcoming').map(x => x.e.id);
+    const merged = Array.from(new Set([...dismissedIds, ...idsToClear]));
+    setDismissedIds(merged);
+    try { localStorage.setItem('lbsti_cleared_notif_ids', JSON.stringify(merged)); window.dispatchEvent(new Event('lbsti-notif-updated')); } catch {}
+  };
+  const clearAllNotifications = () => {
+    const merged = Array.from(new Set([...dismissedIds, ...allFollowUps.map(x => x.e.id)]));
+    setDismissedIds(merged);
+    try { localStorage.setItem('lbsti_cleared_notif_ids', JSON.stringify(merged)); window.dispatchEvent(new Event('lbsti-notif-updated')); } catch {}
+  };
+  const resetDismissed = () => {
+    setDismissedIds([]);
+    try { localStorage.removeItem('lbsti_cleared_notif_ids'); window.dispatchEvent(new Event('lbsti-notif-updated')); } catch {}
+  };
   const bellRef = useRef(null);
 
   const isAdmin = String(user?.role || '').toLowerCase() === 'admin';
@@ -49,11 +70,12 @@ export default function Topbar({
 
   // Calculate categorized follow-ups
   const today = sod(new Date());
+  const NON_ACTIONABLE_STATUSES = new Set(['verification', 'admission confirmed', 'confirmed', 'lost / closed', 'dropped', 'closed']);
   const allFollowUps = relevantEnquiries
-    .filter(isPendingFU)
+    .filter(e => isPendingFU(e) && !NON_ACTIONABLE_STATUSES.has(String(e.status || '').trim().toLowerCase()) && !dismissedIds.includes(e.id))
     .map(e => {
       const d = parseDate(e.followUpDate);
-      if (!d) return null;
+      if (!d || d.getFullYear() < 2020) return null;
       const diff = dayDiff(today, d);
       let cat = 'upcoming';
       if (diff < 0) cat = 'overdue';
@@ -141,15 +163,29 @@ export default function Topbar({
           >
             <span className="ic"><Icon name="bell" size={19} /></span>
             {dueCount > 0 && (
-              <span className="bell-count">{dueCount > 99 ? '99+' : dueCount}</span>
+              <span className="bell-count" style={{ background: '#ef4444', boxShadow: '0 0 0 3px rgba(239,68,68,0.35)', fontWeight: 800 }}>
+                {dueCount > 99 ? '99+' : dueCount}
+              </span>
             )}
           </button>
 
           {bellOpen && (
             <div className="rem-panel" style={{ width: '380px', maxHeight: '520px', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
               <div className="rp-head" style={{ padding: '12px 16px', borderBottom: '1px solid #e2e8f0' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <b>Follow-up Reminders</b>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                  <b style={{ color: '#0f172a' }}>Priority Lead Follow-ups</b>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    {allFollowUps.length > 0 && (
+                      <button type="button" className="btn link sm" onClick={clearAllNotifications} style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                        Clear all
+                      </button>
+                    )}
+                    {dismissedIds.length > 0 && (
+                      <button type="button" className="btn link sm" onClick={resetDismissed} style={{ fontSize: '0.74rem', color: '#2563eb' }}>
+                        Restore ({dismissedIds.length})
+                      </button>
+                    )}
+                  </div>
                   {canNotify && (
                     <button
                       className="btn link sm"
@@ -209,8 +245,10 @@ export default function Topbar({
                         ? 'Today'
                         : `In ${x.diff}d`;
 
+                    const rowBg = x.cat === 'overdue' ? '#fef2f2' : x.cat === 'today' ? '#fffbeb' : '#ffffff';
+                    const rowBorder = x.cat === 'overdue' ? '3px solid #ef4444' : x.cat === 'today' ? '3px solid #f59e0b' : '3px solid transparent';
                     return (
-                      <li key={x.e.id} style={{ borderBottom: '1px solid #f1f5f9', padding: '8px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                      <li key={x.e.id} style={{ borderBottom: '1px solid #f1f5f9', borderLeft: rowBorder, background: rowBg, padding: '9px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                         <div
                           style={{ flex: 1, cursor: 'pointer', textAlign: 'left' }}
                           onClick={() => {

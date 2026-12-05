@@ -149,10 +149,12 @@ function getBatches($pdo) {
         $assignedCounts = [];
         try {
             $cntStmt = $pdo->query("
-                SELECT batch_id, COUNT(DISTINCT student_record_id) AS cnt
-                FROM student_batch_assignments
-                WHERE batch_id IS NOT NULL
-                GROUP BY batch_id
+                SELECT sba.batch_id, COUNT(DISTINCT sba.student_record_id) AS cnt
+                FROM student_batch_assignments sba
+                JOIN students s ON s.id = sba.student_record_id
+                WHERE sba.batch_id IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                GROUP BY sba.batch_id
             ");
             while ($r = $cntStmt->fetch(PDO::FETCH_ASSOC)) {
                 $assignedCounts[(string)$r['batch_id']] = (int)$r['cnt'];
@@ -160,10 +162,13 @@ function getBatches($pdo) {
         } catch (Exception $e) {}
         try {
             $enrCntStmt = $pdo->query("
-                SELECT batch_id, COUNT(DISTINCT student_id) AS cnt
-                FROM enrollments
-                WHERE batch_id IS NOT NULL
-                GROUP BY batch_id
+                SELECT e.batch_id, COUNT(DISTINCT e.student_id) AS cnt
+                FROM enrollments e
+                JOIN students s ON s.student_id = e.student_id
+                WHERE e.batch_id IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                GROUP BY e.batch_id
             ");
             while ($r = $enrCntStmt->fetch(PDO::FETCH_ASSOC)) {
                 $bid = (string)$r['batch_id'];
@@ -538,6 +543,8 @@ function getBatchStudents($pdo, $batchIdentifier) {
                 FROM enrollments e
                 JOIN students s ON s.student_id = e.student_id
                 WHERE e.batch_id = ?
+                  AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
                 ORDER BY s.name ASC
             ");
             $enrStmt->execute([$bid]);
@@ -567,6 +574,7 @@ function getBatchStudents($pdo, $batchIdentifier) {
                 FROM student_batch_assignments sba
                 JOIN students s ON s.id = sba.student_record_id
                 WHERE sba.batch_id = ?
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
                 ORDER BY s.name ASC
             ");
             $sbaStmt->execute([$bid]);

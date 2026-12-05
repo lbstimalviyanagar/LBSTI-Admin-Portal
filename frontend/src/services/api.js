@@ -804,6 +804,37 @@ export const api = {
   },
   async deleteCalendarEvent(id) {
     return request(`/calendar/${id}`, { method: "DELETE" });
+  },
+
+  // Daily Fee Due Reminders (DOA 1-15 -> 10th, DOA 16-31 -> 20th)
+  async getDailyDueFeeReminders() {
+    return request("/fees/due-reminders", { method: "GET" });
+  },
+  async sendFeeReminder(payload) {
+    return request("/fees/send-reminder", { method: "POST", body: payload });
+  },
+
+  // 5-Day Consecutive Student Absence Alerts
+  async getStudentAbsentAlerts(minDays = 5) {
+    return request(`/student-attendance/absent-alerts?min_days=${encodeURIComponent(minDays)}`, { method: "GET" });
+  },
+  async sendStudentAbsentAlert(payload) {
+    return request("/student-attendance/send-absent-alert", { method: "POST", body: payload });
+  },
+
+  // Staff Monthly Attendance Report
+  async getStaffMonthlyAttendanceReport(month, staffId = null) {
+    const params = new URLSearchParams();
+    if (month) params.append("month", month);
+    if (staffId && staffId !== "All") params.append("staff_id", staffId);
+    const qs = params.toString();
+    return request(`/attendance/monthly-report${qs ? `?${qs}` : ""}`, { method: "GET" });
+  },
+
+  // Public Website Courses Preview
+  async getPublicCourses(category = "") {
+    const qs = category ? `?category=${encodeURIComponent(category)}` : "";
+    return request(`/public/courses${qs}`, { method: "GET" });
   }
 };
 

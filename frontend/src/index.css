@@ -6417,3 +6417,83 @@ td:has(.empty), td:has(.skel) {
     justify-content: flex-start !important;
   }
 }
+
+
+/* ===================================================================== */
+/* LBSTI v2.0 — Responsive Dashboard, Filters & Mobile Optimization      */
+/* ===================================================================== */
+.dash-kpi-grid-v2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+}
+.dash-kpi-card {
+  padding: 16px 18px !important;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.dash-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+}
+.dash-kpi-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+.dash-kpi-value {
+  font-size: 1.55rem;
+  font-weight: 800;
+  margin-top: 4px;
+  line-height: 1.2;
+}
+.dash-kpi-sub {
+  font-size: 0.78rem;
+  color: #64748b;
+  margin-top: 4px;
+}
+.dash-charts-grid-v2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 768px) {
+  .dashboard-hero-v2 {
+    padding: 16px !important;
+  }
+  .dashboard-filter-bar {
+    width: 100%;
+  }
+  .dashboard-filter-bar > select,
+  .dashboard-filter-bar > input,
+  .dashboard-filter-bar > button {
+    flex: 1 1 45%;
+    min-width: 120px !important;
+  }
+  .dash-kpi-grid-v2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .dash-kpi-value {
+    font-size: 1.25rem;
+  }
+  .dash-charts-grid-v2 {
+    grid-template-columns: 1fr;
+  }
+  .table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .btn, .btn.sm {
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 480px) {
+  .dash-kpi-grid-v2 {
+    grid-template-columns: 1fr;
+  }
+}
