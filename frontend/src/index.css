@@ -6568,3 +6568,24 @@ td:has(.empty), td:has(.skel) {
     grid-template-columns: 1fr;
   }
 }
+
+.blog-manager-table th,
+.blog-manager-table td {
+  vertical-align: middle;
+}
+
+.blog-manager-table td:first-child {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 260px;
+  max-width: 380px;
+}
+
+@media (max-width: 768px) {
+  .blog-manager-table td:first-child {
+    min-width: 0;
+    max-width: none;
+    width: 100%;
+  }
+}

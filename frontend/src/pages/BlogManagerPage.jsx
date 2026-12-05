@@ -541,8 +541,8 @@ export default function BlogManagerPage({ user, onToast }) {
             )}
           </div>
         ) : (
-          <div className="table-wrap">
-            <table className="table mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
+          <div className="table-container">
+            <table className="table mobile-card-stack blog-manager-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr
                   style={{
@@ -569,7 +569,17 @@ export default function BlogManagerPage({ user, onToast }) {
 
                   return (
                     <tr key={post.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td data-label="Title & Slug" data-card-primary style={{ padding: '0.9rem 1rem', maxWidth: '380px' }}>
+                      <td
+                        data-label="Title & Slug"
+                        data-card-primary
+                        style={{
+                          padding: '0.9rem 1rem',
+                          whiteSpace: 'normal',
+                          wordBreak: 'break-word',
+                          overflowWrap: 'anywhere',
+                          verticalAlign: 'middle'
+                        }}
+                      >
                         <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.7rem' }}>
                           {post.cover_image_url && (
                             <img
@@ -588,16 +598,27 @@ export default function BlogManagerPage({ user, onToast }) {
                               }}
                             />
                           )}
-                          <div style={{ minWidth: 0 }}>
-                            <b style={{ color: '#0f172a', display: 'block', lineHeight: 1.35 }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <b
+                              style={{
+                                color: '#0f172a',
+                                display: 'block',
+                                lineHeight: 1.38,
+                                whiteSpace: 'normal',
+                                overflowWrap: 'anywhere'
+                              }}
+                            >
                               {post.title}
                             </b>
                             <div
                               style={{
                                 fontSize: '0.76rem',
                                 color: '#64748b',
-                                marginTop: '3px',
-                                wordBreak: 'break-all'
+                                marginTop: '4px',
+                                lineHeight: 1.35,
+                                whiteSpace: 'normal',
+                                wordBreak: 'break-word',
+                                overflowWrap: 'anywhere'
                               }}
                             >
                               /blog/{post.slug}/
@@ -606,7 +627,7 @@ export default function BlogManagerPage({ user, onToast }) {
                         </div>
                       </td>
 
-                      <td data-label="Category" style={{ padding: '0.9rem 1rem' }}>
+                      <td data-label="Category" style={{ padding: '0.9rem 1rem', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
                         <span
                           style={{
                             display: 'inline-block',
@@ -624,11 +645,11 @@ export default function BlogManagerPage({ user, onToast }) {
                         </span>
                       </td>
 
-                      <td data-label="Author" style={{ padding: '0.9rem 1rem', fontSize: '0.86rem', color: '#334155' }}>
+                      <td data-label="Author" style={{ padding: '0.9rem 1rem', fontSize: '0.86rem', color: '#334155', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                         {post.author_name || 'LBSTI Academic Team'}
                       </td>
 
-                      <td data-label="Status" style={{ padding: '0.9rem 1rem' }}>
+                      <td data-label="Status" style={{ padding: '0.9rem 1rem', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                         <span
                           style={{
                             display: 'inline-flex',
@@ -655,12 +676,12 @@ export default function BlogManagerPage({ user, onToast }) {
                         </span>
                       </td>
 
-                      <td data-label="Updated" style={{ padding: '0.9rem 1rem', fontSize: '0.84rem', color: '#475569', whiteSpace: 'nowrap' }}>
+                      <td data-label="Updated" style={{ padding: '0.9rem 1rem', fontSize: '0.84rem', color: '#475569', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
                         {formatDateTime(post.updated_at || post.published_at || post.created_at)}
                       </td>
 
-                      <td data-label="Actions" data-card-actions style={{ padding: '0.9rem 1rem', textAlign: 'right' }}>
-                        <div style={{ display: 'inline-flex', gap: '0.4rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                      <td data-label="Actions" data-card-actions style={{ padding: '0.9rem 1rem', textAlign: 'right', verticalAlign: 'middle' }}>
+                        <div style={{ display: 'inline-flex', gap: '0.4rem', flexWrap: 'nowrap', justifyContent: 'flex-end', alignItems: 'center' }}>
                           <button
                             type="button"
                             className="btn sm"

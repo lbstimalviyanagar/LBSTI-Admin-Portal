@@ -154,6 +154,65 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif ($route === 'public/admission' && $method === 'POST') {
     require 'controllers/AdmissionApplicationController.php';
     submitPublicAdmission($pdo, is_array($body) ? $body : []);
+} elseif ($route === 'public/enquiry' && $method === 'POST') {
+    require_once 'controllers/EnquiryController.php';
+    ensureEnquiriesTableSchema($pdo);
+    if (!empty($body['website_url'])) {
+        echo json_encode(['ok' => true]);
+        exit();
+    }
+
+    $name = trim((string)($body['name'] ?? ''));
+    $rawPhone = preg_replace('/[^0-9+\-\s]/', '', trim((string)($body['phone'] ?? '')));
+    $digits = preg_replace('/\D/', '', $rawPhone);
+    if (strlen($digits) === 12 && strpos($digits, '91') === 0) {
+        $digits = substr($digits, 2);
+    } elseif (strlen($digits) === 11 && strpos($digits, '0') === 0) {
+        $digits = substr($digits, 1);
+    }
+
+    $course = trim((string)($body['course'] ?? 'General Counseling'));
+    if ($course === '') $course = 'General Counseling';
+    $email = trim((string)($body['email'] ?? ''));
+    $city = trim((string)($body['city'] ?? 'Malviya Nagar / Delhi'));
+    if ($city === '') $city = 'Malviya Nagar / Delhi';
+    $batch = trim((string)($body['batch'] ?? ($body['time_slot'] ?? '')));
+    $source = trim((string)($body['source'] ?? ''));
+    if ($source === '') $source = 'Website Enquiry';
+    $source = substr($source, 0, 100);
+    $notes = trim((string)($body['notes'] ?? ($body['message'] ?? '')));
+
+    if ($name === '' || strlen($digits) < 10) {
+        http_response_code(400);
+        echo json_encode(["ok" => false, "message" => "Please provide a valid name and 10-digit phone number."]);
+        exit();
+    }
+
+    try {
+        $stmt = $pdo->prepare("
+            INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, inquiry_date, notes, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'New', 'Sahil Choudhary', CURDATE(), ?, NOW(), NOW())
+        ");
+        $stmt->execute([
+            substr($name, 0, 190),
+            substr($digits, -10),
+            $email !== '' ? substr($email, 0, 190) : null,
+            substr($city, 0, 190),
+            substr($course, 0, 190),
+            $batch !== '' ? substr($batch, 0, 100) : null,
+            $source,
+            $notes !== '' ? $notes : null
+        ]);
+        http_response_code(201);
+        echo json_encode([
+            "ok" => true,
+            "id" => (int)$pdo->lastInsertId(),
+            "message" => "Enquiry submitted successfully."
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["ok" => false, "message" => "Unable to save enquiry."]);
+    }
 } elseif (strpos($route, 'public/blogs') === 0 && $method === 'GET') {
     require 'controllers/BlogController.php';
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
