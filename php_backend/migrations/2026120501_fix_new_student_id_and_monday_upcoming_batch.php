@@ -205,4 +205,3 @@ return function($pdo) {
 
     recalculateBatchRosterCount($pdo, $targetBatchId);
 };
-
