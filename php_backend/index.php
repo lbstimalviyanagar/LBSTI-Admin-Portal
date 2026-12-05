@@ -151,6 +151,28 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     } else {
         getPublicCourses($pdo);
     }
+} elseif ($route === 'public/admission' && $method === 'POST') {
+    require 'controllers/AdmissionApplicationController.php';
+    submitPublicAdmission($pdo, is_array($body) ? $body : []);
+} elseif (strpos($route, 'admissions') === 0) {
+    require 'controllers/AdmissionApplicationController.php';
+    $user = requireAuth($authSecret);
+    requireAnyMenuPermission($user, ['students', 'enquiries'], $pdo);
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $id = $parts[1] ?? null;
+    $act = $parts[2] ?? null;
+    if ($method === 'GET' && ($id === null || $id === '')) {
+        getAdminAdmissions($pdo);
+    } elseif ($method === 'GET' && is_numeric($id) && ($act === null || $act === '')) {
+        getAdminAdmissionDetail($pdo, $id);
+    } elseif ($method === 'POST' && is_numeric($id) && $act === 'approve') {
+        approveAdminAdmission($pdo, $id, $user);
+    } elseif ($method === 'POST' && is_numeric($id) && $act === 'reject') {
+        rejectAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
+    } else {
+        http_response_code(404);
+        echo json_encode(["message" => "Admission endpoint not found."]);
+    }
 } elseif ($route === 'auth/login') {
     require 'controllers/AuthController.php';
     login($pdo, $body, $authSecret);

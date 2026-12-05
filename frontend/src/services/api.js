@@ -837,6 +837,25 @@ export const api = {
   async getPublicCourses(category = "") {
     const qs = category ? `?category=${encodeURIComponent(category)}` : "";
     return request(`/public/courses${qs}`, { method: "GET" });
+  },
+
+  // Online Admissions Review & Approval
+  async getOnlineAdmissions(status = "") {
+    const qs = status && status !== "All" ? `?status=${encodeURIComponent(status)}` : "";
+    const data = await request(`/admissions${qs}`, { method: "GET" });
+    return recordList(data, "online admissions");
+  },
+  async getOnlineAdmissionDetail(id) {
+    return request(`/admissions/${id}`, { method: "GET" });
+  },
+  async approveOnlineAdmission(id) {
+    return request(`/admissions/${id}/approve`, { method: "POST" });
+  },
+  async rejectOnlineAdmission(id, notes = "") {
+    return request(`/admissions/${id}/reject`, {
+      method: "POST",
+      body: { notes }
+    });
   }
 };
 

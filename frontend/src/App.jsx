@@ -17,6 +17,7 @@ import CalendarPage from './pages/CalendarPage';
 import StudentPortalPage from './pages/StudentPortalPage';
 import TasksPage from './pages/TasksPage';
 import BatchesPage from './pages/BatchesPage';
+import OnlineAdmissionsPage from './pages/OnlineAdmissionsPage';
 import EditLeadModal from './components/EditLeadModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import SectionErrorBoundary from './components/SectionErrorBoundary';
@@ -34,6 +35,7 @@ const VALID_TABS = [
   'dashboard',
   'new',
   'table',
+  'online-admissions',
   'payments',
   'expenses',
   'students',
@@ -56,6 +58,7 @@ export default function App() {
   const [students, setStudents] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
   const [usersList, setUsersList] = useState([]);
+  const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [feeLoadError, setFeeLoadError] = useState('');
@@ -118,6 +121,7 @@ export default function App() {
       dashboard: null, // Always allowed for logged in portal users
       new: 'enquiries',
       table: 'enquiries',
+      'online-admissions': ['students', 'enquiries'],
       payments: 'payments',
       expenses: 'admin',
       students: 'students',
@@ -131,24 +135,23 @@ export default function App() {
       users: 'admin'
     };
 
+    const checkPerm = (perm) => {
+      if (perm === null) return true;
+      if (perm === 'admin') return userRole === 'admin';
+      if (Array.isArray(perm)) return perm.some(p => hasMenuAccess(user, p));
+      return hasMenuAccess(user, perm);
+    };
+
     const requiredPermission = TAB_PERMISSION_MAP[tab];
     const isAllowed = userRole === 'student'
       ? tab === 'dashboard'
       : tab === 'calendar'
         ? true
-        : requiredPermission === null
-          ? true
-          : requiredPermission === 'admin'
-            ? userRole === 'admin'
-            : hasMenuAccess(user, requiredPermission);
+        : checkPerm(requiredPermission);
 
     if (!isAllowed) {
       const fallbackTabs = ['dashboard', 'attendance', 'student-attendance', 'batches', 'tasks', 'payments', 'students'];
-      const nextAllowedTab = userRole === 'student' ? 'dashboard' : fallbackTabs.find(t => {
-        const perm = TAB_PERMISSION_MAP[t];
-        if (perm === null) return true;
-        return perm === 'admin' ? userRole === 'admin' : hasMenuAccess(user, perm);
-      }) || 'dashboard';
+      const nextAllowedTab = userRole === 'student' ? 'dashboard' : fallbackTabs.find(t => checkPerm(TAB_PERMISSION_MAP[t])) || 'dashboard';
 
       if (nextAllowedTab !== tab) {
         setTab(nextAllowedTab);
@@ -218,12 +221,15 @@ export default function App() {
           return { data: [], error };
         }
       };
-      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult] = await Promise.all([
+      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult] = await Promise.all([
         fetchResult(() => api.getEnquiries()),
         fetchResult(() => api.getFees()),
         fetchResult(() => api.getStudents()),
         fetchResult(() => api.getEnrollments()),
-        fetchResult(() => api.getUsers())
+        fetchResult(() => api.getUsers()),
+        (userRole === 'admin' || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries'))
+          ? fetchResult(() => api.getOnlineAdmissions('Pending Approval'))
+          : Promise.resolve({ data: [], error: null })
       ]);
       const results = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult];
 
@@ -238,6 +244,7 @@ export default function App() {
       setStudents(studentResult.data);
       setEnrollments(enrollmentResult.data);
       setUsersList(usersResult.data);
+      setPendingAdmissionsCount(Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data.length : 0);
       const loadFailures = results
         .map(result => result.error)
         .filter(error => error && error.code !== 403);
@@ -535,6 +542,7 @@ export default function App() {
         collapsed={sidebarCollapsed}
         setCollapsed={setSidebarCollapsed}
         onNavClick={() => setMobileNavOpen(false)}
+        pendingAdmissionsCount={pendingAdmissionsCount}
       />
 
       {/* Main Content Area */}
@@ -691,6 +699,15 @@ export default function App() {
               dashFrom={dashFrom}
               dashTo={dashTo}
               onDrillIntoTable={handleDrillIntoTable}
+            />
+          )}
+
+          {tab === 'online-admissions' && (
+            <OnlineAdmissionsPage
+              user={user}
+              onToast={addToast}
+              onPendingCountChange={setPendingAdmissionsCount}
+              onApproved={() => loadData(true)}
             />
           )}
 

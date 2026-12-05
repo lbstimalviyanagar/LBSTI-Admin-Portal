@@ -10,7 +10,8 @@ export default function Sidebar({
   onLogout,
   collapsed,
   setCollapsed,
-  onNavClick
+  onNavClick,
+  pendingAdmissionsCount = 0
 }) {
   const role = String(user?.role || '').toLowerCase();
   const isAdmin = role === 'admin';
@@ -131,6 +132,25 @@ export default function Sidebar({
             >
               <span className="ic"><Icon name="inbox" size={20} /></span>
               <span className="label">Enquiries</span>
+            </button>
+          )}
+
+          {/* Online Admissions */}
+          {(hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries')) && (
+            <button
+              className="nav-item"
+              type="button"
+              aria-current={tab === 'online-admissions' ? 'page' : undefined}
+              onClick={() => { setTab('online-admissions'); if (onNavClick) onNavClick(); }}
+              data-tooltip-right={collapsed ? `Online Admissions${pendingAdmissionsCount > 0 ? ` (${pendingAdmissionsCount})` : ''}` : undefined}
+            >
+              <span className="ic"><Icon name="userCheck" size={20} /></span>
+              <span className="label">Online Admissions</span>
+              {pendingAdmissionsCount > 0 && (
+                <span className="nav-badge" title={`${pendingAdmissionsCount} pending approval`}>
+                  {pendingAdmissionsCount}
+                </span>
+              )}
             </button>
           )}
 
