@@ -220,12 +220,35 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
     (reportMonth === 'all' || expense.expenseDate?.slice(5, 7) === reportMonth)
   ), [expenses, reportMonth, reportYear]);
 
-  const reportCategories = useMemo(() => categories.map((category, index) => {
-    const amount = reportRows
-      .filter(expense => String(expense.categoryId) === String(category.id))
-      .reduce((sum, expense) => sum + Number(expense.amount), 0);
-    return { name: category.name, amount, color: CHART_COLORS[index % CHART_COLORS.length] };
-  }).filter(category => category.amount > 0).sort((a, b) => b.amount - a.amount), [categories, reportRows]);
+  const reportCategories = useMemo(() => {
+    const totals = new Map();
+    categories.forEach((category, index) => {
+      totals.set(String(category.id), {
+        name: category.name,
+        amount: 0,
+        color: CHART_COLORS[index % CHART_COLORS.length]
+      });
+    });
+
+    reportRows.forEach(expense => {
+      const catKey = expense.categoryId != null && totals.has(String(expense.categoryId))
+        ? String(expense.categoryId)
+        : `name:${String(expense.categoryName || 'Uncategorized').trim() || 'Uncategorized'}`;
+      if (!totals.has(catKey)) {
+        const nextIdx = totals.size;
+        totals.set(catKey, {
+          name: String(expense.categoryName || 'Uncategorized').trim() || 'Uncategorized',
+          amount: 0,
+          color: CHART_COLORS[nextIdx % CHART_COLORS.length]
+        });
+      }
+      totals.get(catKey).amount += Number(expense.amount || 0);
+    });
+
+    return Array.from(totals.values())
+      .filter(category => category.amount > 0)
+      .sort((a, b) => b.amount - a.amount);
+  }, [categories, reportRows]);
 
   const monthlyReport = useMemo(() => MONTHS.map((name, index) => {
     const month = String(index + 1).padStart(2, '0');
@@ -655,47 +678,59 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
             <div className="expense-chart-grid">
               <div className="expense-chart-card">
                 <div className="expense-chart-title"><h4>Category share</h4><span>{reportMonth === 'all' ? reportYear : MONTHS[Number(reportMonth) - 1]}</span></div>
-                <div className="expense-chart-container expense-pie-chart">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie data={reportCategories} dataKey="amount" nameKey="name" innerRadius={62} outerRadius={96} paddingAngle={2}>
-                        {reportCategories.map(item => <Cell key={item.name} fill={item.color} />)}
-                      </Pie>
-                      <Tooltip content={chartTooltip} />
-                      <Legend verticalAlign="bottom" height={42} />
-                    </PieChart>
-                  </ResponsiveContainer>
+                <div className="expense-chart-container expense-pie-chart" style={{ width: '100%', height: 285, minWidth: 0 }}>
+                  {reportCategories.length > 0 ? (
+                    <ResponsiveContainer width="100%" height={285} minWidth={200} initialDimension={{ width: 420, height: 285 }}>
+                      <PieChart>
+                        <Pie data={reportCategories} dataKey="amount" nameKey="name" innerRadius={60} outerRadius={94} paddingAngle={2} isAnimationActive={false}>
+                          {reportCategories.map(item => <Cell key={item.name} fill={item.color} />)}
+                        </Pie>
+                        <Tooltip content={chartTooltip} />
+                        <Legend verticalAlign="bottom" height={42} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: 'var(--muted)', fontSize: '0.86rem' }}>
+                      No categorized spending for this period.
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="expense-chart-card">
                 <div className="expense-chart-title"><h4>Category comparison</h4><span>{reportCategories.length} categories</span></div>
-                <div className="expense-chart-container expense-bar-chart">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={reportCategories} margin={{ top: 12, right: 12, left: 8, bottom: 30 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="name" interval="preserveStartEnd" angle={-28} textAnchor="end" height={64} tick={{ fontSize: 10 }} />
-                      <YAxis tickFormatter={value => `₹${Number(value).toLocaleString('en-IN')}`} width={72} tick={{ fontSize: 10 }} />
-                      <Tooltip content={chartTooltip} />
-                      <Bar dataKey="amount" name="Amount spent" radius={[5, 5, 0, 0]}>
-                        {reportCategories.map(item => <Cell key={item.name} fill={item.color} />)}
-                      </Bar>
-                    </BarChart>
-                  </ResponsiveContainer>
+                <div className="expense-chart-container expense-bar-chart" style={{ width: '100%', height: 285, minWidth: 0 }}>
+                  {reportCategories.length > 0 ? (
+                    <ResponsiveContainer width="100%" height={285} minWidth={200} initialDimension={{ width: 420, height: 285 }}>
+                      <BarChart data={reportCategories} margin={{ top: 12, right: 12, left: 8, bottom: 30 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="name" interval={0} angle={-25} textAnchor="end" height={64} tick={{ fontSize: 10 }} />
+                        <YAxis tickFormatter={value => `₹${Number(value).toLocaleString('en-IN')}`} width={72} tick={{ fontSize: 10 }} />
+                        <Tooltip content={chartTooltip} />
+                        <Bar dataKey="amount" name="Amount spent" radius={[5, 5, 0, 0]} isAnimationActive={false}>
+                          {reportCategories.map(item => <Cell key={item.name} fill={item.color} />)}
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: 'var(--muted)', fontSize: '0.86rem' }}>
+                      No categorized spending for this period.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
             <div className="expense-monthly-chart-card">
               <div className="expense-chart-title"><h4>Monthly spending</h4><span>{reportYear}</span></div>
-              <div className="expense-chart-container expense-monthly-chart">
-                <ResponsiveContainer width="100%" height="100%">
+              <div className="expense-chart-container expense-monthly-chart" style={{ width: '100%', height: 270, minWidth: 0 }}>
+                <ResponsiveContainer width="100%" height={270} minWidth={240} initialDimension={{ width: 720, height: 270 }}>
                   <BarChart data={monthlyReport} margin={{ top: 12, right: 18, left: 8, bottom: 6 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
                     <XAxis dataKey="month" tick={{ fontSize: 12 }} />
                     <YAxis tickFormatter={value => `₹${Number(value).toLocaleString('en-IN')}`} width={74} tick={{ fontSize: 10 }} />
                     <Tooltip content={chartTooltip} />
                     <Legend />
-                    <Bar dataKey="paid" name="Paid" fill="#0a8a5f" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="pending" name="Pending" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="paid" name="Paid" fill="#0a8a5f" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                    <Bar dataKey="pending" name="Pending" fill="#f59e0b" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>

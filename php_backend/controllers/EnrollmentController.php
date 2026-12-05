@@ -225,25 +225,21 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
     }
 
     $updatedBy = !empty($user["sub"]) ? (int)$user["sub"] : null;
-    $batchId = findEnrollmentBatchId($pdo, $enrollment["course"], $facultyId, $batchTime);
-    $stmt = $pdo->prepare("
-        INSERT INTO enrollment_schedule_assignments (enrollment_record_id, faculty_id, batch_time, updated_by)
-        VALUES (?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE
-            faculty_id = VALUES(faculty_id),
-            batch_time = VALUES(batch_time),
-            updated_by = VALUES(updated_by),
-            updated_at = CURRENT_TIMESTAMP
-    ");
-    $stmt->execute([$enrollmentRecordId, $facultyId, $batchTime, $updatedBy]);
-    if ($batchId !== null && empty($enrollment["batch_id"])) {
-        $linkBatch = $pdo->prepare("
-            UPDATE enrollments SET batch_id = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND batch_id IS NULL
-        ");
-        $linkBatch->execute([$batchId, $enrollmentRecordId]);
-    }
-    echo json_encode(["message" => "Enrollment faculty and timing updated."]);
+    $resolvedBatchId = syncEnrollmentToBatch($pdo, [
+        'enrollmentRecordId' => $enrollmentRecordId,
+        'course' => $enrollment["course"],
+        'facultyId' => $facultyId,
+        'batchTime' => $batchTime,
+        'batchId' => $body["batchId"] ?? null,
+        'batchStatus' => $body["batchStatus"] ?? '',
+        'batchStartDate' => $body["batchStartDate"] ?? '',
+        'updatedBy' => $updatedBy,
+        'forceUpdateBatchLink' => true
+    ]);
+    echo json_encode([
+        "message" => "Enrollment faculty, timing, and batch updated.",
+        "batchId" => $resolvedBatchId
+    ]);
 }
 
 function createEnrollment($pdo, $body) {
@@ -274,11 +270,38 @@ function createEnrollment($pdo, $body) {
     }
     
     $now = date("Y-m-d H:i:s");
+    $doaVal = ($body["doa"] ?? "") !== "" ? $body["doa"] : null;
+    $courseVal = $body["course"] ?? "";
     $stmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    $stmt->execute([$enrollmentId, $studentId, ($body["doa"] ?? "") !== "" ? $body["doa"] : null, $body["course"] ?? "", $body["status"] ?? "Active", $now, $now]);
+    $stmt->execute([$enrollmentId, $studentId, $doaVal, $courseVal, $body["status"] ?? "Active", $now, $now]);
     
-    $id = $pdo->lastInsertId();
-    $stmt = $pdo->prepare("SELECT e.*, s.name as student_name FROM enrollments e LEFT JOIN students s ON s.student_id = e.student_id WHERE e.id = ?");
+    $id = (int)$pdo->lastInsertId();
+    syncEnrollmentToBatch($pdo, [
+        'enrollmentRecordId' => $id,
+        'course' => $courseVal,
+        'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+        'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+        'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+        'batchStatus' => $body['batchStatus'] ?? '',
+        'batchStartDate' => $body['batchStartDate'] ?? ($doaVal ?: ''),
+        'doa' => $doaVal ?: '',
+        'forceUpdateBatchLink' => true
+    ]);
+
+    $stmt = $pdo->prepare("
+        SELECT e.*, s.name as student_name,
+               COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
+               COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
+               b.batch_code, b.batch_time
+        FROM enrollments e
+        LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN portal_users u ON u.id = a.faculty_id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+        WHERE e.id = ?
+    ");
     $stmt->execute([$id]);
     http_response_code(201);
     echo json_encode(normalizeEnrollment($stmt->fetch()));
@@ -323,8 +346,41 @@ function updateEnrollment($pdo, $id, $body) {
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
     }
+
+    if (
+        array_key_exists('batchId', $body) ||
+        array_key_exists('batchRecordId', $body) ||
+        array_key_exists('facultyId', $body) ||
+        array_key_exists('assignedFacultyId', $body) ||
+        array_key_exists('batchTime', $body) ||
+        array_key_exists('assignedBatchTime', $body)
+    ) {
+        syncEnrollmentToBatch($pdo, [
+            'enrollmentRecordId' => (int)$id,
+            'course' => $body['course'] ?? null,
+            'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+            'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+            'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+            'batchStatus' => $body['batchStatus'] ?? '',
+            'batchStartDate' => $body['batchStartDate'] ?? '',
+            'forceUpdateBatchLink' => true
+        ]);
+    }
     
-    $stmt = $pdo->prepare("SELECT e.*, s.name as student_name FROM enrollments e LEFT JOIN students s ON s.student_id = e.student_id WHERE e.id = ?");
+    $stmt = $pdo->prepare("
+        SELECT e.*, s.name as student_name,
+               COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
+               COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
+               b.batch_code, b.batch_time
+        FROM enrollments e
+        LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN portal_users u ON u.id = a.faculty_id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+        WHERE e.id = ?
+    ");
     $stmt->execute([$id]);
     $updated = $stmt->fetch();
     if (!$updated) {

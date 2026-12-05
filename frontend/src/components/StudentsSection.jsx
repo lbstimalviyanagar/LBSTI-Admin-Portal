@@ -5,7 +5,7 @@ import api from "../services/api";
 import { useTableSort } from "../hooks/useTableSort";
 import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
-import { SOURCES, COURSES, rangeOf, parseDate } from "../utils/helpers";
+import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#d0ed57', '#a4de6c'];
@@ -144,6 +144,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     setEnrollmentCustomTo("");
   };
 
+  const refreshBatchOptions = () => {
+    if (!isAdmin) return;
+    api.getBatches().then(data => setBatchOptions(data)).catch(() => {});
+  };
+
   // State for new enrollment
   const [newStudent, setNewStudent] = useState({
     studentId: "",
@@ -153,7 +158,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     email: "",
     course: "",
     remarks: "",
-    enrollmentDate: new Date().toISOString().split('T')[0]
+    enrollmentDate: new Date().toISOString().split('T')[0],
+    batchId: "",
+    facultyId: "",
+    batchTime: "",
+    batchStatus: "Upcoming",
+    batchStartDate: ""
   });
   const [duplicateError, setDuplicateError] = useState("");
 
@@ -163,7 +173,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     studentId: "",
     doa: "",
     course: "",
-    status: "Active"
+    status: "Active",
+    batchId: "",
+    facultyId: "",
+    batchTime: "",
+    batchStatus: "Upcoming",
+    batchStartDate: ""
   });
 
   const [importing, setImporting] = useState(false);
@@ -437,9 +452,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         email: "",
         course: "",
         remarks: "",
-        enrollmentDate: new Date().toISOString().split('T')[0]
+        enrollmentDate: new Date().toISOString().split('T')[0],
+        batchId: "",
+        facultyId: "",
+        batchTime: "",
+        batchStatus: "Upcoming",
+        batchStartDate: ""
       });
       setDuplicateError("");
+      refreshBatchOptions();
       onRefresh();
     } catch (err) {
       const msg = err.message || "Failed to create enrollment.";
@@ -483,10 +504,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       await api.updateEnrollmentScheduleAssignment(
         enrollmentRecordId,
         editingEnrollmentAssignment.facultyId,
-        editingEnrollmentAssignment.batchTime
+        editingEnrollmentAssignment.batchTime,
+        {
+          batchStatus: editingEnrollmentAssignment.batchStatus || "",
+          batchStartDate: editingEnrollmentAssignment.batchStartDate || ""
+        }
       );
-      addToast("Enrollment faculty and timing updated.");
+      addToast("Enrollment faculty, timing, and batch synced.");
       setEditingEnrollmentAssignment(null);
+      refreshBatchOptions();
       await onRefresh();
     } catch (err) {
       addToast(err.message || "Failed to update enrollment faculty and timing.", true);
@@ -514,8 +540,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     }
     try {
       await api.createEnrollment(newEnrollment);
-      addToast("Enrollment created successfully!");
-      setNewEnrollment({ enrollmentId: "", studentId: "", doa: "", course: "", status: "Active" });
+      addToast("Enrollment created and synced with batches!");
+      setNewEnrollment({
+        enrollmentId: "", studentId: "", doa: "", course: "", status: "Active",
+        batchId: "", facultyId: "", batchTime: "", batchStatus: "Upcoming", batchStartDate: ""
+      });
+      refreshBatchOptions();
       onRefresh();
     } catch (err) {
       addToast(err.message || "Failed to create enrollment.", true);
@@ -749,6 +779,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
 
   return (
     <section>
+      <datalist id="enrollment-batch-times">
+        {Array.from(new Set([...BATCHES, ...batchOptions.map(b => b.batch_time).filter(Boolean)])).map(slot => (
+          <option key={slot} value={slot} />
+        ))}
+      </datalist>
       <div className="page-head">
         <div>
           <h2>Enrolled Students</h2>
@@ -1146,6 +1181,86 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   required
                 />
               </div>
+              <div className="fld">
+                <label htmlFor="st-existing-batch">Assign Batch (Optional)</label>
+                <select
+                  id="st-existing-batch"
+                  className="select"
+                  value={newStudent.batchId || ""}
+                  onChange={e => {
+                    const selectedId = e.target.value;
+                    const chosen = batchOptions.find(b => String(b.id) === String(selectedId));
+                    setNewStudent({
+                      ...newStudent,
+                      batchId: selectedId,
+                      facultyId: chosen?.instructor_id ? String(chosen.instructor_id) : newStudent.facultyId,
+                      batchTime: chosen?.batch_time || newStudent.batchTime,
+                      batchStatus: chosen?.status || newStudent.batchStatus,
+                      batchStartDate: chosen?.date || newStudent.batchStartDate
+                    });
+                  }}
+                >
+                  <option value="">Auto-match / create from Faculty &amp; Timing below</option>
+                  {batchOptions.filter(b => String(b.status || '').toLowerCase() !== 'completed').map(batch => (
+                    <option key={batch.id} value={String(batch.id)}>
+                      {[batch.batch_code, batch.course_name || batch.batch_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="fld">
+                <label htmlFor="st-faculty">Faculty / Teacher</label>
+                <select
+                  id="st-faculty"
+                  className="select"
+                  value={newStudent.facultyId || ""}
+                  onChange={e => setNewStudent({ ...newStudent, facultyId: e.target.value })}
+                >
+                  <option value="">Select Faculty...</option>
+                  {facultyOptions.map(account => (
+                    <option key={account.id} value={String(account.id)}>
+                      {account.fullName || account.username}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="fld">
+                <label htmlFor="st-batch-time">Batch Timing</label>
+                <input
+                  id="st-batch-time"
+                  list="enrollment-batch-times"
+                  className="input"
+                  placeholder="e.g. 12:00 PM - 01:00 PM"
+                  value={newStudent.batchTime || ""}
+                  onChange={e => setNewStudent({ ...newStudent, batchTime: e.target.value })}
+                />
+              </div>
+              {!newStudent.batchId && (newStudent.facultyId || newStudent.batchTime) && (
+                <>
+                  <div className="fld">
+                    <label htmlFor="st-batch-status">Batch Status (If New Batch)</label>
+                    <select
+                      id="st-batch-status"
+                      className="select"
+                      value={newStudent.batchStatus || "Upcoming"}
+                      onChange={e => setNewStudent({ ...newStudent, batchStatus: e.target.value })}
+                    >
+                      <option value="Upcoming">Upcoming (Before Start Date)</option>
+                      <option value="Ongoing">Ongoing</option>
+                    </select>
+                  </div>
+                  <div className="fld">
+                    <label htmlFor="st-batch-start">Batch Start Date</label>
+                    <input
+                      id="st-batch-start"
+                      type="date"
+                      className="input"
+                      value={newStudent.batchStartDate || ""}
+                      onChange={e => setNewStudent({ ...newStudent, batchStartDate: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           </div>
           <div className="form-actions">
@@ -1433,18 +1548,45 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                                   </option>
                                                 ))}
                                               </select>
-                                              <input
-                                                className="input"
-                                                aria-label={`Batch time for enrollment ${enrollment.enrollmentId}`}
-                                                value={editingEnrollmentAssignment.batchTime}
-                                                onChange={event => setEditingEnrollmentAssignment({
-                                                  ...editingEnrollmentAssignment,
-                                                  batchTime: event.target.value
-                                                })}
-                                                placeholder="Batch time from sheet"
-                                                maxLength={100}
-                                                disabled={savingEnrollmentAssignment}
-                                              />
+                                                <input
+                                                  className="input"
+                                                  aria-label={`Batch time for enrollment ${enrollment.enrollmentId}`}
+                                                  list="enrollment-batch-times"
+                                                  value={editingEnrollmentAssignment.batchTime}
+                                                  onChange={event => setEditingEnrollmentAssignment({
+                                                    ...editingEnrollmentAssignment,
+                                                    batchTime: event.target.value
+                                                  })}
+                                                  placeholder="e.g. 12:00 PM - 01:00 PM"
+                                                  maxLength={100}
+                                                  disabled={savingEnrollmentAssignment}
+                                                />
+                                                <div style={{ display: "flex", gap: "6px" }}>
+                                                  <select
+                                                    className="select"
+                                                    value={editingEnrollmentAssignment.batchStatus || "Upcoming"}
+                                                    onChange={event => setEditingEnrollmentAssignment({
+                                                      ...editingEnrollmentAssignment,
+                                                      batchStatus: event.target.value
+                                                    })}
+                                                    disabled={savingEnrollmentAssignment}
+                                                    title="Status if a new batch is created"
+                                                  >
+                                                    <option value="Upcoming">Batch: Upcoming</option>
+                                                    <option value="Ongoing">Batch: Ongoing</option>
+                                                  </select>
+                                                  <input
+                                                    type="date"
+                                                    className="input"
+                                                    value={editingEnrollmentAssignment.batchStartDate || ""}
+                                                    onChange={event => setEditingEnrollmentAssignment({
+                                                      ...editingEnrollmentAssignment,
+                                                      batchStartDate: event.target.value
+                                                    })}
+                                                    disabled={savingEnrollmentAssignment}
+                                                    title="Batch start date (if new)"
+                                                  />
+                                                </div>
                                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                                 <button
                                                   className="btn primary sm"
@@ -1692,7 +1834,41 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               </select>
               <input className="input" style={{flex: "1 1 120px"}} type="date" placeholder="DOA" value={newEnrollment.doa} onChange={e => setNewEnrollment({...newEnrollment, doa: e.target.value})} />
               <input className="input" style={{flex: "1 1 160px"}} placeholder="Course" value={newEnrollment.course} onChange={e => setNewEnrollment({...newEnrollment, course: e.target.value})} />
-              <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.status} onChange={e => setNewEnrollment({...newEnrollment, status: e.target.value})}>
+              <select
+                className="select"
+                style={{flex: "1 1 160px"}}
+                value={newEnrollment.batchId || ""}
+                onChange={e => {
+                  const sid = e.target.value;
+                  const chosen = batchOptions.find(b => String(b.id) === String(sid));
+                  setNewEnrollment({
+                    ...newEnrollment,
+                    batchId: sid,
+                    facultyId: chosen?.instructor_id ? String(chosen.instructor_id) : newEnrollment.facultyId,
+                    batchTime: chosen?.batch_time || newEnrollment.batchTime,
+                    batchStatus: chosen?.status || newEnrollment.batchStatus
+                  });
+                }}
+              >
+                <option value="">Existing Batch (Optional)</option>
+                {batchOptions.filter(b => String(b.status || '').toLowerCase() !== 'completed').map(batch => (
+                  <option key={batch.id} value={String(batch.id)}>
+                    {[batch.batch_code, batch.course_name || batch.batch_name, batch.batch_time, batch.instructor_name].filter(Boolean).join(" · ")}
+                  </option>
+                ))}
+              </select>
+              <select className="select" style={{flex: "1 1 140px"}} value={newEnrollment.facultyId || ""} onChange={e => setNewEnrollment({...newEnrollment, facultyId: e.target.value})}>
+                <option value="">Faculty (Optional)</option>
+                {facultyOptions.map(account => (
+                  <option key={account.id} value={String(account.id)}>{account.fullName || account.username}</option>
+                ))}
+              </select>
+              <input className="input" list="enrollment-batch-times" style={{flex: "1 1 150px"}} placeholder="Batch Timing (e.g. 12:00 PM - 01:00 PM)" value={newEnrollment.batchTime || ""} onChange={e => setNewEnrollment({...newEnrollment, batchTime: e.target.value})} />
+              <select className="select" style={{flex: "1 1 120px"}} value={newEnrollment.batchStatus || "Upcoming"} onChange={e => setNewEnrollment({...newEnrollment, batchStatus: e.target.value})}>
+                <option value="Upcoming">Batch: Upcoming</option>
+                <option value="Ongoing">Batch: Ongoing</option>
+              </select>
+              <select className="select" style={{flex: "1 1 110px"}} value={newEnrollment.status} onChange={e => setNewEnrollment({...newEnrollment, status: e.target.value})}>
                 <option value="Active">Active</option>
                 <option value="Completed">Completed</option>
                 <option value="Dropped">Dropped</option>

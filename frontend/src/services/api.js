@@ -422,10 +422,10 @@ export const api = {
       body: { assignments }
     });
   },
-  async updateEnrollmentScheduleAssignment(id, facultyId, batchTime) {
+  async updateEnrollmentScheduleAssignment(id, facultyId, batchTime, extra = {}) {
     return request(`/enrollments/${id}/schedule-assignment`, {
       method: "PATCH",
-      body: { facultyId, batchTime }
+      body: { facultyId, batchTime, ...extra }
     });
   },
 

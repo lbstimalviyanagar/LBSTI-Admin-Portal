@@ -376,6 +376,20 @@ function createStudent($pdo, $body) {
             $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
             $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'Active', ?, ?)");
             $insertEnr->execute([$newEnrId, $existingStudentId, $doa, $course, $now, $now]);
+            $newEnrRecordId = (int)$pdo->lastInsertId();
+
+            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            syncEnrollmentToBatch($pdo, [
+                'enrollmentRecordId' => $newEnrRecordId,
+                'course' => $course,
+                'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+                'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+                'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+                'batchStatus' => $body['batchStatus'] ?? '',
+                'batchStartDate' => $body['batchStartDate'] ?? $doa,
+                'doa' => $doa,
+                'forceUpdateBatchLink' => true
+            ]);
 
             if (!empty($remarks) && $remarks !== ($matchedStudent['remarks'] ?? '')) {
                 $mergedRemarks = trim(($matchedStudent['remarks'] ? $matchedStudent['remarks'] . " | " : "") . $remarks);
@@ -475,6 +489,20 @@ function createStudent($pdo, $body) {
         $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
         $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'Active', ?, ?)");
         $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $now, $now]);
+        $newEnrRecordId = (int)$pdo->lastInsertId();
+
+        require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+        syncEnrollmentToBatch($pdo, [
+            'enrollmentRecordId' => $newEnrRecordId,
+            'course' => $course,
+            'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+            'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+            'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+            'batchStatus' => $body['batchStatus'] ?? '',
+            'batchStartDate' => $body['batchStartDate'] ?? $doa,
+            'doa' => $doa,
+            'forceUpdateBatchLink' => true
+        ]);
     }
 
     if ($identityKey !== null) {

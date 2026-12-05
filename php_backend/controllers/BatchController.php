@@ -201,6 +201,42 @@ function getBatches($pdo) {
             }
         } catch (Exception $e) {}
 
+        // Also match any active enrollment assigned via enrollment_schedule_assignments whose batch_id is NULL
+        try {
+            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            $unlinkedStmt = $pdo->query("
+                SELECT e.id, e.course, s.student_id, s.name, a.faculty_id, a.batch_time
+                FROM enrollments e
+                JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+                JOIN students s ON s.student_id = e.student_id
+                WHERE e.batch_id IS NULL
+                  AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+            ");
+            $unlinkedRows = $unlinkedStmt->fetchAll(PDO::FETCH_ASSOC);
+            if (!empty($unlinkedRows)) {
+                foreach ($batches as $bMeta) {
+                    if (in_array(strtolower(trim((string)($bMeta['status'] ?? ''))), ['completed', 'cancelled', 'closed', 'archived'], true)) {
+                        continue;
+                    }
+                    $bInst = (int)($bMeta['instructor_id'] ?? 0);
+                    $bWin = normalizeBatchTimeWindow($bMeta['batch_time'] ?? '');
+                    if ($bInst <= 0 || $bWin === '') continue;
+                    $bid = (string)$bMeta['id'];
+                    foreach ($unlinkedRows as $ur) {
+                        if ((int)($ur['faculty_id'] ?? 0) !== $bInst) continue;
+                        if (normalizeBatchTimeWindow($ur['batch_time'] ?? '') !== $bWin) continue;
+                        if (!enrollmentBatchCoursesMatch($ur['course'] ?? '', $bMeta['course_name'] ?? '')
+                            && normalizeBatchText($bMeta['course_name'] ?? '') !== '') {
+                            continue;
+                        }
+                        $ukey = strtolower(trim((string)($ur['student_id'] ?: $ur['name'])));
+                        if ($ukey !== '') $activeStudentsMap[$bid][$ukey] = trim((string)$ur['name']);
+                    }
+                }
+            }
+        } catch (Exception $e) {}
+
         foreach ($batches as &$batch) {
             $bid = (string)$batch['id'];
             $dbRoster = $activeStudentsMap[$bid] ?? [];
@@ -656,6 +692,47 @@ function getBatchStudents($pdo, $batchIdentifier) {
                         "doa" => null,
                         "status" => $row['status'] ?? 'Active'
                     ];
+                }
+            }
+        } catch (Exception $e) {}
+
+        // 3. Active enrollments matched via enrollment_schedule_assignments (when enrollments.batch_id is NULL)
+        try {
+            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            $bInst = (int)($batch['instructor_id'] ?? 0);
+            $bWin = normalizeBatchTimeWindow($batch['batch_time'] ?? '');
+            if ($bInst > 0 && $bWin !== '') {
+                $schStmt = $pdo->prepare("
+                    SELECT s.id, s.student_id, s.name, s.guardian_name, s.phone, s.email, s.status,
+                           e.enrollment_id, e.course, e.doa, a.batch_time
+                    FROM enrollments e
+                    JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+                    JOIN students s ON s.student_id = e.student_id
+                    WHERE e.batch_id IS NULL
+                      AND a.faculty_id = ?
+                      AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+                      AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                    ORDER BY s.name ASC
+                ");
+                $schStmt->execute([$bInst]);
+                while ($row = $schStmt->fetch(PDO::FETCH_ASSOC)) {
+                    if (normalizeBatchTimeWindow($row['batch_time'] ?? '') !== $bWin) continue;
+                    if (!enrollmentBatchCoursesMatch($row['course'] ?? '', $batch['course_name'] ?? '')) continue;
+                    $key = 'S_' . $row['student_id'];
+                    if (!isset($studentsByKey[$key])) {
+                        $studentsByKey[$key] = [
+                            "id" => (int)$row['id'],
+                            "studentId" => $row['student_id'],
+                            "registrationNumber" => $row['enrollment_id'],
+                            "name" => $row['name'],
+                            "guardianName" => $row['guardian_name'],
+                            "phone" => $row['phone'],
+                            "email" => $row['email'],
+                            "course" => $row['course'],
+                            "doa" => $row['doa'],
+                            "status" => $row['status'] ?? 'Active'
+                        ];
+                    }
                 }
             }
         } catch (Exception $e) {}
