@@ -78,10 +78,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [savingBatchAssignment, setSavingBatchAssignment] = useState(false);
   const [facultyOptions, setFacultyOptions] = useState([]);
   const [facultyOptionsError, setFacultyOptionsError] = useState("");
+  const [courseCatalog, setCourseCatalog] = useState([]);
   const [editingEnrollmentAssignment, setEditingEnrollmentAssignment] = useState(null);
   const [savingEnrollmentAssignment, setSavingEnrollmentAssignment] = useState(false);
   const [editingEnrollmentBatch, setEditingEnrollmentBatch] = useState(null);
   const [savingEnrollmentBatch, setSavingEnrollmentBatch] = useState(false);
+
+  // Pagination states (load 20 / 30 / 50 rows per page instead of rendering everything at once)
+  const [studentPage, setStudentPage] = useState(1);
+  const [studentPageSize, setStudentPageSize] = useState(30);
+  const [enrollmentPage, setEnrollmentPage] = useState(1);
+  const [enrollmentPageSize, setEnrollmentPageSize] = useState(30);
   const [csvImportModal, setCsvImportModal] = useState({
     open: false,
     loading: false,
@@ -124,12 +131,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return () => { isMounted = false; };
   }, [isAdmin]);
 
+  useEffect(() => {
+    let isMounted = true;
+    api.getCourses()
+      .then(list => {
+        if (isMounted && Array.isArray(list)) setCourseCatalog(list);
+      })
+      .catch(() => {});
+    return () => { isMounted = false; };
+  }, []);
+
   // Search state for Students List tab
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
 
   // Filter state for Enrollments tab
   const [enrollmentSearchQuery, setEnrollmentSearchQuery] = useState("");
   const [enrollmentCourseFilter, setEnrollmentCourseFilter] = useState("All");
+  const [enrollmentFacultyFilter, setEnrollmentFacultyFilter] = useState("All");
   const [enrollmentSourceFilter, setEnrollmentSourceFilter] = useState("All");
   const [enrollmentStatusFilter, setEnrollmentStatusFilter] = useState("All");
   const [enrollmentDateFilter, setEnrollmentDateFilter] = useState("all");
@@ -139,11 +157,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const clearEnrollmentFilters = () => {
     setEnrollmentSearchQuery("");
     setEnrollmentCourseFilter("All");
+    setEnrollmentFacultyFilter("All");
     setEnrollmentSourceFilter("All");
     setEnrollmentStatusFilter("All");
     setEnrollmentDateFilter("all");
     setEnrollmentCustomFrom("");
     setEnrollmentCustomTo("");
+    setEnrollmentPage(1);
   };
 
   const refreshBatchOptions = () => {
@@ -222,6 +242,22 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return details;
   }, [enrollments]);
 
+  const activeStudentsCount = useMemo(() => (
+    students.filter(s => String(s.status || "Active").trim().toLowerCase() === "active").length
+  ), [students]);
+
+  const allStatusCounts = useMemo(() => {
+    const counts = { active: 0, dropped: 0, completed: 0, archived: 0 };
+    enrollments.forEach(enrollment => {
+      const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
+      if (status === "active") counts.active += 1;
+      else if (status === "dropped") counts.dropped += 1;
+      else if (status === "completed") counts.completed += 1;
+      else if (status === "archived") counts.archived += 1;
+    });
+    return counts;
+  }, [enrollments]);
+
   const summaryEnrollments = useMemo(() => {
     const dateRange = rangeOf(summaryDateRange, summaryCustomFrom, summaryCustomTo);
     if (!dateRange.start && !dateRange.end) return enrollments;
@@ -246,17 +282,25 @@ export default function StudentsSection({ students = [], enrollments = [], user,
 
   const categoryStudentIds = useMemo(() => {
     const ids = { enrolled: new Set(), active: new Set(), dropped: new Set(), completed: new Set() };
+    students.forEach(s => {
+      if (String(s.status || "Active").trim().toLowerCase() === "active" && s.studentId) {
+        ids.active.add(String(s.studentId).trim().toLowerCase());
+      }
+    });
     summaryEnrollments.forEach(enrollment => {
       const studentId = String(enrollment.studentId || "").trim().toLowerCase();
       if (!studentId) return;
       ids.enrolled.add(studentId);
+    });
+    enrollments.forEach(enrollment => {
+      const studentId = String(enrollment.studentId || "").trim().toLowerCase();
+      if (!studentId) return;
       const status = normalizeEnrollmentStatus(enrollment.status).toLowerCase();
-      if (status === "active") ids.active.add(studentId);
       if (status === "dropped") ids.dropped.add(studentId);
       if (status === "completed") ids.completed.add(studentId);
     });
     return ids;
-  }, [summaryEnrollments]);
+  }, [students, summaryEnrollments, enrollments]);
 
   // Filtered students for Students List tab
   const filteredStudents = useMemo(() => {
@@ -277,7 +321,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     });
   }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds]);
 
-  // Unique course options for Enrollments filter
+  // Unique course & faculty options for Enrollments filter
   const enrollmentCourseOptions = useMemo(() => {
     const set = new Set();
     enrollments.forEach(en => {
@@ -285,6 +329,19 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     });
     return Array.from(set).sort();
   }, [enrollments]);
+
+  const enrollmentFacultyFilterOptions = useMemo(() => {
+    const set = new Set();
+    facultyOptions.forEach(f => {
+      const name = (f.fullName || f.username || "").trim();
+      if (name) set.add(name);
+    });
+    enrollments.forEach(en => {
+      const name = String(en.assignedFacultyName || "").trim();
+      if (name) set.add(name);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [facultyOptions, enrollments]);
 
   // Filtered enrollments for Enrollments tab
   const filteredEnrollments = useMemo(() => {
@@ -297,13 +354,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         return false;
       }
 
-      // 2. Status filter
+      // 2. Faculty filter
+      if (enrollmentFacultyFilter !== "All") {
+        const facName = String(en.assignedFacultyName || "").trim();
+        if (enrollmentFacultyFilter === "Unassigned") {
+          if (facName !== "") return false;
+        } else if (facName.toLowerCase() !== enrollmentFacultyFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      // 3. Status filter
       if (enrollmentStatusFilter !== "All"
         && normalizeEnrollmentStatus(en.status).toLowerCase() !== normalizeEnrollmentStatus(enrollmentStatusFilter).toLowerCase()) {
         return false;
       }
 
-      // 3. Source filter (checks enrollment source, or matched student source/remarks)
+      // 4. Source filter (checks enrollment source, or matched student source/remarks)
       const st = studentMap.get(String(en.studentId || "").toLowerCase());
       if (enrollmentSourceFilter !== "All") {
         const sourceVal = String(en.source || st?.source || st?.remarks || "").toLowerCase();
@@ -312,7 +379,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         }
       }
 
-      // 4. Date range filter
+      // 5. Date range filter
       if (dateRange.start || dateRange.end) {
         const d = parseDate(en.doa) || parseDate(en.createdAt);
         if (!d) return false;
@@ -320,14 +387,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         if (dateRange.end && d >= dateRange.end) return false;
       }
 
-      // 5. Search bar query
+      // 6. Search bar query
       if (q) {
         const stName = String(en.studentName || st?.name || "").toLowerCase();
         const stPhone = String(en.phone || st?.phone || "").toLowerCase();
         const enId = String(en.enrollmentId || "").toLowerCase();
         const stId = String(en.studentId || "").toLowerCase();
         const course = String(en.course || "").toLowerCase();
-        const combined = `${stName} ${stPhone} ${enId} ${stId} ${course}`;
+        const courseCode = String(en.courseCode || "").toLowerCase();
+        const fac = String(en.assignedFacultyName || "").toLowerCase();
+        const batchCode = String(en.batchCode || "").toLowerCase();
+        const combined = `${stName} ${stPhone} ${enId} ${stId} ${course} ${courseCode} ${fac} ${batchCode}`;
         if (!combined.includes(q)) {
           return false;
         }
@@ -339,6 +409,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     enrollments,
     enrollmentSearchQuery,
     enrollmentCourseFilter,
+    enrollmentFacultyFilter,
     enrollmentSourceFilter,
     enrollmentStatusFilter,
     enrollmentDateFilter,
@@ -361,16 +432,35 @@ export default function StudentsSection({ students = [], enrollments = [], user,
 
   const studentFilterLabels = {
     all: 'All students',
-    enrolled: 'Enrolled students',
-    active: 'Active enrollments',
+    enrolled: 'New enrollments (period)',
+    active: 'Active students',
     dropped: 'Dropped enrollments',
     completed: 'Completed enrollments'
   };
   const openStudentCategory = (category) => {
     setStudentCategoryFilter(category);
     setStudentSearchQuery("");
+    setStudentPage(1);
     setTab("students");
   };
+
+  const openEnrollmentsFiltered = ({ status = "All", course = "All", faculty = "All", dateFilter = "all" } = {}) => {
+    setEnrollmentStatusFilter(status);
+    setEnrollmentCourseFilter(course);
+    setEnrollmentFacultyFilter(faculty);
+    setEnrollmentDateFilter(dateFilter);
+    setEnrollmentSearchQuery("");
+    setEnrollmentPage(1);
+    setTab("enrollments");
+  };
+
+  useEffect(() => {
+    setStudentPage(1);
+  }, [studentSearchQuery, studentCategoryFilter, studentPageSize]);
+
+  useEffect(() => {
+    setEnrollmentPage(1);
+  }, [enrollmentSearchQuery, enrollmentCourseFilter, enrollmentFacultyFilter, enrollmentSourceFilter, enrollmentStatusFilter, enrollmentDateFilter, enrollmentCustomFrom, enrollmentCustomTo, enrollmentPageSize]);
 
   // Sorting state for Enrollments tab
   const {
@@ -749,37 +839,61 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     }
   };
 
-  // Data Aggregations for Charts
+  // Data Aggregations for Charts & Detail Breakdowns
   const courseData = useMemo(() => {
     const courses = {};
-    summaryEnrollments.forEach(en => {
+    enrollments.forEach(en => {
       if (!en.course) return;
-      const c = en.course.toUpperCase();
-      const s = (en.status || 'Active').charAt(0).toUpperCase() + (en.status || 'Active').slice(1).toLowerCase();
-      
-      if (!courses[c]) {
-        courses[c] = { name: c, Active: 0, Completed: 0, Dropped: 0, Total: 0 };
+      const stNorm = normalizeEnrollmentStatus(en.status);
+      if (stNorm.toLowerCase() === 'archived') return;
+      const c = String(en.course).trim();
+      const key = c.toLowerCase();
+      if (!courses[key]) {
+        courses[key] = { name: c, courseCode: en.courseCode || '', Active: 0, Completed: 0, Dropped: 0, Total: 0 };
       }
-      
-      if (courses[c][s] !== undefined) {
-        courses[c][s]++;
-      } else {
-        courses[c][s] = 1;
+      if (!courses[key].courseCode && en.courseCode) courses[key].courseCode = en.courseCode;
+      if (courses[key][stNorm] !== undefined) {
+        courses[key][stNorm]++;
       }
-      courses[c].Total++;
+      courses[key].Total++;
     });
     return Object.values(courses).sort((a, b) => b.Total - a.Total);
-  }, [summaryEnrollments]);
+  }, [enrollments]);
 
-  const statusData = useMemo(() => {
-    const counts = { Active: 0, Completed: 0, Dropped: 0 };
-    summaryEnrollments.forEach(en => {
-      const status = String(en.status || 'Active');
-      const s = status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
-      counts[s] = (counts[s] || 0) + 1;
+  const teacherData = useMemo(() => {
+    const teachers = {};
+    enrollments.forEach(en => {
+      const stNorm = normalizeEnrollmentStatus(en.status);
+      if (stNorm.toLowerCase() === 'archived') return;
+      const rawFac = String(en.assignedFacultyName || '').trim();
+      const label = rawFac || 'Unassigned';
+      const key = label.toLowerCase();
+      if (!teachers[key]) {
+        teachers[key] = {
+          name: label,
+          facultyCode: en.assignedFacultyCode || '',
+          Active: 0,
+          Completed: 0,
+          Dropped: 0,
+          Total: 0
+        };
+      }
+      if (!teachers[key].facultyCode && en.assignedFacultyCode) {
+        teachers[key].facultyCode = en.assignedFacultyCode;
+      }
+      if (teachers[key][stNorm] !== undefined) {
+        teachers[key][stNorm]++;
+      }
+      teachers[key].Total++;
     });
-    return Object.keys(counts).map(k => ({ name: k, value: counts[k] }));
-  }, [summaryEnrollments]);
+    return Object.values(teachers).sort((a, b) => b.Active - a.Active || b.Total - a.Total);
+  }, [enrollments]);
+
+  const statusData = useMemo(() => ([
+    { name: 'Active', value: allStatusCounts.active },
+    { name: 'Completed', value: allStatusCounts.completed },
+    { name: 'Dropped', value: allStatusCounts.dropped }
+  ].filter(item => item.value > 0)), [allStatusCounts]);
 
   const enrollmentsTrend = useMemo(() => {
     const counts = {};
@@ -842,61 +956,66 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               className="card stat kpi-interactive"
               type="button"
               onClick={() => openStudentCategory("all")}
-              title="Show all students"
+              title="Show all students in Students List"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="users" size={20} /></span>
                 <span className="stat-label">Total Students</span>
               </div>
               <div className="stat-val">{students.length}</div>
+              <div className="stat-sub">Student dimension records</div>
             </button>
             <button
               className="card stat kpi-interactive"
               type="button"
-              onClick={() => openStudentCategory("enrolled")}
-              title="Show students with enrollments in this date range"
+              onClick={() => openEnrollmentsFiltered({ status: "All", dateFilter: summaryDateRange })}
+              title="Show new enrollments in this date range"
             >
               <div className="stat-top">
-                <span className="stat-ico"><Icon name="award" size={20} /></span>
-                <span className="stat-label">Total Enrollments</span>
+                <span className="stat-ico"><Icon name="plus" size={20} /></span>
+                <span className="stat-label">New Enrollments</span>
               </div>
               <div className="stat-val">{summaryEnrollments.length}</div>
+              <div className="stat-sub">Admitted in selected period</div>
             </button>
             <button
               className="card stat kpi-interactive"
               type="button"
               onClick={() => openStudentCategory("active")}
-              title="Show students with active enrollments in this date range"
+              title="Show all active students"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="userCheck" size={20} /></span>
-                <span className="stat-label">Active enrollments</span>
+                <span className="stat-label">Active Enrollments</span>
               </div>
-              <div className="stat-val">{enrollmentStatusCounts.active}</div>
+              <div className="stat-val">{activeStudentsCount}</div>
+              <div className="stat-sub">Active students ({allStatusCounts.active} active course seats)</div>
             </button>
             <button
               className="card stat kpi-interactive"
               type="button"
-              onClick={() => openStudentCategory("dropped")}
-              title="Show students with dropped enrollments in this date range"
+              onClick={() => openEnrollmentsFiltered({ status: "Dropped" })}
+              title="Show all dropped enrollments"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="userX" size={20} /></span>
-                <span className="stat-label">Dropped enrollments</span>
+                <span className="stat-label">Dropped Enrollments</span>
               </div>
-              <div className="stat-val">{enrollmentStatusCounts.dropped}</div>
+              <div className="stat-val">{allStatusCounts.dropped}</div>
+              <div className="stat-sub">All-time dropped</div>
             </button>
             <button
               className="card stat kpi-interactive"
               type="button"
-              onClick={() => openStudentCategory("completed")}
-              title="Show students with completed enrollments in this date range"
+              onClick={() => openEnrollmentsFiltered({ status: "Completed" })}
+              title="Show all completed course enrollments"
             >
               <div className="stat-top">
                 <span className="stat-ico"><Icon name="award" size={20} /></span>
-                <span className="stat-label">Completed enrollments</span>
+                <span className="stat-label">Completed Enrollments</span>
               </div>
-              <div className="stat-val">{enrollmentStatusCounts.completed}</div>
+              <div className="stat-val">{allStatusCounts.completed}</div>
+              <div className="stat-sub">Course completed students</div>
             </button>
           </div>
           
@@ -1014,6 +1133,40 @@ export default function StudentsSection({ students = [], enrollments = [], user,
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(300px, 100%), 1fr))", gap: "20px" }}>
             <div className="card section" style={{ padding: "20px" }}>
+              <h3 style={{ marginBottom: "4px", fontSize: "16px", color: "#1e293b", fontWeight: 700 }}>Teacher-wise Enrolled Students</h3>
+              <p style={{ margin: "0 0 12px", color: "var(--muted)", fontSize: "0.82rem" }}>Active, completed &amp; dropped enrollments assigned per faculty</p>
+              <div style={{ width: "100%", height: isMobile ? 280 : 320 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={teacherData.slice(0, 12)} layout="vertical" margin={{ top: 8, right: 20, left: 10, bottom: 8 }}>
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e2e8f0" />
+                    <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={isMobile ? 105 : 135}
+                      interval={0}
+                      tick={{ fontSize: 11, fill: '#334155', fontWeight: 500 }}
+                      tickFormatter={(v) => String(v).length > 18 ? `${String(v).slice(0, 16)}...` : v}
+                    />
+                    <RechartsTooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#334155',
+                        borderRadius: '8px',
+                        color: '#ffffff',
+                        fontSize: '12px'
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
+                    <Bar dataKey="Active" stackId="t" fill="#2563eb" />
+                    <Bar dataKey="Completed" stackId="t" fill="#10b981" />
+                    <Bar dataKey="Dropped" stackId="t" fill="#f97316" radius={[0, 4, 4, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="card section" style={{ padding: "20px" }}>
               <h3 style={{ marginBottom: "15px", fontSize: "16px", color: "#1e293b", fontWeight: 700 }}>Enrollment Status</h3>
               <div style={{ width: "100%", height: isMobile ? 260 : 300 }}>
                 <ResponsiveContainer width="100%" height="100%">
@@ -1035,6 +1188,92 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                     <Legend wrapperStyle={{ fontSize: isMobile ? '11px' : '12px' }} />
                   </PieChart>
                 </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(320px, 100%), 1fr))", gap: "20px" }}>
+            <div className="card section" style={{ padding: "18px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "15px", color: "#1e293b", fontWeight: 700 }}>Teacher-wise Breakdown</h3>
+                  <p style={{ margin: "2px 0 0", fontSize: "0.78rem", color: "var(--muted)" }}>Click a teacher to view their enrollments</p>
+                </div>
+                <span style={{ fontSize: "0.78rem", color: "var(--muted)", fontWeight: 600 }}>{teacherData.length} total</span>
+              </div>
+              <div className="tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
+                <table style={{ width: "100%", fontSize: "0.84rem" }}>
+                  <thead>
+                    <tr>
+                      <th>Faculty</th>
+                      <th style={{ textAlign: "center" }}>Active</th>
+                      <th style={{ textAlign: "center" }}>Completed</th>
+                      <th style={{ textAlign: "center" }}>Dropped</th>
+                      <th style={{ textAlign: "right" }}>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {teacherData.map(row => (
+                      <tr
+                        key={row.name}
+                        onClick={() => openEnrollmentsFiltered({ faculty: row.name === 'Unassigned' ? 'Unassigned' : row.name })}
+                        style={{ cursor: "pointer" }}
+                        title={`View enrollments for ${row.name}`}
+                      >
+                        <td>
+                          <b>{row.name}</b>
+                          {row.facultyCode && <small style={{ display: "block", color: "var(--muted)", fontSize: "0.73rem" }}>{row.facultyCode}</small>}
+                        </td>
+                        <td style={{ textAlign: "center", color: "#2563eb", fontWeight: 700 }}>{row.Active}</td>
+                        <td style={{ textAlign: "center", color: "#059669", fontWeight: 700 }}>{row.Completed}</td>
+                        <td style={{ textAlign: "center", color: "#dc2626", fontWeight: 600 }}>{row.Dropped}</td>
+                        <td style={{ textAlign: "right", fontWeight: 700 }}>{row.Total}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="card section" style={{ padding: "18px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "15px", color: "#1e293b", fontWeight: 700 }}>Course-wise Breakdown</h3>
+                  <p style={{ margin: "2px 0 0", fontSize: "0.78rem", color: "var(--muted)" }}>Click a course to view enrolled students</p>
+                </div>
+                <span style={{ fontSize: "0.78rem", color: "var(--muted)", fontWeight: 600 }}>{courseData.length} courses</span>
+              </div>
+              <div className="tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
+                <table style={{ width: "100%", fontSize: "0.84rem" }}>
+                  <thead>
+                    <tr>
+                      <th>Course</th>
+                      <th style={{ textAlign: "center" }}>Active</th>
+                      <th style={{ textAlign: "center" }}>Completed</th>
+                      <th style={{ textAlign: "center" }}>Dropped</th>
+                      <th style={{ textAlign: "right" }}>Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {courseData.map(row => (
+                      <tr
+                        key={row.name}
+                        onClick={() => openEnrollmentsFiltered({ course: row.name })}
+                        style={{ cursor: "pointer" }}
+                        title={`View enrollments in ${row.name}`}
+                      >
+                        <td>
+                          <b>{row.name}</b>
+                          {row.courseCode && <small style={{ display: "block", color: "var(--muted)", fontSize: "0.73rem" }}>{row.courseCode}</small>}
+                        </td>
+                        <td style={{ textAlign: "center", color: "#2563eb", fontWeight: 700 }}>{row.Active}</td>
+                        <td style={{ textAlign: "center", color: "#059669", fontWeight: 700 }}>{row.Completed}</td>
+                        <td style={{ textAlign: "center", color: "#dc2626", fontWeight: 600 }}>{row.Dropped}</td>
+                        <td style={{ textAlign: "right", fontWeight: 700 }}>{row.Total}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -1373,14 +1612,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <thead>
                 <tr>
                   <SortableTh colKey="studentId" label="Student ID" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <th scope="col">Registration Number</th>
                   <SortableTh colKey="name" label="Student Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <SortableTh colKey="guardianName" label="Guardian Name" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
-                  <th scope="col">Course Name</th>
-                  <th scope="col">Batch ID</th>
-                  <th scope="col">Batch Timing</th>
-                  <th scope="col">Faculty Name</th>
                   <SortableTh colKey="phone" label="Phone Number" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <SortableTh colKey="email" label="Email" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Remarks</th>
                   <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th>Actions</th>
                 </tr>
@@ -1388,7 +1624,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <tbody>
                 {sortedStudents.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="11" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                    <td colSpan="8" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       {studentSearchQuery ? (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                           <span>No students found matching "{studentSearchQuery}".</span>
@@ -1402,28 +1638,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                     </td>
                   </tr>
                 ) : (
-                  sortedStudents.map(st => {
-                    const details = enrollmentDetailsByStudent.get(String(st.studentId || "").trim().toLowerCase());
-                    const courses = [...(details?.courses || [])];
-                    if (!courses.length) {
-                      const fallbackCourse = st.courseDetails || st.courses || st.course;
-                      if (fallbackCourse) courses.push(String(fallbackCourse));
-                    }
-                    const faculty = [...(details?.faculty || [])];
-                    const fallbackFaculty = st.facultyName || st.faculty || st.instructorName || st.assignedFaculty;
-                    if (!faculty.length && fallbackFaculty) faculty.push(String(fallbackFaculty));
-                    const enrollmentRows = details?.enrollmentRows || [];
-                    const hasEnrollmentAssignments = enrollmentRows.some(enrollment =>
-                      enrollment.assignedFacultyName || enrollment.assignedBatchTime
-                    );
-                    const assignedBatch = st.assignedBatch;
-                    const facultyName = assignedBatch?.facultyName || faculty.join(", ");
-                    const isEditingAssignment = editingBatchAssignment?.studentId === st.id;
-
-                    return (
+                  sortedStudents
+                    .slice((studentPage - 1) * studentPageSize, studentPage * studentPageSize)
+                    .map(st => (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
-                          <td colSpan="11" className="mobile-edit-row">
+                          <td colSpan="8" className="mobile-edit-row">
                             <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                               <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
                               <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
@@ -1438,17 +1658,6 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                         ) : (
                           <>
                             <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
-                            <td data-label="Registration Number">
-                              {enrollmentRows.length ? (
-                                <div style={{ display: "grid", gap: "4px" }}>
-                                  {enrollmentRows.map(en => (
-                                    <span key={en.id} style={{ fontWeight: 600, fontSize: "0.84rem", color: "#0f172a" }}>
-                                      {en.enrollmentId || "–"}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : "–"}
-                            </td>
                             <td data-label="Student Name" data-card-primary>
                               <strong>{st.name}</strong>
                               {st.identityReview && (
@@ -1461,308 +1670,9 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               )}
                             </td>
                             <td data-label="Guardian Name">{st.guardianName || "–"}</td>
-                            <td data-label="Course Name">
-                              {enrollmentRows.length ? (
-                                <div style={{ display: "grid", gap: "6px" }}>
-                                  {enrollmentRows.map(enrollment => (
-                                    <div key={enrollment.id}>
-                                      {enrollment.course || enrollment.enrollmentId || "–"}
-                                    </div>
-                                  ))}
-                                </div>
-                              ) : courses.length ? courses.join(", ") : "–"}
-                            </td>
-                            <td data-label="Batch ID">
-                              {enrollmentRows.length ? (
-                                <div style={{ display: "grid", gap: "6px" }}>
-                                  {enrollmentRows.map(en => {
-                                    const batchId = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
-                                    const isEditingEnBatch = editingEnrollmentBatch?.enrollmentRecordId === en.id;
-                                    return (
-                                      <div key={en.id} style={{ display: "grid", gap: "4px" }}>
-                                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                          <span style={{
-                                            display: "inline-block",
-                                            width: "fit-content",
-                                            fontSize: "0.76rem",
-                                            fontWeight: 700,
-                                            padding: "2px 7px",
-                                            borderRadius: "5px",
-                                            background: batchId ? "#e0e7ff" : "#f1f5f9",
-                                            color: batchId ? "#3730a3" : "#64748b"
-                                          }}>
-                                            {batchId || "Not Assigned"}
-                                          </span>
-                                          {isAdmin && !isEditingEnBatch && (
-                                            <button
-                                              type="button"
-                                              className="btn sm"
-                                              style={{ padding: "2px 7px", fontSize: "0.74rem", minHeight: "24px" }}
-                                              onClick={() => setEditingEnrollmentBatch({
-                                                enrollmentRecordId: en.id,
-                                                batchId: en.batchRecordId ? String(en.batchRecordId) : ""
-                                              })}
-                                            >
-                                              {batchId ? "Edit" : "Assign"}
-                                            </button>
-                                          )}
-                                        </div>
-                                        {isEditingEnBatch && (
-                                          <div style={{ display: "grid", gap: "5px", minWidth: "180px" }}>
-                                            <select
-                                              className="select"
-                                              value={editingEnrollmentBatch.batchId}
-                                              onChange={event => setEditingEnrollmentBatch({
-                                                ...editingEnrollmentBatch,
-                                                batchId: event.target.value
-                                              })}
-                                              disabled={savingEnrollmentBatch}
-                                            >
-                                              <option value="">No batch assigned</option>
-                                              {batchOptions.map(batch => (
-                                                <option key={batch.id} value={String(batch.id)}>
-                                                  {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
-                                                </option>
-                                              ))}
-                                            </select>
-                                            <div style={{ display: "flex", gap: "5px" }}>
-                                              <button
-                                                type="button"
-                                                className="btn primary sm"
-                                                disabled={savingEnrollmentBatch}
-                                                onClick={() => handleUpdateEnrollmentBatch(en.id)}
-                                              >
-                                                {savingEnrollmentBatch ? "Saving..." : "Save"}
-                                              </button>
-                                              <button
-                                                type="button"
-                                                className="btn sm"
-                                                disabled={savingEnrollmentBatch}
-                                                onClick={() => setEditingEnrollmentBatch(null)}
-                                              >
-                                                Cancel
-                                              </button>
-                                            </div>
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              ) : (
-                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                                  {assignedBatch?.batchCode ? (
-                                    <span style={{ fontSize: "0.76rem", fontWeight: 700, padding: "2px 7px", borderRadius: "5px", background: "#e0e7ff", color: "#3730a3" }}>
-                                      {assignedBatch.batchCode}
-                                    </span>
-                                  ) : assignedBatch?.id ? `#${assignedBatch.id}` : "Not Assigned"}
-                                  {isAdmin && (
-                                    <button
-                                      type="button"
-                                      className="btn sm"
-                                      style={{ padding: "2px 7px", fontSize: "0.74rem", minHeight: "24px" }}
-                                      onClick={() => setEditingBatchAssignment({
-                                        studentId: st.id,
-                                        batchId: String(assignedBatch?.id || "")
-                                      })}
-                                    >
-                                      {assignedBatch ? "Edit" : "Assign"}
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </td>
-                            <td data-label="Batch Timing">
-                              <div style={{ minWidth: 0 }}>
-                                {enrollmentRows.length ? (
-                                  <div style={{ display: "grid", gap: "8px" }}>
-                                    {enrollmentRows.map(enrollment => (
-                                      <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
-                                        {enrollment.assignedBatchTime || "Not Assigned"}
-                                      </div>
-                                    ))}
-                                  </div>
-                                ) : (
-                                  <>
-                                    <div>{assignedBatch?.batchTime || "Not Assigned"}</div>
-                                    {assignedBatch?.name && (
-                                      <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                        {assignedBatch.name}
-                                      </small>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-                            </td>
-                            <td data-label="Faculty Name">
-                              <div style={{ minWidth: 0 }}>
-                                {enrollmentRows.length ? (
-                                  <div style={{ display: "grid", gap: "8px" }}>
-                                    {enrollmentRows.map(enrollment => {
-                                      const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === enrollment.id;
-                                      return (
-                                        <div key={enrollment.id} style={{ paddingBottom: "6px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
-                                          <div>{enrollment.assignedFacultyName || "Not Assigned"}</div>
-                                          <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                            Faculty ID: {enrollment.assignedFacultyCode || "Not Assigned"}
-                                          </small>
-                                          {isAdmin && (
-                                            <button
-                                              className="btn sm"
-                                              type="button"
-                                              style={{ marginTop: "5px" }}
-                                              disabled={savingEnrollmentAssignment}
-                                              onClick={() => setEditingEnrollmentAssignment({
-                                                enrollmentRecordId: enrollment.id,
-                                                facultyId: String(enrollment.assignedFacultyId || ""),
-                                                batchTime: enrollment.assignedBatchTime || ""
-                                              })}
-                                            >
-                                              {enrollment.assignedFacultyId || enrollment.assignedBatchTime ? "Edit assignment" : "Assign faculty"}
-                                            </button>
-                                          )}
-                                          {isEditingSchedule && (
-                                            <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-                                              <select
-                                                className="select"
-                                                aria-label={`Assign faculty to enrollment ${enrollment.enrollmentId}`}
-                                                value={editingEnrollmentAssignment.facultyId}
-                                                onChange={event => setEditingEnrollmentAssignment({
-                                                  ...editingEnrollmentAssignment,
-                                                  facultyId: event.target.value
-                                                })}
-                                                disabled={savingEnrollmentAssignment || Boolean(facultyOptionsError)}
-                                              >
-                                                <option value="">Select faculty</option>
-                                                {facultyOptions.map(account => (
-                                                  <option key={account.id} value={String(account.id)}>
-                                                    {account.fullName || account.username}
-                                                  </option>
-                                                ))}
-                                              </select>
-                                                <input
-                                                  className="input"
-                                                  aria-label={`Batch time for enrollment ${enrollment.enrollmentId}`}
-                                                  list="enrollment-batch-times"
-                                                  value={editingEnrollmentAssignment.batchTime}
-                                                  onChange={event => setEditingEnrollmentAssignment({
-                                                    ...editingEnrollmentAssignment,
-                                                    batchTime: event.target.value
-                                                  })}
-                                                  placeholder="e.g. 12:00 PM - 01:00 PM"
-                                                  maxLength={100}
-                                                  disabled={savingEnrollmentAssignment}
-                                                />
-                                                <div style={{ display: "flex", gap: "6px" }}>
-                                                  <select
-                                                    className="select"
-                                                    value={editingEnrollmentAssignment.batchStatus || "Upcoming"}
-                                                    onChange={event => setEditingEnrollmentAssignment({
-                                                      ...editingEnrollmentAssignment,
-                                                      batchStatus: event.target.value
-                                                    })}
-                                                    disabled={savingEnrollmentAssignment}
-                                                    title="Status if a new batch is created"
-                                                  >
-                                                    <option value="Upcoming">Batch: Upcoming</option>
-                                                    <option value="Ongoing">Batch: Ongoing</option>
-                                                  </select>
-                                                  <input
-                                                    type="date"
-                                                    className="input"
-                                                    value={editingEnrollmentAssignment.batchStartDate || ""}
-                                                    onChange={event => setEditingEnrollmentAssignment({
-                                                      ...editingEnrollmentAssignment,
-                                                      batchStartDate: event.target.value
-                                                    })}
-                                                    disabled={savingEnrollmentAssignment}
-                                                    title="Batch start date (if new)"
-                                                  />
-                                                </div>
-                                              <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                                <button
-                                                  className="btn primary sm"
-                                                  type="button"
-                                                  disabled={savingEnrollmentAssignment || !editingEnrollmentAssignment.facultyId || !editingEnrollmentAssignment.batchTime.trim() || Boolean(facultyOptionsError)}
-                                                  onClick={() => handleUpdateEnrollmentScheduleAssignment(enrollment.id)}
-                                                >
-                                                  {savingEnrollmentAssignment ? "Saving..." : "Save"}
-                                                </button>
-                                                <button
-                                                  className="btn sm"
-                                                  type="button"
-                                                  disabled={savingEnrollmentAssignment}
-                                                  onClick={() => setEditingEnrollmentAssignment(null)}
-                                                >
-                                                  Cancel
-                                                </button>
-                                              </div>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                ) : (
-                                  <>
-                                    <div>{facultyName || "Not Assigned"}</div>
-                                    <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
-                                      Faculty ID: {assignedBatch?.facultyCode || "Not Assigned"}
-                                    </small>
-                                  </>
-                                )}
-                                {!hasEnrollmentAssignments && st.batchAssignmentConflict && (
-                                  <small style={{ display: "block", color: "#a16207", marginTop: "4px" }}>
-                                    Multiple existing batch matches. Select the correct batch.
-                                  </small>
-                                )}
-                                {isEditingAssignment && !hasEnrollmentAssignments && (
-                                  <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
-                                  <select
-                                    className="select"
-                                    aria-label={`Assign batch to ${st.name}`}
-                                    value={editingBatchAssignment.batchId}
-                                    onChange={event => setEditingBatchAssignment({
-                                      ...editingBatchAssignment,
-                                      batchId: event.target.value
-                                    })}
-                                    disabled={savingBatchAssignment || Boolean(batchOptionsError)}
-                                  >
-                                    <option value="">No batch assigned</option>
-                                    {batchOptions.map(batch => {
-                                      const batchName = batch.batch_name || batch.topic || batch.course_name || `Batch ${batch.id}`;
-                                      const description = [batch.batch_code, batchName, batch.course_name, batch.batch_time, batch.instructor_name]
-                                        .filter(Boolean)
-                                        .join(" · ");
-                                      return <option key={batch.id} value={String(batch.id)}>{description}</option>;
-                                    })}
-                                  </select>
-                                  <small style={{ color: "var(--muted)" }}>
-                                    Faculty and timing follow the selected batch. Edit those details in Batches.
-                                  </small>
-                                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                    <button
-                                      className="btn primary sm"
-                                      type="button"
-                                      disabled={savingBatchAssignment || Boolean(batchOptionsError)}
-                                      onClick={() => handleUpdateBatchAssignment(st.id)}
-                                    >
-                                      {savingBatchAssignment ? "Saving..." : "Save"}
-                                    </button>
-                                    <button
-                                      className="btn sm"
-                                      type="button"
-                                      disabled={savingBatchAssignment}
-                                      onClick={() => setEditingBatchAssignment(null)}
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                  </div>
-                                )}
-                              </div>
-                            </td>
                             <td data-label="Phone Number">{st.phone || "–"}</td>
+                            <td data-label="Email">{st.email || "–"}</td>
+                            <td data-label="Remarks">{st.remarks || "–"}</td>
                             <td data-label="Status">
                               <span className="pill" style={{
                                 color: String(st.status || "Active").toLowerCase() === "inactive" ? "#b91c1c" : "#15803d",
@@ -1773,23 +1683,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                <button className="btn sm" onClick={() => {
-                                  setEditingBatchAssignment(null);
-                                  setEditingStudent(st);
-                                }}>Edit</button>
-                                {isAdmin && !hasEnrollmentAssignments && (
-                                  <button
-                                    className="btn sm"
-                                    type="button"
-                                    disabled={savingBatchAssignment}
-                                    onClick={() => setEditingBatchAssignment({
-                                      studentId: st.id,
-                                      batchId: String(assignedBatch?.id || "")
-                                    })}
-                                  >
-                                    {st.batchAssignmentExplicit || assignedBatch ? "Change batch" : "Assign batch"}
-                                  </button>
-                                )}
+                                <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
                                 <button
                                   className={`btn sm ${String(st.status || "Active").toLowerCase() === "inactive" ? "primary" : ""}`}
                                   type="button"
@@ -1803,12 +1697,46 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                           </>
                         )}
                       </tr>
-                    );
-                  })
+                    ))
                 )}
               </tbody>
             </table>
           </div>
+          {sortedStudents.length > 0 && (() => {
+            const totalPages = Math.max(1, Math.ceil(sortedStudents.length / studentPageSize));
+            const curPage = Math.min(studentPage, totalPages);
+            const startIdx = (curPage - 1) * studentPageSize;
+            return (
+              <div className="pager" style={{ flexWrap: "wrap", gap: "10px", marginTop: "14px" }}>
+                <span>
+                  Showing {startIdx + 1}–{Math.min(startIdx + studentPageSize, sortedStudents.length)} of {sortedStudents.length} students
+                </span>
+                <div className="btns">
+                  <span className="rows">
+                    Rows per page
+                    <select
+                      className="select"
+                      value={studentPageSize}
+                      onChange={(e) => { setStudentPageSize(Number(e.target.value)); setStudentPage(1); }}
+                      aria-label="Students rows per page"
+                    >
+                      <option value={20}>20</option>
+                      <option value={30}>30</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                    </select>
+                  </span>
+                  <button className="btn sm" type="button" disabled={curPage <= 1} onClick={() => setStudentPage(p => Math.max(1, p - 1))}>
+                    Previous
+                  </button>
+                  <span>Page {curPage} of {totalPages}</span>
+                  <button className="btn sm" type="button" disabled={curPage >= totalPages} onClick={() => setStudentPage(p => Math.min(totalPages, p + 1))}>
+                    Next
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1856,6 +1784,20 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 >
                   <option value="All">All courses</option>
                   {enrollmentCourseOptions.map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+
+              {/* All faculty dropdown */}
+              <div className="fl">
+                <select
+                  className="select"
+                  value={enrollmentFacultyFilter}
+                  onChange={(e) => setEnrollmentFacultyFilter(e.target.value)}
+                  aria-label="Filter by faculty"
+                >
+                  <option value="All">All faculty</option>
+                  {enrollmentFacultyFilterOptions.map(f => <option key={f} value={f}>{f}</option>)}
+                  <option value="Unassigned">Unassigned</option>
                 </select>
               </div>
 
@@ -1974,10 +1916,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <thead>
                 <tr>
                   <SortableTh colKey="enrollmentId" label="Enrollment ID" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
-                  <SortableTh colKey="studentId" label="Student ID" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
-                  <SortableTh colKey="studentName" label="Student Name" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
+                  <SortableTh colKey="studentId" label="Student ID & Name" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
                   <SortableTh colKey="doa" label="DOA" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
-                  <SortableTh colKey="course" label="Course" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
+                  <SortableTh colKey="course" label="Course ID & Name" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
+                  <th scope="col">Faculty ID &amp; Name</th>
+                  <th scope="col">Batch ID &amp; Timing</th>
                   <SortableTh colKey="status" label="Status" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
                   <th>Actions</th>
                 </tr>
@@ -1985,7 +1928,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <tbody>
                 {sortedEnrollments.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="7" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                    <td colSpan="8" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                         <b>No enrollments found matching criteria</b>
                         <span>Try adjusting your search terms or clearing active filters.</span>
@@ -1996,88 +1939,278 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                     </td>
                   </tr>
                 ) : (
-                  sortedEnrollments.map(en => {
-                    const st = studentMap.get(String(en.studentId || "").toLowerCase());
-                    const displayName = en.studentName || st?.name || "–";
-                    return (
-                      <tr key={en.id}>
-                        {editingEnrollment?.id === en.id ? (
-                          <td colSpan="7" className="mobile-edit-row">
-                            <form onSubmit={handleUpdateEnrollment} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
-                              <input className="input" value={editingEnrollment.enrollmentId} disabled title="Enrollment IDs are permanent because payment history may reference them." placeholder="Enrollment ID" />
-                              <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
-                              <input className="input" type="date" value={editingEnrollment.doa} onChange={e=>setEditingEnrollment({...editingEnrollment, doa: e.target.value})} />
-                              <input className="input" value={editingEnrollment.course} onChange={e=>setEditingEnrollment({...editingEnrollment, course: e.target.value})} placeholder="Course" />
-                              <select
-                                className="select"
-                                value={editingEnrollment.batchId ?? editingEnrollment.batchRecordId ?? ""}
-                                onChange={e => setEditingEnrollment({
-                                  ...editingEnrollment,
-                                  batchId: e.target.value,
-                                  batchRecordId: e.target.value
-                                })}
-                              >
-                                <option value="">No Batch Assigned</option>
-                                {batchOptions.map(batch => (
-                                  <option key={batch.id} value={String(batch.id)}>
-                                    {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
-                                  </option>
-                                ))}
-                              </select>
-                              <select className="select" value={editingEnrollment.status} onChange={e=>setEditingEnrollment({...editingEnrollment, status: e.target.value})}>
-                                <option value="Active">Active</option>
-                                <option value="Completed">Completed</option>
-                                <option value="Dropped">Dropped</option>
-                                <option value="Archived">Archived</option>
-                              </select>
-                              <button type="submit" className="btn primary sm">Save</button>
-                              <button type="button" className="btn sm" onClick={()=>setEditingEnrollment(null)}>Cancel</button>
-                            </form>
-                          </td>
-                        ) : (
-                          <>
-                            <td data-label="Enrollment ID" style={{ fontWeight: "600", color: "#1e293b" }}>{en.enrollmentId}</td>
-                            <td data-label="Student ID">{en.studentId}</td>
-                            <td data-label="Student Name" data-card-primary><strong>{displayName}</strong></td>
-                            <td data-label="DOA">{en.doa || "–"}</td>
-                            <td data-label="Course">{en.course || "–"}</td>
-                            <td data-label="Status">
-                              <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                padding: '2px 10px',
-                                borderRadius: '12px',
-                                fontSize: '0.78rem',
-                                fontWeight: '700',
-                                background: en.status === 'Completed' ? '#dcfce7' : en.status === 'Dropped' ? '#fee2e2' : '#dbeafe',
-                                color: en.status === 'Completed' ? '#15803d' : en.status === 'Dropped' ? '#b91c1c' : '#1d4ed8',
-                                border: `1px solid ${en.status === 'Completed' ? '#bbf7d0' : en.status === 'Dropped' ? '#fecaca' : '#bfdbfe'}`
-                              }}>
+                  sortedEnrollments
+                    .slice((enrollmentPage - 1) * enrollmentPageSize, enrollmentPage * enrollmentPageSize)
+                    .map(en => {
+                      const st = studentMap.get(String(en.studentId || "").toLowerCase());
+                      const displayName = en.studentName || st?.name || "–";
+                      const batchLabel = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
+                      const isEditingEnBatch = editingEnrollmentBatch?.enrollmentRecordId === en.id;
+                      const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === en.id;
+                      return (
+                        <tr key={en.id}>
+                          {editingEnrollment?.id === en.id ? (
+                            <td colSpan="8" className="mobile-edit-row">
+                              <form onSubmit={handleUpdateEnrollment} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
+                                <input className="input" value={editingEnrollment.enrollmentId} disabled title="Enrollment IDs are permanent because payment history may reference them." placeholder="Enrollment ID" />
+                                <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
+                                <input className="input" type="date" value={editingEnrollment.doa || ""} onChange={e=>setEditingEnrollment({...editingEnrollment, doa: e.target.value})} />
+                                <input
+                                  className="input"
+                                  value={editingEnrollment.course || ""}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    const matchedCourse = courseCatalog.find(c => String(c.name || '').toLowerCase() === val.trim().toLowerCase());
+                                    setEditingEnrollment({ ...editingEnrollment, course: val, courseId: matchedCourse ? matchedCourse.id : editingEnrollment.courseId });
+                                  }}
+                                  placeholder="Course"
+                                />
+                                <select
+                                  className="select"
+                                  value={editingEnrollment.facultyId ?? editingEnrollment.assignedFacultyId ?? ""}
+                                  onChange={e => setEditingEnrollment({
+                                    ...editingEnrollment,
+                                    facultyId: e.target.value,
+                                    assignedFacultyId: e.target.value
+                                  })}
+                                >
+                                  <option value="">Select Faculty</option>
+                                  {facultyOptions.map(account => (
+                                    <option key={account.id} value={String(account.id)}>{account.fullName || account.username}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  className="select"
+                                  value={editingEnrollment.batchId ?? editingEnrollment.batchRecordId ?? ""}
+                                  onChange={e => setEditingEnrollment({
+                                    ...editingEnrollment,
+                                    batchId: e.target.value,
+                                    batchRecordId: e.target.value
+                                  })}
+                                >
+                                  <option value="">No Batch Assigned</option>
+                                  {batchOptions.map(batch => (
+                                    <option key={batch.id} value={String(batch.id)}>
+                                      {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select className="select" value={editingEnrollment.status} onChange={e=>setEditingEnrollment({...editingEnrollment, status: e.target.value})}>
+                                  <option value="Active">Active</option>
+                                  <option value="Completed">Completed</option>
+                                  <option value="Dropped">Dropped</option>
+                                  <option value="Archived">Archived</option>
+                                </select>
+                                <button type="submit" className="btn primary sm">Save</button>
+                                <button type="button" className="btn sm" onClick={()=>setEditingEnrollment(null)}>Cancel</button>
+                              </form>
+                            </td>
+                          ) : (
+                            <>
+                              <td data-label="Enrollment ID" style={{ fontWeight: "600", color: "#1e293b" }}>{en.enrollmentId}</td>
+                              <td data-label="Student" data-card-primary>
+                                <strong>{displayName}</strong>
+                                <small style={{ display: "block", color: "var(--muted)", marginTop: "2px" }}>{en.studentId}</small>
+                              </td>
+                              <td data-label="DOA">{en.doa || "–"}</td>
+                              <td data-label="Course">
+                                <div>{en.course || "–"}</div>
+                                {en.courseCode && (
+                                  <span style={{ display: "inline-block", marginTop: "3px", fontSize: "0.73rem", fontWeight: 700, padding: "1px 6px", borderRadius: "4px", background: "#f1f5f9", color: "#334155" }}>
+                                    {en.courseCode}
+                                  </span>
+                                )}
+                              </td>
+                              <td data-label="Faculty">
+                                <div>{en.assignedFacultyName || "Not Assigned"}</div>
+                                <small style={{ display: "block", color: "var(--muted)", marginTop: "2px" }}>
+                                  {en.assignedFacultyCode || "No Faculty ID"}
+                                </small>
+                                {isAdmin && !isEditingSchedule && (
+                                  <button
+                                    type="button"
+                                    className="btn sm"
+                                    style={{ marginTop: "4px", padding: "2px 7px", fontSize: "0.73rem", minHeight: "24px" }}
+                                    onClick={() => setEditingEnrollmentAssignment({
+                                      enrollmentRecordId: en.id,
+                                      facultyId: String(en.assignedFacultyId || ""),
+                                      batchTime: en.assignedBatchTime || "",
+                                      batchStatus: "Upcoming",
+                                      batchStartDate: ""
+                                    })}
+                                  >
+                                    {en.assignedFacultyId ? "Edit" : "Assign"}
+                                  </button>
+                                )}
+                                {isEditingSchedule && (
+                                  <div style={{ display: "grid", gap: "5px", marginTop: "6px", minWidth: "175px" }}>
+                                    <select
+                                      className="select"
+                                      value={editingEnrollmentAssignment.facultyId}
+                                      onChange={event => setEditingEnrollmentAssignment({ ...editingEnrollmentAssignment, facultyId: event.target.value })}
+                                      disabled={savingEnrollmentAssignment}
+                                    >
+                                      <option value="">Select faculty</option>
+                                      {facultyOptions.map(account => (
+                                        <option key={account.id} value={String(account.id)}>{account.fullName || account.username}</option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      className="input"
+                                      list="enrollment-batch-times"
+                                      value={editingEnrollmentAssignment.batchTime}
+                                      onChange={event => setEditingEnrollmentAssignment({ ...editingEnrollmentAssignment, batchTime: event.target.value })}
+                                      placeholder="e.g. 12:00 PM - 01:00 PM"
+                                      disabled={savingEnrollmentAssignment}
+                                    />
+                                    <select
+                                      className="select"
+                                      value={editingEnrollmentAssignment.batchStatus || "Upcoming"}
+                                      onChange={event => setEditingEnrollmentAssignment({ ...editingEnrollmentAssignment, batchStatus: event.target.value })}
+                                      disabled={savingEnrollmentAssignment}
+                                    >
+                                      <option value="Upcoming">Batch: Upcoming</option>
+                                      <option value="Ongoing">Batch: Ongoing</option>
+                                    </select>
+                                    <div style={{ display: "flex", gap: "5px" }}>
+                                      <button type="button" className="btn primary sm" disabled={savingEnrollmentAssignment || !editingEnrollmentAssignment.facultyId || !editingEnrollmentAssignment.batchTime.trim()} onClick={() => handleUpdateEnrollmentScheduleAssignment(en.id)}>
+                                        {savingEnrollmentAssignment ? "Saving..." : "Save"}
+                                      </button>
+                                      <button type="button" className="btn sm" disabled={savingEnrollmentAssignment} onClick={() => setEditingEnrollmentAssignment(null)}>
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
+                              <td data-label="Batch">
+                                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                  <span style={{
+                                    display: "inline-block",
+                                    fontSize: "0.75rem",
+                                    fontWeight: 700,
+                                    padding: "2px 7px",
+                                    borderRadius: "5px",
+                                    background: batchLabel ? "#e0e7ff" : "#f1f5f9",
+                                    color: batchLabel ? "#3730a3" : "#64748b"
+                                  }}>
+                                    {batchLabel || "Not Assigned"}
+                                  </span>
+                                  {isAdmin && !isEditingEnBatch && (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      style={{ padding: "2px 7px", fontSize: "0.73rem", minHeight: "24px" }}
+                                      onClick={() => setEditingEnrollmentBatch({
+                                        enrollmentRecordId: en.id,
+                                        batchId: en.batchRecordId ? String(en.batchRecordId) : ""
+                                      })}
+                                    >
+                                      {batchLabel ? "Edit" : "Assign"}
+                                    </button>
+                                  )}
+                                </div>
+                                <small style={{ display: "block", color: "var(--muted)", marginTop: "3px" }}>
+                                  {en.assignedBatchTime || "No timing"}
+                                </small>
+                                {isEditingEnBatch && (
+                                  <div style={{ display: "grid", gap: "5px", marginTop: "6px", minWidth: "180px" }}>
+                                    <select
+                                      className="select"
+                                      value={editingEnrollmentBatch.batchId}
+                                      onChange={event => setEditingEnrollmentBatch({ ...editingEnrollmentBatch, batchId: event.target.value })}
+                                      disabled={savingEnrollmentBatch}
+                                    >
+                                      <option value="">No batch assigned</option>
+                                      {batchOptions.map(batch => (
+                                        <option key={batch.id} value={String(batch.id)}>
+                                          {[batch.batch_code, batch.topic || batch.batch_name || batch.course_name, batch.batch_time, batch.instructor_name || 'Unassigned', batch.status].filter(Boolean).join(" · ")}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <div style={{ display: "flex", gap: "5px" }}>
+                                      <button type="button" className="btn primary sm" disabled={savingEnrollmentBatch} onClick={() => handleUpdateEnrollmentBatch(en.id)}>
+                                        {savingEnrollmentBatch ? "Saving..." : "Save"}
+                                      </button>
+                                      <button type="button" className="btn sm" disabled={savingEnrollmentBatch} onClick={() => setEditingEnrollmentBatch(null)}>
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
+                              <td data-label="Status">
                                 <span style={{
-                                  width: '6px',
-                                  height: '6px',
-                                  borderRadius: '50%',
-                                  background: en.status === 'Completed' ? '#16a34a' : en.status === 'Dropped' ? '#dc2626' : '#2563eb'
-                                }} />
-                                {en.status || 'Active'}
-                              </span>
-                            </td>
-                            <td data-label="Actions" data-card-actions>
-                              <div style={{ display: "flex", gap: "6px" }}>
-                                <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
-                                <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
-                              </div>
-                            </td>
-                          </>
-                        )}
-                      </tr>
-                    );
-                  })
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  padding: '2px 10px',
+                                  borderRadius: '12px',
+                                  fontSize: '0.78rem',
+                                  fontWeight: '700',
+                                  background: en.status === 'Completed' ? '#dcfce7' : en.status === 'Dropped' ? '#fee2e2' : '#dbeafe',
+                                  color: en.status === 'Completed' ? '#15803d' : en.status === 'Dropped' ? '#b91c1c' : '#1d4ed8',
+                                  border: `1px solid ${en.status === 'Completed' ? '#bbf7d0' : en.status === 'Dropped' ? '#fecaca' : '#bfdbfe'}`
+                                }}>
+                                  <span style={{
+                                    width: '6px',
+                                    height: '6px',
+                                    borderRadius: '50%',
+                                    background: en.status === 'Completed' ? '#16a34a' : en.status === 'Dropped' ? '#dc2626' : '#2563eb'
+                                  }} />
+                                  {en.status || 'Active'}
+                                </span>
+                              </td>
+                              <td data-label="Actions" data-card-actions>
+                                <div style={{ display: "flex", gap: "6px" }}>
+                                  <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
+                                  <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
+                                </div>
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    })
                 )}
               </tbody>
             </table>
           </div>
+          {sortedEnrollments.length > 0 && (() => {
+            const totalPages = Math.max(1, Math.ceil(sortedEnrollments.length / enrollmentPageSize));
+            const curPage = Math.min(enrollmentPage, totalPages);
+            const startIdx = (curPage - 1) * enrollmentPageSize;
+            return (
+              <div className="pager" style={{ flexWrap: "wrap", gap: "10px", marginTop: "14px" }}>
+                <span>
+                  Showing {startIdx + 1}–{Math.min(startIdx + enrollmentPageSize, sortedEnrollments.length)} of {sortedEnrollments.length} enrollments
+                </span>
+                <div className="btns">
+                  <span className="rows">
+                    Rows per page
+                    <select
+                      className="select"
+                      value={enrollmentPageSize}
+                      onChange={(e) => { setEnrollmentPageSize(Number(e.target.value)); setEnrollmentPage(1); }}
+                      aria-label="Enrollments rows per page"
+                    >
+                      <option value={20}>20</option>
+                      <option value={30}>30</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                    </select>
+                  </span>
+                  <button className="btn sm" type="button" disabled={curPage <= 1} onClick={() => setEnrollmentPage(p => Math.max(1, p - 1))}>
+                    Previous
+                  </button>
+                  <span>Page {curPage} of {totalPages}</span>
+                  <button className="btn sm" type="button" disabled={curPage >= totalPages} onClick={() => setEnrollmentPage(p => Math.min(totalPages, p + 1))}>
+                    Next
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

@@ -16,12 +16,20 @@ function normalizeEnrollmentStatus($status) {
 
 function normalizeEnrollment($row) {
     $facultyId = isset($row["assigned_faculty_id"]) ? (int)$row["assigned_faculty_id"] : 0;
+    $courseId = !empty($row["resolved_course_id"])
+        ? (int)$row["resolved_course_id"]
+        : (!empty($row["course_id"]) ? (int)$row["course_id"] : null);
+    $courseCode = !empty($row["resolved_course_code"])
+        ? $row["resolved_course_code"]
+        : ($courseId ? "CRS-" . str_pad((string)$courseId, 4, "0", STR_PAD_LEFT) : null);
     return [
         "id" => (int)$row["id"],
         "enrollmentId" => $row["enrollment_id"],
         "studentId" => $row["student_id"],
         "doa" => $row["doa"],
         "course" => $row["course"],
+        "courseId" => $courseId,
+        "courseCode" => $courseCode,
         "status" => normalizeEnrollmentStatus($row["status"] ?? null),
         "balance" => isset($row["balance"]) ? (float)$row["balance"] : 0,
         "feeDue" => isset($row["fee_due"]) ? (float)$row["fee_due"] : 0,
@@ -42,19 +50,30 @@ function getEnrollments($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
     require_once __DIR__ . '/BatchController.php';
     ensureBatchesTable($pdo);
+    require_once __DIR__ . '/CourseContentController.php';
+    ensureCourseContentTables($pdo);
     $stmt = $pdo->query("
         SELECT e.*, s.name AS student_name,
+               COALESCE(c.id, cn.id) AS resolved_course_id,
+               COALESCE(c.code, cn.code) AS resolved_course_code,
                COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
                COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
                COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
                b.batch_code, b.batch_time
         FROM enrollments e
         LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN courses c ON c.id = e.course_id
+        LEFT JOIN courses cn ON e.course_id IS NULL AND cn.id = (
+            SELECT c2.id FROM courses c2
+            WHERE LOWER(TRIM(c2.name)) = LOWER(TRIM(e.course))
+            ORDER BY c2.is_active DESC, c2.id ASC
+            LIMIT 1
+        )
         LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
         LEFT JOIN portal_users u ON u.id = a.faculty_id
         LEFT JOIN institute_batches b ON b.id = e.batch_id
         LEFT JOIN portal_users bu ON bu.id = b.instructor_id
-        ORDER BY e.created_at DESC
+        ORDER BY e.id DESC
     ");
     $data = [];
     while ($row = $stmt->fetch()) {
@@ -271,9 +290,14 @@ function createEnrollment($pdo, $body) {
     
     $now = date("Y-m-d H:i:s");
     $doaVal = ($body["doa"] ?? "") !== "" ? $body["doa"] : null;
-    $courseVal = $body["course"] ?? "";
-    $stmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    $stmt->execute([$enrollmentId, $studentId, $doaVal, $courseVal, $body["status"] ?? "Active", $now, $now]);
+    $courseVal = trim((string)($body["course"] ?? ""));
+    $resolvedCourse = resolveCourseRecord($pdo, $courseVal, $body['courseId'] ?? null);
+    $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+    if ($courseVal === '' && $resolvedCourse) {
+        $courseVal = $resolvedCourse['name'];
+    }
+    $stmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    $stmt->execute([$enrollmentId, $studentId, $doaVal, $courseVal, $resolvedCourseId, $body["status"] ?? "Active", $now, $now]);
     
     $id = (int)$pdo->lastInsertId();
     syncEnrollmentToBatch($pdo, [
@@ -290,12 +314,21 @@ function createEnrollment($pdo, $body) {
 
     $stmt = $pdo->prepare("
         SELECT e.*, s.name as student_name,
+               COALESCE(c.id, cn.id) AS resolved_course_id,
+               COALESCE(c.code, cn.code) AS resolved_course_code,
                COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
                COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
                COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
                b.batch_code, b.batch_time
         FROM enrollments e
         LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN courses c ON c.id = e.course_id
+        LEFT JOIN courses cn ON e.course_id IS NULL AND cn.id = (
+            SELECT c2.id FROM courses c2
+            WHERE LOWER(TRIM(c2.name)) = LOWER(TRIM(e.course))
+            ORDER BY c2.is_active DESC, c2.id ASC
+            LIMIT 1
+        )
         LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
         LEFT JOIN portal_users u ON u.id = a.faculty_id
         LEFT JOIN institute_batches b ON b.id = e.batch_id
@@ -335,6 +368,19 @@ function updateEnrollment($pdo, $id, $body) {
         if (array_key_exists($jsonKey, $body)) {
             $updates[] = "$dbKey = ?";
             $params[] = $jsonKey === "doa" && $body[$jsonKey] === "" ? null : $body[$jsonKey];
+        }
+    }
+    if (array_key_exists('courseId', $body) || array_key_exists('course', $body)) {
+        $rc = resolveCourseRecord($pdo, $body['course'] ?? '', $body['courseId'] ?? null);
+        if ($rc) {
+            $updates[] = "course_id = ?";
+            $params[] = (int)$rc['id'];
+            if (!array_key_exists('course', $body)) {
+                $updates[] = "course = ?";
+                $params[] = $rc['name'];
+            }
+        } elseif (array_key_exists('courseId', $body) && ($body['courseId'] === null || $body['courseId'] === '')) {
+            $updates[] = "course_id = NULL";
         }
     }
     
@@ -381,12 +427,21 @@ function updateEnrollment($pdo, $id, $body) {
     
     $stmt = $pdo->prepare("
         SELECT e.*, s.name as student_name,
+               COALESCE(c.id, cn.id) AS resolved_course_id,
+               COALESCE(c.code, cn.code) AS resolved_course_code,
                COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
                COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
                COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS assigned_faculty_name,
                b.batch_code, b.batch_time
         FROM enrollments e
         LEFT JOIN students s ON s.student_id = e.student_id
+        LEFT JOIN courses c ON c.id = e.course_id
+        LEFT JOIN courses cn ON e.course_id IS NULL AND cn.id = (
+            SELECT c2.id FROM courses c2
+            WHERE LOWER(TRIM(c2.name)) = LOWER(TRIM(e.course))
+            ORDER BY c2.is_active DESC, c2.id ASC
+            LIMIT 1
+        )
         LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
         LEFT JOIN portal_users u ON u.id = a.faculty_id
         LEFT JOIN institute_batches b ON b.id = e.batch_id

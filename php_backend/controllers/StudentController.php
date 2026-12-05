@@ -228,7 +228,8 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
     $enrCols = [
         "balance" => "DECIMAL(12,2) DEFAULT 0",
         "fee_due" => "DECIMAL(12,2) DEFAULT 0",
-        "batch_id" => "BIGINT UNSIGNED DEFAULT NULL"
+        "batch_id" => "BIGINT UNSIGNED DEFAULT NULL",
+        "course_id" => "BIGINT UNSIGNED DEFAULT NULL"
     ];
     foreach ($enrCols as $col => $def) {
         try {
@@ -449,11 +450,13 @@ function createStudent($pdo, $body) {
             $now = date("Y-m-d H:i:s");
             $newEnrId = generateNextEnrollmentId($pdo);
             $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
-            $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'Active', ?, ?)");
-            $insertEnr->execute([$newEnrId, $existingStudentId, $doa, $course, $now, $now]);
+            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            $resolvedCourse = resolveCourseRecord($pdo, $course, $body['courseId'] ?? null);
+            $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+            $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
+            $insertEnr->execute([$newEnrId, $existingStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
             $newEnrRecordId = (int)$pdo->lastInsertId();
 
-            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
             syncEnrollmentToBatch($pdo, [
                 'enrollmentRecordId' => $newEnrRecordId,
                 'course' => $course,
@@ -562,11 +565,13 @@ function createStudent($pdo, $body) {
     if (!empty($course)) {
         $newEnrId = generateNextEnrollmentId($pdo);
         $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
-        $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'Active', ?, ?)");
-        $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $now, $now]);
+        require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+        $resolvedCourse = resolveCourseRecord($pdo, $course, $body['courseId'] ?? null);
+        $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+        $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
+        $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
         $newEnrRecordId = (int)$pdo->lastInsertId();
 
-        require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
         syncEnrollmentToBatch($pdo, [
             'enrollmentRecordId' => $newEnrRecordId,
             'course' => $course,
