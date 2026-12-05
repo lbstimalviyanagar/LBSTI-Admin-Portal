@@ -213,6 +213,12 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
         http_response_code(500);
         echo json_encode(["ok" => false, "message" => "Unable to save enquiry."]);
     }
+} elseif (($route === 'public/sitemap' || $route === 'public/sitemap.xml') && $method === 'GET') {
+    require 'controllers/BlogController.php';
+    getPublicSitemapXml($pdo);
+} elseif (($route === 'public/rss' || $route === 'public/rss.xml') && $method === 'GET') {
+    require 'controllers/BlogController.php';
+    getPublicRssXml($pdo);
 } elseif (strpos($route, 'public/blogs') === 0 && $method === 'GET') {
     require 'controllers/BlogController.php';
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));

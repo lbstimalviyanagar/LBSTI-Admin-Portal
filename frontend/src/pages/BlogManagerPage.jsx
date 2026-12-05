@@ -46,6 +46,24 @@ function formatDateTime(value) {
   });
 }
 
+function toDateTimeLocalInput(value) {
+  if (!value) return '';
+  const str = String(value).trim().replace(' ', 'T');
+  const match = str.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+  if (match) return match[1];
+  const dt = new Date(str);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
+function isScheduledPost(post) {
+  if (!post || post.status !== 'Published' || !post.published_at) return false;
+  const dt = new Date(String(post.published_at).trim().replace(' ', 'T'));
+  if (Number.isNaN(dt.getTime())) return false;
+  return dt.getTime() > Date.now();
+}
+
 function sanitizePreviewHtml(rawHtml) {
   return String(rawHtml || '')
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
@@ -87,7 +105,8 @@ export default function BlogManagerPage({ user, onToast }) {
     cover_image_url: '',
     excerpt: '',
     content: '',
-    status: 'Draft'
+    status: 'Draft',
+    published_at: ''
   });
 
   // Delete confirm dialog state
@@ -159,7 +178,8 @@ export default function BlogManagerPage({ user, onToast }) {
       cover_image_url: '',
       excerpt: '',
       content: '',
-      status: 'Published'
+      status: 'Published',
+      published_at: ''
     });
     setSlugEditedManually(false);
     setEditorTab('write');
@@ -178,7 +198,8 @@ export default function BlogManagerPage({ user, onToast }) {
       cover_image_url: post.cover_image_url || '',
       excerpt: (post.excerpt || '').slice(0, 300),
       content: post.content || '',
-      status: post.status === 'Published' ? 'Published' : 'Draft'
+      status: post.status === 'Published' ? 'Published' : 'Draft',
+      published_at: toDateTimeLocalInput(post.published_at)
     });
     setSlugEditedManually(true);
     setEditorTab('write');
@@ -277,20 +298,34 @@ export default function BlogManagerPage({ user, onToast }) {
       cover_image_url: formData.cover_image_url.trim(),
       excerpt: formData.excerpt.trim().slice(0, 300),
       content: formData.content.trim(),
-      status: formData.status
+      status: formData.status,
+      published_at: formData.published_at ? formData.published_at.replace('T', ' ') : ''
     };
+
+    const scheduledInFuture =
+      payload.status === 'Published' &&
+      formData.published_at &&
+      new Date(formData.published_at).getTime() > Date.now();
 
     try {
       if (formData.id) {
         await api.updateBlog(formData.id, payload);
-        if (onToast) onToast('Article updated successfully.');
+        if (onToast) {
+          onToast(
+            scheduledInFuture
+              ? `Article updated & scheduled to go live on ${formatDateTime(payload.published_at)}.`
+              : 'Article updated successfully.'
+          );
+        }
       } else {
         await api.createBlog(payload);
         if (onToast) {
           onToast(
-            payload.status === 'Published'
-              ? 'Article published live to lbstimn.com/blog/!'
-              : 'Article saved as Draft.'
+            scheduledInFuture
+              ? `Article scheduled to auto-publish on ${formatDateTime(payload.published_at)}!`
+              : payload.status === 'Published'
+                ? 'Article published live to lbstimn.com/blog/!'
+                : 'Article saved as Draft.'
           );
         }
       }
@@ -565,6 +600,7 @@ export default function BlogManagerPage({ user, onToast }) {
                 {filteredPosts.map((post) => {
                   const catStyle = CATEGORY_COLORS[post.category] || CATEGORY_COLORS['Institute Updates'];
                   const isPublished = post.status === 'Published';
+                  const isScheduled = isScheduledPost(post);
                   const liveUrl = `${LIVE_BLOG_BASE_URL}${encodeURIComponent(post.slug)}/`;
 
                   return (
@@ -659,9 +695,9 @@ export default function BlogManagerPage({ user, onToast }) {
                             borderRadius: '999px',
                             fontSize: '0.78rem',
                             fontWeight: 700,
-                            color: isPublished ? '#15803d' : '#b45309',
-                            backgroundColor: isPublished ? '#f0fdf4' : '#fffbeb',
-                            border: `1px solid ${isPublished ? '#bbf7d0' : '#fde68a'}`
+                            color: isScheduled ? '#1d4ed8' : isPublished ? '#15803d' : '#b45309',
+                            backgroundColor: isScheduled ? '#eff6ff' : isPublished ? '#f0fdf4' : '#fffbeb',
+                            border: `1px solid ${isScheduled ? '#bfdbfe' : isPublished ? '#bbf7d0' : '#fde68a'}`
                           }}
                         >
                           <span
@@ -669,11 +705,16 @@ export default function BlogManagerPage({ user, onToast }) {
                               width: '6px',
                               height: '6px',
                               borderRadius: '50%',
-                              background: isPublished ? '#16a34a' : '#d97706'
+                              background: isScheduled ? '#2563eb' : isPublished ? '#16a34a' : '#d97706'
                             }}
                           />
-                          {isPublished ? 'Published' : 'Draft'}
+                          {isScheduled ? 'Scheduled' : isPublished ? 'Published' : 'Draft'}
                         </span>
+                        {isScheduled && post.published_at && (
+                          <div style={{ fontSize: '0.72rem', color: '#1e40af', marginTop: '3px' }}>
+                            Go live: {formatDateTime(post.published_at)}
+                          </div>
+                        )}
                       </td>
 
                       <td data-label="Updated" style={{ padding: '0.9rem 1rem', fontSize: '0.84rem', color: '#475569', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
@@ -870,9 +911,25 @@ export default function BlogManagerPage({ user, onToast }) {
                       value={formData.status}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value })}
                     >
-                      <option value="Published">Published (Live on Website)</option>
+                      <option value="Published">Published (Live / Scheduled)</option>
                       <option value="Draft">Draft (Hidden from Website)</option>
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="label" htmlFor="blog-publish-at-input">
+                      Publish Date &amp; Time (Schedule for Later)
+                    </label>
+                    <input
+                      id="blog-publish-at-input"
+                      type="datetime-local"
+                      className="input"
+                      value={formData.published_at}
+                      onChange={(e) => setFormData({ ...formData, published_at: e.target.value })}
+                    />
+                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px' }}>
+                      Optional: choose a future date/time with Status = Published to auto-publish automatically.
+                    </div>
                   </div>
                 </div>
 

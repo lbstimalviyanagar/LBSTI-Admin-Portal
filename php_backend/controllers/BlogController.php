@@ -408,12 +408,41 @@ function normalizeBlogStatus($status) {
     return strtolower(trim((string)$status)) === 'published' ? 'Published' : 'Draft';
 }
 
+function normalizeBlogPublishedAt($rawValue) {
+    $raw = trim((string)$rawValue);
+    if ($raw === '') {
+        return null;
+    }
+    $normalized = str_replace('T', ' ', $raw);
+    if (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $normalized)) {
+        $normalized .= ':00';
+    }
+    $ts = strtotime($normalized);
+    if ($ts === false) {
+        return null;
+    }
+    return date('Y-m-d H:i:s', $ts);
+}
+
+function formatXmlDate($rawDate, $format = 'Y-m-d') {
+    $raw = trim((string)$rawDate);
+    if ($raw === '') {
+        return date($format);
+    }
+    $ts = strtotime($raw);
+    if ($ts === false) {
+        return date($format);
+    }
+    return date($format, $ts);
+}
+
 function getPublicBlogs($pdo) {
     ensureBlogPostsTable($pdo);
     try {
+        $nowIst = date('Y-m-d H:i:s');
         $category = isset($_GET['category']) ? trim((string)$_GET['category']) : '';
-        $where = "WHERE status = 'Published'";
-        $params = [];
+        $where = "WHERE status = 'Published' AND (published_at IS NULL OR published_at <= ?)";
+        $params = [$nowIst];
         if ($category !== '' && strtolower($category) !== 'all') {
             $where .= " AND LOWER(TRIM(category)) = LOWER(TRIM(?))";
             $params[] = $category;
@@ -428,9 +457,20 @@ function getPublicBlogs($pdo) {
         $stmt->execute($params);
         $posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+        $upcomingStmt = $pdo->prepare("
+            SELECT id, slug, title, category, published_at, excerpt
+            FROM `blog_posts`
+            WHERE status = 'Published' AND published_at IS NOT NULL AND published_at > ?
+            ORDER BY published_at ASC
+            LIMIT 3
+        ");
+        $upcomingStmt->execute([$nowIst]);
+        $upcoming = $upcomingStmt->fetchAll(PDO::FETCH_ASSOC);
+
         echo json_encode([
             "posts" => $posts,
-            "count" => count($posts)
+            "count" => count($posts),
+            "upcoming" => $upcoming
         ]);
     } catch (PDOException $e) {
         http_response_code(500);
@@ -448,6 +488,7 @@ function getPublicBlogDetail($pdo, $identifier) {
             return;
         }
 
+        $nowIst = date('Y-m-d H:i:s');
         $slugAliases = [
             'how-to-build-a-career-in-tally-prime-gst-accounting' => 'tally-prime-gst-career-guide-delhi',
             'daily-habits-to-improve-spoken-english-confidence' => 'improve-english-speaking-confidence-interviews',
@@ -457,20 +498,20 @@ function getPublicBlogDetail($pdo, $identifier) {
             $stmt = $pdo->prepare("
                 SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
                 FROM `blog_posts`
-                WHERE (id = ? OR slug = ?) AND status = 'Published'
+                WHERE (id = ? OR slug = ?) AND status = 'Published' AND (published_at IS NULL OR published_at <= ?)
                 LIMIT 1
             ");
-            $stmt->execute([(int)$ident, $ident]);
+            $stmt->execute([(int)$ident, $ident, $nowIst]);
         } else {
             $canonicalAlias = $slugAliases[$ident] ?? $ident;
             $stmt = $pdo->prepare("
                 SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
                 FROM `blog_posts`
-                WHERE (slug = ? OR slug = ?) AND status = 'Published'
+                WHERE (slug = ? OR slug = ?) AND status = 'Published' AND (published_at IS NULL OR published_at <= ?)
                 ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END
                 LIMIT 1
             ");
-            $stmt->execute([$ident, $canonicalAlias, $ident]);
+            $stmt->execute([$ident, $canonicalAlias, $nowIst, $ident]);
         }
 
         $post = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -486,6 +527,160 @@ function getPublicBlogDetail($pdo, $identifier) {
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);
     }
+}
+
+function getPublicSitemapXml($pdo) {
+    ensureBlogPostsTable($pdo);
+    header("Content-Type: application/xml; charset=UTF-8");
+    header("Cache-Control: public, max-age=1800");
+
+    $baseUrl = 'https://lbstimn.com';
+    $today = date('Y-m-d');
+    $nowIst = date('Y-m-d H:i:s');
+
+    $staticPages = [
+        ['loc' => $baseUrl . '/', 'priority' => '1.0', 'changefreq' => 'daily', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/courses/', 'priority' => '0.95', 'changefreq' => 'weekly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/admission/', 'priority' => '0.90', 'changefreq' => 'monthly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/about/', 'priority' => '0.85', 'changefreq' => 'weekly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/placements/', 'priority' => '0.85', 'changefreq' => 'weekly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/blog/', 'priority' => '0.85', 'changefreq' => 'weekly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/contact/', 'priority' => '0.85', 'changefreq' => 'weekly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/privacy-policy/', 'priority' => '0.40', 'changefreq' => 'yearly', 'lastmod' => $today],
+        ['loc' => $baseUrl . '/terms/', 'priority' => '0.40', 'changefreq' => 'yearly', 'lastmod' => $today],
+    ];
+
+    $flagshipCourseSlugs = [
+        'adca',
+        'english-speaking',
+        'dafa',
+        'dada',
+        'dabc',
+        'dit',
+        'cco',
+        'mern-stack-development',
+        'python-data-science',
+        'tally-prime-gst',
+        'digital-performance-marketing',
+        'ui-ux-graphic-design',
+        'java-full-stack',
+    ];
+
+    $urls = $staticPages;
+    foreach ($flagshipCourseSlugs as $courseSlug) {
+        $urls[] = [
+            'loc' => $baseUrl . '/courses/' . rawurlencode($courseSlug) . '/',
+            'priority' => '0.85',
+            'changefreq' => 'weekly',
+            'lastmod' => $today,
+        ];
+    }
+
+    try {
+        $stmt = $pdo->prepare("
+            SELECT slug, COALESCE(updated_at, published_at, created_at) AS lastmod_at
+            FROM `blog_posts`
+            WHERE status = 'Published' AND (published_at IS NULL OR published_at <= ?)
+            ORDER BY COALESCE(published_at, created_at) DESC, id DESC
+        ");
+        $stmt->execute([$nowIst]);
+        $blogRows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($blogRows as $row) {
+            $slug = trim((string)($row['slug'] ?? ''));
+            if ($slug === '') continue;
+            $urls[] = [
+                'loc' => $baseUrl . '/blog/' . rawurlencode($slug) . '/',
+                'priority' => '0.80',
+                'changefreq' => 'weekly',
+                'lastmod' => formatXmlDate($row['lastmod_at'] ?? '', 'Y-m-d'),
+            ];
+        }
+    } catch (PDOException $e) {
+        // Still output valid static & flagship course sitemap if DB blog query fails transiently
+    }
+
+    echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+    echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
+    foreach ($urls as $u) {
+        $loc = htmlspecialchars($u['loc'], ENT_XML1, 'UTF-8');
+        $lastmod = htmlspecialchars($u['lastmod'], ENT_XML1, 'UTF-8');
+        $changefreq = htmlspecialchars($u['changefreq'], ENT_XML1, 'UTF-8');
+        $priority = htmlspecialchars($u['priority'], ENT_XML1, 'UTF-8');
+        echo "  <url>\n";
+        echo "    <loc>{$loc}</loc>\n";
+        echo "    <lastmod>{$lastmod}</lastmod>\n";
+        echo "    <changefreq>{$changefreq}</changefreq>\n";
+        echo "    <priority>{$priority}</priority>\n";
+        echo "  </url>\n";
+    }
+    echo "</urlset>\n";
+}
+
+function getPublicRssXml($pdo) {
+    ensureBlogPostsTable($pdo);
+    header("Content-Type: application/rss+xml; charset=UTF-8");
+    header("Cache-Control: public, max-age=1800");
+
+    $baseUrl = 'https://lbstimn.com';
+    $nowIst = date('Y-m-d H:i:s');
+    $posts = [];
+
+    try {
+        $stmt = $pdo->prepare("
+            SELECT slug, title, excerpt, content, category, published_at, created_at
+            FROM `blog_posts`
+            WHERE status = 'Published' AND (published_at IS NULL OR published_at <= ?)
+            ORDER BY COALESCE(published_at, created_at) DESC, id DESC
+            LIMIT 20
+        ");
+        $stmt->execute([$nowIst]);
+        $posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (PDOException $e) {
+        $posts = [];
+    }
+
+    $lastBuild = !empty($posts)
+        ? formatXmlDate($posts[0]['published_at'] ?? $posts[0]['created_at'] ?? '', DATE_RSS)
+        : date(DATE_RSS);
+
+    echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+    echo '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">' . "\n";
+    echo "  <channel>\n";
+    echo "    <title>" . htmlspecialchars('LBSTI Malviya Nagar — Career & Course Guides', ENT_XML1, 'UTF-8') . "</title>\n";
+    echo "    <link>" . htmlspecialchars($baseUrl . '/blog/', ENT_XML1, 'UTF-8') . "</link>\n";
+    echo "    <description>" . htmlspecialchars('Latest career guides, Tally Prime & GST tips, Data Analytics roadmaps, Spoken English habits, and vocational updates from Lal Bahadur Shastri Training Institute, South Delhi.', ENT_XML1, 'UTF-8') . "</description>\n";
+    echo "    <language>en-in</language>\n";
+    echo "    <lastBuildDate>" . htmlspecialchars($lastBuild, ENT_XML1, 'UTF-8') . "</lastBuildDate>\n";
+    echo '    <atom:link href="' . htmlspecialchars('https://admin.lbstimn.com/api/public/rss', ENT_XML1, 'UTF-8') . '" rel="self" type="application/rss+xml" />' . "\n";
+
+    foreach ($posts as $post) {
+        $slug = trim((string)($post['slug'] ?? ''));
+        if ($slug === '') continue;
+        $link = $baseUrl . '/blog/' . rawurlencode($slug) . '/';
+        $title = htmlspecialchars((string)($post['title'] ?? ''), ENT_XML1, 'UTF-8');
+        $rawDesc = trim((string)($post['excerpt'] ?? ''));
+        if ($rawDesc === '') {
+            $plain = trim(preg_replace('/\s+/', ' ', strip_tags((string)($post['content'] ?? ''))));
+            $rawDesc = function_exists('mb_substr') ? mb_substr($plain, 0, 260) : substr($plain, 0, 260);
+        }
+        $description = htmlspecialchars($rawDesc, ENT_XML1, 'UTF-8');
+        $category = htmlspecialchars((string)($post['category'] ?? 'Career Guide'), ENT_XML1, 'UTF-8');
+        $pubDate = htmlspecialchars(formatXmlDate($post['published_at'] ?? $post['created_at'] ?? '', DATE_RSS), ENT_XML1, 'UTF-8');
+        $linkXml = htmlspecialchars($link, ENT_XML1, 'UTF-8');
+
+        echo "    <item>\n";
+        echo "      <title>{$title}</title>\n";
+        echo "      <link>{$linkXml}</link>\n";
+        echo "      <guid isPermaLink=\"true\">{$linkXml}</guid>\n";
+        echo "      <pubDate>{$pubDate}</pubDate>\n";
+        echo "      <category>{$category}</category>\n";
+        echo "      <description>{$description}</description>\n";
+        echo "    </item>\n";
+    }
+
+    echo "  </channel>\n";
+    echo "</rss>\n";
 }
 
 function getAdminBlogs($pdo) {
@@ -549,10 +744,9 @@ function createBlogPost($pdo, $body, $user = null) {
     $tags = trim((string)($body['tags'] ?? ''));
     $status = normalizeBlogStatus($body['status'] ?? 'Draft');
 
-    $publishedAt = null;
-    if ($status === 'Published') {
-        $requestedPub = trim((string)($body['published_at'] ?? ''));
-        $publishedAt = $requestedPub !== '' ? $requestedPub : date('Y-m-d H:i:s');
+    $publishedAt = normalizeBlogPublishedAt($body['published_at'] ?? $body['publishedAt'] ?? '');
+    if ($status === 'Published' && $publishedAt === null) {
+        $publishedAt = date('Y-m-d H:i:s');
     }
 
     try {
@@ -681,12 +875,20 @@ function updateBlogPost($pdo, $id, $body, $user = null) {
         $params[] = $tags !== '' ? $tags : null;
     }
 
+    $hasExplicitPublishedAt = array_key_exists('published_at', $body) || array_key_exists('publishedAt', $body);
+    $explicitPublishedAt = null;
+    if ($hasExplicitPublishedAt) {
+        $explicitPublishedAt = normalizeBlogPublishedAt($body['published_at'] ?? $body['publishedAt'] ?? '');
+        $fields[] = "published_at = ?";
+        $params[] = $explicitPublishedAt;
+    }
+
     if (array_key_exists('status', $body)) {
         $nextStatus = normalizeBlogStatus($body['status']);
         $fields[] = "status = ?";
         $params[] = $nextStatus;
 
-        if ($nextStatus === 'Published' && empty($existing['published_at'])) {
+        if ($nextStatus === 'Published' && !$hasExplicitPublishedAt && empty($existing['published_at'])) {
             $fields[] = "published_at = ?";
             $params[] = date('Y-m-d H:i:s');
         }
