@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
+import MobileBottomNav from './components/MobileBottomNav';
 import DashboardPage, { clearDashboardCache } from './pages/DashboardPage';
 import NewEnquiryPage from './pages/NewEnquiryPage';
 import EnquiriesPage from './pages/EnquiriesPage';
@@ -29,7 +30,17 @@ import Icon from './components/Icons';
 import { useAuth } from './hooks/useAuth';
 import { useToast } from './hooks/useToast';
 import api from './services/api';
-import { COUNSELORS, ORG, WHATSAPP_NUMBER, canonicalCounselorName, normalizeLeadSource, STANDARDIZED_SOURCES } from './utils/helpers';
+import {
+  COUNSELORS,
+  ORG,
+  canonicalCounselorName,
+  normalizeLeadSource,
+  STANDARDIZED_SOURCES,
+  parseDate,
+  dayDiff,
+  sod,
+  isPendingFU
+} from './utils/helpers';
 import { hasMenuAccess } from './utils/permissions';
 
 const VALID_TABS = [
@@ -60,7 +71,9 @@ export default function App() {
   const [students, setStudents] = useState([]);
   const [enrollments, setEnrollments] = useState([]);
   const [usersList, setUsersList] = useState([]);
+  const [pendingAdmissionsList, setPendingAdmissionsList] = useState([]);
   const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState(0);
+  const [dueTasksCount, setDueTasksCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [feeLoadError, setFeeLoadError] = useState('');
@@ -224,7 +237,7 @@ export default function App() {
           return { data: [], error };
         }
       };
-      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult] = await Promise.all([
+      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult] = await Promise.all([
         fetchResult(() => api.getEnquiries()),
         fetchResult(() => api.getFees()),
         fetchResult(() => api.getStudents()),
@@ -232,6 +245,9 @@ export default function App() {
         fetchResult(() => api.getUsers()),
         (userRole === 'admin' || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries'))
           ? fetchResult(() => api.getOnlineAdmissions('Pending Approval'))
+          : Promise.resolve({ data: [], error: null }),
+        hasMenuAccess(user, 'tasks')
+          ? fetchResult(() => api.getTasks())
           : Promise.resolve({ data: [], error: null })
       ]);
       const results = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult];
@@ -247,7 +263,24 @@ export default function App() {
       setStudents(studentResult.data);
       setEnrollments(enrollmentResult.data);
       setUsersList(usersResult.data);
-      setPendingAdmissionsCount(Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data.length : 0);
+      const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
+      setPendingAdmissionsList(admList);
+      setPendingAdmissionsCount(admList.length);
+
+      const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
+      const todayEnd = new Date();
+      todayEnd.setHours(23, 59, 59, 999);
+      const dueCount = tasksList.filter((t) => {
+        if (!t || typeof t !== 'object') return false;
+        const st = String(t.status || '').trim().toLowerCase();
+        if (st === 'completed' || st === 'submitted' || st === 'cancelled') return false;
+        const rawDeadline = t.submissionDeadline || t.submission_deadline || t.deadline || t.dueDate;
+        if (!rawDeadline) return false;
+        const d = new Date(String(rawDeadline).includes('T') ? rawDeadline : String(rawDeadline).replace(' ', 'T'));
+        if (Number.isNaN(d.getTime())) return false;
+        return d.getTime() <= todayEnd.getTime();
+      }).length;
+      setDueTasksCount(dueCount);
       const loadFailures = results
         .map(result => result.error)
         .filter(error => error && error.code !== 403);
@@ -508,6 +541,33 @@ export default function App() {
     return result.sort((a, b) => a.localeCompare(b));
   }, [usersList, enquiries, user]);
 
+  const overdueEnquiriesCount = useMemo(() => {
+    if (!Array.isArray(enquiries) || enquiries.length === 0) return 0;
+    const isAdminUser = userRole === 'admin';
+    const uName = String(user?.name || user?.fullName || user?.username || '').toLowerCase();
+    const todayStart = sod(new Date());
+    const NON_ACTIONABLE = new Set([
+      'verification',
+      'admission confirmed',
+      'confirmed',
+      'lost / closed',
+      'dropped',
+      'closed'
+    ]);
+    return enquiries.filter((e) => {
+      if (!e || typeof e !== 'object') return false;
+      if (!isAdminUser) {
+        const a = String(e.assignedTo || '').toLowerCase();
+        if (a && a !== uName && !a.includes(uName)) return false;
+      }
+      if (!isPendingFU(e)) return false;
+      if (NON_ACTIONABLE.has(String(e.status || '').trim().toLowerCase())) return false;
+      const d = parseDate(e.followUpDate);
+      if (!d || d.getFullYear() < 2020) return false;
+      return dayDiff(todayStart, d) < 0;
+    }).length;
+  }, [enquiries, userRole, user]);
+
   const activeLeadToEdit = editLeadId ? enquiries.find(e => String(e.id) === String(editLeadId)) : null;
 
   if (authLoading) {
@@ -544,24 +604,36 @@ export default function App() {
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
         setCollapsed={setSidebarCollapsed}
+        mobileNavOpen={mobileNavOpen}
         onNavClick={() => setMobileNavOpen(false)}
         pendingAdmissionsCount={pendingAdmissionsCount}
+        overdueEnquiriesCount={overdueEnquiriesCount}
+        dueTasksCount={dueTasksCount}
       />
 
       {/* Main Content Area */}
       <div className="main">
         <Topbar
           user={user}
+          tab={tab}
           enquiries={enquiries}
+          pendingAdmissions={pendingAdmissionsList}
           onOpenEdit={(id) => setEditLeadId(id)}
           onNavigateHome={() => {
             setTab('dashboard');
             setMobileNavOpen(false);
           }}
+          onNavigateTab={(nextTab) => {
+            setTab(nextTab);
+            setMobileNavOpen(false);
+          }}
           collapsed={sidebarCollapsed}
           onToggleSidebar={() => {
-            setSidebarCollapsed(!sidebarCollapsed);
-            setMobileNavOpen(!mobileNavOpen);
+            if (window.innerWidth <= 900) {
+              setMobileNavOpen(prev => !prev);
+            } else {
+              setSidebarCollapsed(prev => !prev);
+            }
           }}
         />
 
@@ -823,24 +895,23 @@ export default function App() {
         </footer>
       </div>
 
+      {/* Mobile 5-Tab Sticky Bottom Bar */}
+      <MobileBottomNav
+        user={user}
+        tab={tab}
+        setTab={setTab}
+        mobileNavOpen={mobileNavOpen}
+        onToggleMore={() => setMobileNavOpen(prev => !prev)}
+        onCloseMore={() => setMobileNavOpen(false)}
+        overdueEnquiriesCount={overdueEnquiriesCount}
+        pendingAdmissionsCount={pendingAdmissionsCount}
+        dueTasksCount={dueTasksCount}
+      />
+
       {/* Mobile nav backdrop */}
       {mobileNavOpen && (
         <div className="backdrop" onClick={() => setMobileNavOpen(false)} />
       )}
-
-      {/* Floating WhatsApp Action Button */}
-      <a
-        className="whatsapp-chat"
-        href={`https://wa.me/${WHATSAPP_NUMBER}?text=Hello%2C%20I%20would%20like%20to%20know%20more%20about%20your%20courses.`}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label="Chat on WhatsApp"
-        title="Chat on WhatsApp"
-      >
-        <svg viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16.02 3.2A12.7 12.7 0 0 0 5.13 22.44L3.4 28.8l6.52-1.7A12.7 12.7 0 1 0 16.02 3.2Zm0 23.12c-1.87 0-3.7-.5-5.3-1.46l-.38-.23-3.87 1.01 1.03-3.77-.25-.39A10.4 10.4 0 1 1 16.02 26.32Zm5.72-7.79c-.31-.16-1.83-.9-2.12-1-.29-.1-.49-.15-.69.16-.21.31-.8 1-.98 1.2-.18.21-.36.23-.67.08-.31-.16-1.3-.48-2.48-1.53-.92-.82-1.54-1.83-1.72-2.14-.18-.31-.02-.48.13-.63.14-.14.31-.36.47-.54.16-.18.21-.31.31-.52.11-.2.06-.39-.02-.54-.08-.15-.69-1.66-.95-2.28-.25-.6-.5-.52-.69-.53h-.59c-.2 0-.54.08-.82.39-.28.31-1.08 1.05-1.08 2.56s1.1 2.97 1.25 3.17c.15.21 2.17 3.32 5.26 4.65.73.32 1.3.51 1.75.65.74.23 1.41.2 1.94.12.59-.09 1.83-.75 2.09-1.47.26-.72.26-1.33.18-1.46-.08-.13-.28-.21-.59-.36Z"/>
-        </svg>
-      </a>
 
       {/* Daily Follow-up Reminder */}
       <DailyReminder enquiries={enquiries} loading={loading} />
