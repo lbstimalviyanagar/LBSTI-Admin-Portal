@@ -840,22 +840,46 @@ export const api = {
   },
 
   // Online Admissions Review & Approval
-  async getOnlineAdmissions(status = "") {
+  async getAdmissions(status = "") {
     const qs = status && status !== "All" ? `?status=${encodeURIComponent(status)}` : "";
     const data = await request(`/admissions${qs}`, { method: "GET" });
     return recordList(data, "online admissions");
   },
-  async getOnlineAdmissionDetail(id) {
+  async getAdmissionDetail(id) {
     return request(`/admissions/${id}`, { method: "GET" });
   },
-  async approveOnlineAdmission(id) {
+  async approveAdmission(id) {
     return request(`/admissions/${id}/approve`, { method: "POST" });
   },
-  async rejectOnlineAdmission(id, notes = "") {
+  async rejectAdmission(id, reason = "") {
     return request(`/admissions/${id}/reject`, {
       method: "POST",
-      body: { notes }
+      body: { reason, notes: reason }
     });
+  },
+  async updateAdmissionStatus(id, payload = {}) {
+    return request(`/admissions/${id}`, {
+      method: "PATCH",
+      body: payload
+    });
+  },
+  async deleteAdmission(id) {
+    return request(`/admissions/${id}`, { method: "DELETE" });
+  },
+
+  // Backwards-compatible aliases
+  async getOnlineAdmissions(status = "") {
+    return this.getAdmissions(status);
+  },
+  async getOnlineAdmissionDetail(id) {
+    const res = await this.getAdmissionDetail(id);
+    return res?.application || res;
+  },
+  async approveOnlineAdmission(id) {
+    return this.approveAdmission(id);
+  },
+  async rejectOnlineAdmission(id, notes = "") {
+    return this.rejectAdmission(id, notes);
   },
 
   // Website Blog Manager

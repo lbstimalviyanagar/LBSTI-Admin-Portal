@@ -33,6 +33,9 @@ set_exception_handler(function($e) {
 });
 
 require 'config.php';
+try {
+    $pdo->exec("SET time_zone = '+05:30'");
+} catch (Exception $e) {}
 require 'JwtHandler.php';
 require_once 'migrations.php';
 runDatabaseMigrations($pdo);
@@ -266,11 +269,15 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     if ($method === 'GET' && ($id === null || $id === '')) {
         getAdminAdmissions($pdo);
     } elseif ($method === 'GET' && is_numeric($id) && ($act === null || $act === '')) {
-        getAdminAdmissionDetail($pdo, $id);
+        getAdminAdmissionById($pdo, $id);
     } elseif ($method === 'POST' && is_numeric($id) && $act === 'approve') {
         approveAdminAdmission($pdo, $id, $user);
     } elseif ($method === 'POST' && is_numeric($id) && $act === 'reject') {
         rejectAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
+    } elseif (($method === 'PATCH' || $method === 'PUT') && is_numeric($id) && ($act === null || $act === '')) {
+        updateAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
+    } elseif ($method === 'DELETE' && is_numeric($id) && ($act === null || $act === '')) {
+        deleteAdminAdmission($pdo, $id, $user);
     } else {
         http_response_code(404);
         echo json_encode(["message" => "Admission endpoint not found."]);
