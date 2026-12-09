@@ -1,35 +1,22 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import MobileBottomNav from './components/MobileBottomNav';
-import DashboardPage, { clearDashboardCache } from './pages/DashboardPage';
-import NewEnquiryPage from './pages/NewEnquiryPage';
-import EnquiriesPage from './pages/EnquiriesPage';
-import PaymentsPage from './pages/PaymentsPage';
-import ExpensesPage from './pages/ExpensesPage';
-import StudentsPage from './pages/StudentsPage';
 import LoginPage from './pages/LoginPage';
-import UserManagementPage from './pages/UserManagementPage';
-import AttendancePage from './pages/AttendancePage';
-import CourseContentPage from './pages/CourseContentPage';
-import StudentAttendancePage from './pages/StudentAttendancePage';
-import SocialPlannerPage from './pages/SocialPlannerPage';
-import BlogManagerPage from './pages/BlogManagerPage';
-import CalendarPage from './pages/CalendarPage';
-import StudentPortalPage from './pages/StudentPortalPage';
-import TasksPage from './pages/TasksPage';
-import BatchesPage from './pages/BatchesPage';
-import OnlineAdmissionsPage from './pages/OnlineAdmissionsPage';
 import EditLeadModal from './components/EditLeadModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import SectionErrorBoundary from './components/SectionErrorBoundary';
 import DailyReminder from './components/DailyReminder';
 import DateRangeFilter from './components/DateRangeFilter';
 import ToastContainer from './components/ToastContainer';
+import PageSkeleton from './components/PageSkeleton';
+import GlobalQuickSearch from './components/GlobalQuickSearch';
+import StudentFeeLedgerModal from './components/StudentFeeLedgerModal';
 import Icon from './components/Icons';
 import { useAuth } from './hooks/useAuth';
 import { useToast } from './hooks/useToast';
 import api from './services/api';
+import { getCachedRef, setCachedRef, clearCachedRef } from './utils/refCache';
 import {
   COUNSELORS,
   ORG,
@@ -41,7 +28,25 @@ import {
   sod,
   isPendingFU
 } from './utils/helpers';
-import { hasMenuAccess } from './utils/permissions';
+import { hasMenuAccess, getDefaultTabForUser } from './utils/permissions';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const NewEnquiryPage = lazy(() => import('./pages/NewEnquiryPage'));
+const EnquiriesPage = lazy(() => import('./pages/EnquiriesPage'));
+const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
+const ExpensesPage = lazy(() => import('./pages/ExpensesPage'));
+const StudentsPage = lazy(() => import('./pages/StudentsPage'));
+const UserManagementPage = lazy(() => import('./pages/UserManagementPage'));
+const AttendancePage = lazy(() => import('./pages/AttendancePage'));
+const CourseContentPage = lazy(() => import('./pages/CourseContentPage'));
+const StudentAttendancePage = lazy(() => import('./pages/StudentAttendancePage'));
+const SocialPlannerPage = lazy(() => import('./pages/SocialPlannerPage'));
+const BlogManagerPage = lazy(() => import('./pages/BlogManagerPage'));
+const CalendarPage = lazy(() => import('./pages/CalendarPage'));
+const StudentPortalPage = lazy(() => import('./pages/StudentPortalPage'));
+const TasksPage = lazy(() => import('./pages/TasksPage'));
+const BatchesPage = lazy(() => import('./pages/BatchesPage'));
+const OnlineAdmissionsPage = lazy(() => import('./pages/OnlineAdmissionsPage'));
 
 const VALID_TABS = [
   'dashboard',
@@ -68,24 +73,34 @@ export default function App() {
 
   const [enquiries, setEnquiries] = useState([]);
   const [fees, setFees] = useState([]);
-  const [students, setStudents] = useState([]);
-  const [enrollments, setEnrollments] = useState([]);
+  const [students, setStudents] = useState(() => getCachedRef('students')?.data || []);
+  const [enrollments, setEnrollments] = useState(() => getCachedRef('enrollments')?.data || []);
   const [usersList, setUsersList] = useState([]);
   const [pendingAdmissionsList, setPendingAdmissionsList] = useState([]);
   const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState(0);
+  const [dueTodayFeesCount, setDueTodayFeesCount] = useState(0);
   const [dueTasksCount, setDueTasksCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [feeLoadError, setFeeLoadError] = useState('');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
   const [paymentPrefill, setPaymentPrefill] = useState(null);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [quickLedgerTarget, setQuickLedgerTarget] = useState(null);
 
-  const [tab, setTabState] = useState(() => {
+  const initialExplicitHashRef = useRef((() => {
     try {
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
-      if (VALID_TABS.includes(hash)) return hash;
-    } catch (e) {}
-    return 'table';
+      return VALID_TABS.includes(hash) ? hash : '';
+    } catch (e) {
+      return '';
+    }
+  })());
+  const roleLandedUserRef = useRef(null);
+
+  const [tab, setTabState] = useState(() => {
+    if (initialExplicitHashRef.current) return initialExplicitHashRef.current;
+    return 'dashboard';
   });
 
   const setTab = useCallback((newTab) => {
@@ -103,6 +118,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!user) return;
     try {
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
       if (!hash) {
@@ -111,7 +127,7 @@ export default function App() {
         setTabState(hash);
       }
     } catch (e) {}
-  }, [tab]);
+  }, [tab, user]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -120,15 +136,49 @@ export default function App() {
         setTabState(prev => (prev !== hash ? hash : prev));
         try { localStorage.setItem('lbstimn_active_tab', hash); } catch (e) {}
       } else {
-        setTab('dashboard');
+        setTab(getDefaultTabForUser(user));
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [setTab]);
+  }, [setTab, user]);
 
   const userRole = user?.role ? String(user.role).toLowerCase() : '';
   const userId = user?.id || user?.sub;
+
+  // Smart role landing when no explicit #hash route was requested
+  useEffect(() => {
+    if (!user || !userId) {
+      roleLandedUserRef.current = null;
+      return;
+    }
+    if (roleLandedUserRef.current === userId) return;
+    roleLandedUserRef.current = userId;
+    if (!initialExplicitHashRef.current) {
+      setTab(getDefaultTabForUser(user));
+    }
+  }, [user, userId, setTab]);
+
+  // Global Ctrl+K / Cmd+K quick search + Esc modal handler
+  useEffect(() => {
+    if (!user) return undefined;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault();
+        setQuickSearchOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        if (quickSearchOpen) {
+          setQuickSearchOpen(false);
+        } else if (confirmDialogState.isOpen) {
+          setConfirmDialogState(prev => ({ ...prev, isOpen: false }));
+        } else if (editLeadId) {
+          setEditLeadId(null);
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [user, quickSearchOpen, confirmDialogState.isOpen, editLeadId]);
 
   useEffect(() => {
     if (!user) return;
@@ -227,7 +277,13 @@ export default function App() {
       setFeeLoadError('');
       return;
     }
-    if (!silent) setLoading(true);
+    const cachedStudents = getCachedRef('students');
+    const cachedEnrollments = getCachedRef('enrollments');
+    if (cachedStudents?.data?.length) setStudents(cachedStudents.data);
+    if (cachedEnrollments?.data?.length) setEnrollments(cachedEnrollments.data);
+
+    const hasCachedRef = !!(cachedStudents?.data?.length || cachedEnrollments?.data?.length);
+    if (!silent && !hasCachedRef) setLoading(true);
     setLoadError('');
     setFeeLoadError('');
     try {
@@ -238,18 +294,22 @@ export default function App() {
           return { data: [], error };
         }
       };
-      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult] = await Promise.all([
-        fetchResult(() => api.getEnquiries()),
-        fetchResult(() => api.getFees()),
-        fetchResult(() => api.getStudents()),
-        fetchResult(() => api.getEnrollments()),
-        fetchResult(() => api.getUsers()),
-        (userRole === 'admin' || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries'))
-          ? fetchResult(() => api.getOnlineAdmissions('Pending Approval'))
-          : Promise.resolve({ data: [], error: null }),
-        hasMenuAccess(user, 'tasks')
-          ? fetchResult(() => api.getTasks())
-          : Promise.resolve({ data: [], error: null })
+      const isAdminUser = userRole === 'admin';
+      const canEnquiries = isAdminUser || hasMenuAccess(user, 'enquiries');
+      const canPayments = isAdminUser || hasMenuAccess(user, 'payments');
+      const canStudents = isAdminUser || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'student_attendance') || hasMenuAccess(user, 'batches');
+      const canAdm = isAdminUser || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries');
+      const canTasks = isAdminUser || hasMenuAccess(user, 'tasks');
+
+      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult, feeDueResult] = await Promise.all([
+        canEnquiries ? fetchResult(() => api.getEnquiries()) : Promise.resolve({ data: [], error: null }),
+        canPayments ? fetchResult(() => api.getFees()) : Promise.resolve({ data: [], error: null }),
+        canStudents ? fetchResult(() => api.getStudents()) : Promise.resolve({ data: [], error: null }),
+        canStudents ? fetchResult(() => api.getEnrollments()) : Promise.resolve({ data: [], error: null }),
+        isAdminUser ? fetchResult(() => api.getUsers()) : Promise.resolve({ data: [], error: null }),
+        canAdm ? fetchResult(() => api.getOnlineAdmissions('Pending Approval')) : Promise.resolve({ data: [], error: null }),
+        canTasks ? fetchResult(() => api.getTasks()) : Promise.resolve({ data: [], error: null }),
+        canPayments ? fetchResult(() => api.getDailyDueFeeReminders()) : Promise.resolve({ data: null, error: null })
       ]);
       const results = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult];
 
@@ -263,10 +323,13 @@ export default function App() {
       setFeeLoadError(feeResult.error && feeResult.error.code !== 403 ? feeResult.error.message || "Couldn't load payment records." : '');
       setStudents(studentResult.data);
       setEnrollments(enrollmentResult.data);
+      if (Array.isArray(studentResult.data) && studentResult.data.length > 0) setCachedRef('students', studentResult.data);
+      if (Array.isArray(enrollmentResult.data) && enrollmentResult.data.length > 0) setCachedRef('enrollments', enrollmentResult.data);
       setUsersList(usersResult.data);
       const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
       setPendingAdmissionsList(admList);
       setPendingAdmissionsCount(admList.length);
+      setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
 
       const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
       const todayEnd = new Date();
@@ -297,10 +360,10 @@ export default function App() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [logout, userRole]);
+  }, [logout, userRole, user]);
 
   const refreshDashboard = useCallback(() => {
-    clearDashboardCache();
+    clearCachedRef();
     setDashboardRefreshKey(value => value + 1);
     return loadData(false);
   }, [loadData]);
@@ -315,7 +378,8 @@ export default function App() {
   // Handle Logout
   const handleLogout = () => {
     dataLoadedRef.current = false;
-    clearDashboardCache();
+    roleLandedUserRef.current = null;
+    clearCachedRef();
     logout();
     setEnquiries([]);
     setFees([]);
@@ -565,7 +629,8 @@ export default function App() {
       if (NON_ACTIONABLE.has(String(e.status || '').trim().toLowerCase())) return false;
       const d = parseDate(e.followUpDate);
       if (!d || d.getFullYear() < 2020) return false;
-      return dayDiff(todayStart, d) < 0;
+      const diff = dayDiff(todayStart, d);
+      return diff >= -14 && diff <= 0;
     }).length;
   }, [enquiries, userRole, user]);
 
@@ -592,7 +657,16 @@ export default function App() {
   }
 
   if (!user) {
-    return <LoginPage onLoginSuccess={(loggedInUser) => setUser(loggedInUser)} />;
+    return (
+      <LoginPage
+        onLoginSuccess={(loggedInUser) => {
+          initialExplicitHashRef.current = '';
+          roleLandedUserRef.current = loggedInUser?.id || loggedInUser?.sub || null;
+          setUser(loggedInUser);
+          setTab(getDefaultTabForUser(loggedInUser));
+        }}
+      />
+    );
   }
 
   return (
@@ -619,7 +693,19 @@ export default function App() {
           tab={tab}
           enquiries={enquiries}
           pendingAdmissions={pendingAdmissionsList}
+          dueTodayFeesCount={dueTodayFeesCount}
           onOpenEdit={(id) => setEditLeadId(id)}
+          onOpenQuickSearch={() => setQuickSearchOpen(true)}
+          onUpdateUser={(nextOrUpdater) => {
+            setUser((prev) => {
+              const updated = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+              if (updated && updated.id) {
+                setUsersList(list => list.map(u => String(u.id) === String(updated.id) ? { ...u, ...updated } : u));
+              }
+              return updated;
+            });
+          }}
+          onToast={addToast}
           onNavigateHome={() => {
             setTab('dashboard');
             setMobileNavOpen(false);
@@ -726,6 +812,7 @@ export default function App() {
             key={tab}
             onRetry={refreshDashboard}
           >
+          <Suspense fallback={<PageSkeleton />}>
           {tab === 'dashboard' && (userRole === 'student' ? (
             <StudentPortalPage />
           ) : (
@@ -793,6 +880,7 @@ export default function App() {
 
           {tab === 'payments' && (
             <PaymentsPage
+              user={user}
               fees={fees}
               feeLoadError={feeLoadError}
               enquiries={enquiries}
@@ -895,8 +983,17 @@ export default function App() {
           )}
 
           {tab === 'users' && (
-            <UserManagementPage currentUser={user} onUpdateUser={setUser} />
+            <UserManagementPage
+              currentUser={user}
+              onUpdateUser={(updated) => {
+                setUser(updated);
+                if (updated?.id) {
+                  setUsersList(list => list.map(u => String(u.id) === String(updated.id) ? { ...u, ...updated } : u));
+                }
+              }}
+            />
           )}
+          </Suspense>
           </SectionErrorBoundary>
         </div>
 
@@ -938,6 +1035,14 @@ export default function App() {
           onSave={handleUpdateEnquiry}
           onDelete={handleDeleteEnquiry}
           onConfirmAdmission={handleConfirmAdmission}
+          onRemarkAdded={(leadId, remark) => {
+            if (!remark?.text) return;
+            setEnquiries(prev => prev.map(e => (
+              String(e.id) === String(leadId)
+                ? { ...e, latestRemark: remark.text }
+                : e
+            )));
+          }}
           onToast={addToast}
         />
       )}
@@ -952,6 +1057,34 @@ export default function App() {
         success={confirmDialogState.success}
         onConfirm={confirmDialogState.onConfirm}
         onCancel={() => setConfirmDialogState(prev => ({ ...prev, isOpen: false }))}
+      />
+
+      <GlobalQuickSearch
+        isOpen={quickSearchOpen}
+        onClose={() => setQuickSearchOpen(false)}
+        user={user}
+        students={students}
+        enquiries={enquiries}
+        onOpenStudentLedger={(st) => setQuickLedgerTarget({ studentId: st.studentId || st.id, initialStudent: st })}
+        onOpenEditEnquiry={(id) => setEditLeadId(id)}
+        onNavigateTab={(destTab) => {
+          setTab(destTab);
+          setMobileNavOpen(false);
+        }}
+      />
+
+      <StudentFeeLedgerModal
+        studentId={quickLedgerTarget?.studentId}
+        initialStudent={quickLedgerTarget?.initialStudent}
+        canMarkFeeComplete={userRole === 'admin' || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'students')}
+        onClose={() => setQuickLedgerTarget(null)}
+        onRecordPayment={(userRole === 'admin' || hasMenuAccess(user, 'payments')) ? (payload) => {
+          setQuickLedgerTarget(null);
+          setPaymentPrefill(payload);
+          setTab('payments');
+        } : undefined}
+        onFeeStatusChanged={() => loadData(true)}
+        onToast={addToast}
       />
 
       {/* Toast Notifications */}

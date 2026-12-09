@@ -56,6 +56,8 @@ function login($pdo, $body, $secret) {
         }
     }
     
+    $avatarUrl = trim((string)($user['avatar_url'] ?? '')) ?: ($user['profile_photo'] ?? null);
+
     echo json_encode([
         "ok" => true,
         "token" => $token,
@@ -63,8 +65,10 @@ function login($pdo, $body, $secret) {
             "id" => $user['id'],
             "username" => $user['username'],
             "name" => $user['full_name'],
+            "fullName" => $user['full_name'],
             "role" => $user['role'],
-            "profilePhotoUrl" => $user['profile_photo'] ?? null,
+            "profilePhotoUrl" => $avatarUrl,
+            "avatarUrl" => $avatarUrl,
             "menuPermissions" => $permissions,
             "menuPermissionsConfigured" => $permissionsConfigured,
             "studentId" => $studentId,

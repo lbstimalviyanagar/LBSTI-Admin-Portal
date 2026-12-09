@@ -1,5 +1,6 @@
 <?php
 
+require_once __DIR__ . '/../helpers/StudentIdentity.php';
 require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
 function normalizeEnrollmentStatus($status) {
     $value = trim((string)($status ?? ""));

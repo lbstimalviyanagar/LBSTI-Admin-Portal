@@ -1,4 +1,29 @@
 <?php
+function ensureUserAvatarColumn($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    $existing = [];
+    try {
+        $res = $pdo->query("SHOW COLUMNS FROM portal_users");
+        while ($col = $res->fetch(PDO::FETCH_ASSOC)) {
+            $existing[strtolower((string)$col['Field'])] = strtolower((string)($col['Type'] ?? ''));
+        }
+    } catch (Exception $e) {
+        return;
+    }
+    if (!isset($existing['avatar_url'])) {
+        try {
+            $pdo->exec("ALTER TABLE portal_users ADD COLUMN avatar_url LONGTEXT DEFAULT NULL");
+        } catch (Exception $e) {}
+    }
+    if (isset($existing['profile_photo']) && strpos($existing['profile_photo'], 'varchar') !== false) {
+        try {
+            $pdo->exec("ALTER TABLE portal_users MODIFY COLUMN profile_photo LONGTEXT DEFAULT NULL");
+        } catch (Exception $e) {}
+    }
+}
+
 function normalizeUser($row) {
     $role = trim($row['role'] ?? '');
     if (empty($role)) {
@@ -17,16 +42,23 @@ function normalizeUser($row) {
         }
     }
 
+    $avatar = trim((string)($row['avatar_url'] ?? ''));
+    if ($avatar === '') {
+        $avatar = trim((string)($row['profile_photo'] ?? ''));
+    }
+
     return [
         "id" => (int)$row['id'],
         "username" => $row['username'],
         "fullName" => $row['full_name'],
+        "name" => $row['full_name'],
         "role" => $role,
         "menuPermissions" => $permissions,
         "menuPermissionsConfigured" => $permissionsConfigured,
         "studentId" => $row['student_id'] ?? null,
         "isActive" => !array_key_exists('is_active', $row) || (int)$row['is_active'] === 1,
-        "profilePhotoUrl" => $row['profile_photo'] ?? null,
+        "profilePhotoUrl" => $avatar !== '' ? $avatar : null,
+        "avatarUrl" => $avatar !== '' ? $avatar : null,
         "createdAt" => $row['created_at']
     ];
 }
@@ -41,6 +73,7 @@ function hasMenuPermissionsColumn($pdo) {
 }
 
 function getUsers($pdo) {
+    ensureUserAvatarColumn($pdo);
     $stmt = $pdo->query("
         SELECT u.*, link.student_id
         FROM portal_users u
@@ -341,4 +374,97 @@ function deleteUser($pdo, $id, $actor = null) {
         }
     }
     echo json_encode(["message" => "User account deactivated. Historical records were preserved."]);
+}
+
+function updateMyAvatar($pdo, $body, $actor) {
+    ensureUserAvatarColumn($pdo);
+    $userId = (int)($actor['sub'] ?? 0);
+    if ($userId < 1) {
+        http_response_code(401);
+        echo json_encode(["message" => "Unauthorized."]);
+        return;
+    }
+
+    $remove = !empty($body['remove']);
+    $rawData = '';
+    if (!$remove) {
+        $rawData = trim((string)($body['avatarUrl'] ?? ($body['dataUrl'] ?? ($body['avatarData'] ?? ($body['profilePhotoUrl'] ?? '')))));
+        if ($rawData === '' && empty($_FILES['avatar'])) {
+            $remove = true;
+        }
+    }
+
+    $savedUrl = null;
+    if (!$remove) {
+        if (!empty($_FILES['avatar']) && is_uploaded_file($_FILES['avatar']['tmp_name'])) {
+            $size = (int)($_FILES['avatar']['size'] ?? 0);
+            if ($size <= 0 || $size > 2 * 1024 * 1024) {
+                http_response_code(400);
+                echo json_encode(["message" => "Avatar image must be 2MB or smaller."]);
+                return;
+            }
+            $mime = mime_content_type($_FILES['avatar']['tmp_name']);
+            $allowedMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+            if (!in_array($mime, $allowedMimes, true)) {
+                http_response_code(400);
+                echo json_encode(["message" => "Only JPG, PNG, and WebP images are supported."]);
+                return;
+            }
+            $bytes = file_get_contents($_FILES['avatar']['tmp_name']);
+            $savedUrl = 'data:' . $mime . ';base64,' . base64_encode($bytes);
+        } else {
+            if (!preg_match('/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+\/=\s]+)$/i', $rawData, $m)) {
+                http_response_code(400);
+                echo json_encode(["message" => "Invalid image format. Upload a JPG, PNG, or WebP photo up to 2MB."]);
+                return;
+            }
+            $decoded = base64_decode(preg_replace('/\s+/', '', $m[2]), true);
+            if ($decoded === false || strlen($decoded) > 2 * 1024 * 1024) {
+                http_response_code(400);
+                echo json_encode(["message" => "Avatar image exceeds the 2MB size limit."]);
+                return;
+            }
+            $ext = strtolower($m[1]) === 'jpeg' ? 'jpg' : strtolower($m[1]);
+            // Save optimized file in uploads/avatars/ when small disk storage is writable, otherwise store compact optimized data URL
+            $savedDiskUrl = null;
+            if (strlen($decoded) > 150000) {
+                $dir = dirname(__DIR__) . '/uploads/avatars';
+                if ((is_dir($dir) || @mkdir($dir, 0755, true)) && is_writable($dir)) {
+                    $fileName = 'avatar_' . $userId . '_' . time() . '.' . $ext;
+                    $fullPath = $dir . '/' . $fileName;
+                    if (@file_put_contents($fullPath, $decoded) !== false) {
+                        $basePrefix = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? ''), '/\\');
+                        $savedDiskUrl = ($basePrefix !== '' && $basePrefix !== '.' ? $basePrefix : '/api') . '/uploads/avatars/' . $fileName;
+                    }
+                }
+            }
+            $savedUrl = $savedDiskUrl ?: $rawData;
+        }
+    }
+
+    try {
+        $stmt = $pdo->prepare("UPDATE portal_users SET avatar_url = ?, profile_photo = ? WHERE id = ?");
+        $stmt->execute([$savedUrl, $savedUrl, $userId]);
+    } catch (Exception $e) {
+        $stmt = $pdo->prepare("UPDATE portal_users SET avatar_url = ? WHERE id = ?");
+        $stmt->execute([$savedUrl, $userId]);
+    }
+
+    $fetch = $pdo->prepare("
+        SELECT u.*, link.student_id
+        FROM portal_users u
+        LEFT JOIN student_portal_links link ON link.portal_user_id = u.id
+        WHERE u.id = ?
+        LIMIT 1
+    ");
+    $fetch->execute([$userId]);
+    $updated = $fetch->fetch(PDO::FETCH_ASSOC);
+
+    echo json_encode([
+        "ok" => true,
+        "avatarUrl" => $savedUrl,
+        "profilePhotoUrl" => $savedUrl,
+        "message" => $remove ? "Profile photo removed." : "Profile photo updated.",
+        "user" => $updated ? normalizeUser($updated) : null
+    ]);
 }

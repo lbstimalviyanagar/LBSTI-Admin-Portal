@@ -291,9 +291,12 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     $stmt->execute([$user['sub']]);
     $dbUser = $stmt->fetch();
     if ($dbUser) {
+        $avatar = trim((string)($dbUser['avatar_url'] ?? '')) ?: ($dbUser['profile_photo'] ?? null);
         $user['name'] = $dbUser['full_name'];
+        $user['fullName'] = $dbUser['full_name'];
         $user['role'] = $dbUser['role'];
-        $user['profilePhotoUrl'] = $dbUser['profile_photo'] ?? null;
+        $user['profilePhotoUrl'] = $avatar;
+        $user['avatarUrl'] = $avatar;
         
         $permissionsConfigured = isset($dbUser['menu_permissions'])
             && trim((string)$dbUser['menu_permissions']) !== '';
@@ -358,18 +361,25 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif (strpos($route, 'users') === 0) {
     require 'controllers/UserController.php';
     $user = requireAuth($authSecret);
-    if (strtolower($user['role'] ?? '') !== 'admin') {
-        http_response_code(403);
-        die(json_encode(["message" => "Forbidden"]));
-    }
-    
-    $parts = explode('/', $route);
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    
-    if ($method === 'GET') getUsers($pdo);
-    elseif ($method === 'POST') createUser($pdo, $body);
-    elseif ($method === 'PUT' || $method === 'PATCH') updateUser($pdo, $id, $body, $user);
-    elseif ($method === 'DELETE') deleteUser($pdo, $id, $user);
+    $sub = isset($parts[2]) ? $parts[2] : null;
+
+    if ($id === 'me' && $sub === 'avatar' && ($method === 'POST' || $method === 'PUT' || $method === 'DELETE')) {
+        $payload = is_array($body) ? $body : [];
+        if ($method === 'DELETE') $payload['remove'] = true;
+        updateMyAvatar($pdo, $payload, $user);
+    } else {
+        if (strtolower($user['role'] ?? '') !== 'admin') {
+            http_response_code(403);
+            die(json_encode(["message" => "Forbidden"]));
+        }
+
+        if ($method === 'GET') getUsers($pdo);
+        elseif ($method === 'POST') createUser($pdo, $body);
+        elseif ($method === 'PUT' || $method === 'PATCH') updateUser($pdo, $id, $body, $user);
+        elseif ($method === 'DELETE') deleteUser($pdo, $id, $user);
+    }
 } elseif (strpos($route, 'fees') === 0) {
     require 'controllers/FeeController.php';
     $user = requireAuth($authSecret);

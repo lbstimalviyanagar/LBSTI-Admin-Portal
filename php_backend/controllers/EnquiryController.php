@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/../helpers/StudentIdentity.php';
+
 function ensureEnquiriesTableSchema($pdo) {
     try {
         $colCheck = $pdo->query("SHOW COLUMNS FROM `enquiries` LIKE 'inquiry_date'");
@@ -10,7 +12,7 @@ function ensureEnquiriesTableSchema($pdo) {
     } catch (Exception $e) {}
 }
 
-function normalizeEnquiry($row) {
+function normalizeEnquiry($row, $latestRemark = null) {
     return [
         "id" => (int)$row['id'],
         "name" => $row['name'],
@@ -24,6 +26,7 @@ function normalizeEnquiry($row) {
         "assignedTo" => $row['assigned_to'],
         "followUpDate" => $row['follow_up_date'],
         "notes" => $row['notes'],
+        "latestRemark" => $latestRemark !== null ? $latestRemark : ($row['latest_remark'] ?? null),
         "inquiryDate" => !empty($row['inquiry_date']) ? $row['inquiry_date'] : substr($row['created_at'], 0, 10),
         "createdAt" => $row['created_at'],
         "updatedAt" => $row['updated_at']
@@ -60,14 +63,37 @@ function getEnquiries($pdo, $id = null, $resource = null) {
             http_response_code(404);
             die(json_encode(["message" => "Enquiry not found."]));
         }
-        echo json_encode(normalizeEnquiry($row));
+        $latestRemark = null;
+        try {
+            ensureRemarksTable($pdo);
+            $remStmt = $pdo->prepare("SELECT text FROM remarks WHERE enquiry_id = ? ORDER BY created_at DESC, id DESC LIMIT 1");
+            $remStmt->execute([(int)$id]);
+            $remRow = $remStmt->fetch();
+            if ($remRow && isset($remRow['text'])) {
+                $latestRemark = $remRow['text'];
+            }
+        } catch (Exception $e) {}
+        echo json_encode(normalizeEnquiry($row, $latestRemark));
         return;
     }
+
+    $latestRemarksMap = [];
+    try {
+        ensureRemarksTable($pdo);
+        $remStmt = $pdo->query("SELECT r1.enquiry_id, r1.text FROM remarks r1 INNER JOIN (SELECT enquiry_id, MAX(id) AS max_id FROM remarks GROUP BY enquiry_id) r2 ON r1.id = r2.max_id");
+        if ($remStmt) {
+            while ($remRow = $remStmt->fetch()) {
+                $latestRemarksMap[(int)$remRow['enquiry_id']] = $remRow['text'];
+            }
+        }
+    } catch (Exception $e) {}
     
     $stmt = $pdo->query("SELECT * FROM enquiries ORDER BY COALESCE(inquiry_date, DATE(created_at)) DESC, created_at DESC");
     $enquiries = [];
     while ($row = $stmt->fetch()) {
-        $enquiries[] = normalizeEnquiry($row);
+        $enqId = (int)$row['id'];
+        $latestRemark = array_key_exists($enqId, $latestRemarksMap) ? $latestRemarksMap[$enqId] : null;
+        $enquiries[] = normalizeEnquiry($row, $latestRemark);
     }
     echo json_encode($enquiries);
 }

@@ -62,6 +62,7 @@ function studentRosterContains($roster, $student, $uniqueName) {
 function getStudents($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
+    normalizeMisalignedStudentIds($pdo);
     require_once __DIR__ . '/BatchController.php';
     ensureBatchesTable($pdo);
     require_once __DIR__ . '/FeeController.php';
@@ -487,75 +488,6 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
     }
     ensureStudentExtendedColumns($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
-}
-
-function generateNextStudentId($pdo) {
-    $maxStuNum = 0;
-    try {
-        $maxVal = $pdo->query("
-            SELECT MAX(CAST(SUBSTRING(student_id, 4) AS UNSIGNED))
-            FROM students
-            WHERE student_id LIKE 'STU%'
-              AND SUBSTRING(student_id, 4) REGEXP '^[0-9]{1,6}$'
-        ")->fetchColumn();
-        if ($maxVal !== false && $maxVal !== null) {
-            $maxStuNum = (int)$maxVal;
-        }
-    } catch (Exception $e) {}
-
-    $rows = $pdo->query("SELECT student_id FROM students ORDER BY id ASC")->fetchAll(PDO::FETCH_COLUMN);
-    $stuPrefixCounts = [];
-    $padLen = 0;
-
-    $scanId = function($raw) use (&$stuPrefixCounts, &$maxStuNum, &$padLen) {
-        $idStr = trim((string)$raw);
-        if ($idStr === '') return;
-        // Follow the existing STU + numeric pattern (e.g., STU1001, STU-1001, STU0123)
-        if (preg_match('/^(STU-?)(\d+)$/i', $idStr, $m)) {
-            $prefix = strtoupper($m[1]);
-            $digits = $m[2];
-            $num = (int)$digits;
-            // Ignore extreme phone-length outlier numbers (>= 1000000) unless no normal IDs exist
-            if ($num < 1000000) {
-                $stuPrefixCounts[$prefix] = ($stuPrefixCounts[$prefix] ?? 0) + 1;
-                if ($num > $maxStuNum) $maxStuNum = $num;
-                if (strlen($digits) > 1 && $digits[0] === '0') {
-                    $padLen = max($padLen, strlen($digits));
-                }
-            }
-        }
-    };
-
-    foreach ($rows as $sid) {
-        $scanId($sid);
-    }
-    try {
-        $aliases = $pdo->query("SELECT legacy_student_id FROM student_identity_aliases")->fetchAll(PDO::FETCH_COLUMN);
-        foreach ($aliases as $aid) {
-            $scanId($aid);
-        }
-    } catch (Exception $e) {}
-
-    $bestPrefix = 'STU';
-    if (!empty($stuPrefixCounts)) {
-        arsort($stuPrefixCounts);
-        $bestPrefix = (string)array_key_first($stuPrefixCounts);
-    }
-
-    if ($maxStuNum <= 0) {
-        $maxStuNum = 1000;
-    }
-
-    do {
-        $maxStuNum++;
-        $numPart = $padLen > 0
-            ? str_pad((string)$maxStuNum, $padLen, '0', STR_PAD_LEFT)
-            : (string)$maxStuNum;
-        $newId = $bestPrefix . $numPart;
-        $chk = $pdo->prepare("SELECT id FROM students WHERE student_id = ?");
-        $chk->execute([$newId]);
-    } while ($chk->fetch());
-    return $newId;
 }
 
 function generateNextEnrollmentId($pdo) {
@@ -1747,9 +1679,10 @@ function mergeDuplicateStudent($pdo, $body, $user) {
         // 8. Clean up identity tracking / alias tables and delete duplicate student row
         try {
             $pdo->prepare("
-                INSERT IGNORE INTO student_identity_aliases (legacy_student_id, canonical_student_record_id, canonical_student_id)
-                VALUES (?, ?, ?)
-            ")->execute([$dSid, $pId, $pSid]);
+                INSERT INTO student_identity_aliases (legacy_student_id, canonical_student_id)
+                VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE canonical_student_id = VALUES(canonical_student_id)
+            ")->execute([$dSid, $pSid]);
         } catch (Exception $e) {}
         try {
             $pdo->prepare("DELETE FROM student_identity_keys WHERE student_record_id = ?")->execute([$dId]);

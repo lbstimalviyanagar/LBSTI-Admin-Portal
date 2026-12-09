@@ -23,6 +23,7 @@ import {
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
+import { hasMenuAccess } from '../utils/permissions';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
 
@@ -232,6 +233,7 @@ export const matchStudentCriteria = (s, term) => {
 };
 
 export default function PaymentsSection({
+  user = null,
   fees = [],
   feeLoadError = '',
   enquiries = [],
@@ -248,6 +250,9 @@ export default function PaymentsSection({
 }) {
   const [feeTab, setFeeTab] = useState('dashboard');
   const [ledgerTarget, setLedgerTarget] = useState(null);
+  const isAdminUser = !user || String(user.role || '').toLowerCase() === 'admin';
+  const canManagePayments = isAdminUser || hasMenuAccess(user, 'payments');
+  const canMarkFeeComplete = isAdminUser || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'students');
   
   // Date Range Filter state (preset options: all, today, yesterday, week, month, lastmonth, custom)
   const [dateRangeKind, setDateRangeKind] = useState('today');
@@ -3002,24 +3007,28 @@ export default function PaymentsSection({
                         </td>
                         <td className="payment-actions-cell" data-label="Action" data-card-actions>
                           <div className="payment-actions-group">
-                            <button
-                              className="btn sm"
-                              type="button"
-                              title="Edit payment"
-                              onClick={() => handleStartEditPayment(f)}
-                            >
-                              <span className="ic"><Icon name="edit" size={14} /></span>
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              className="btn sm danger"
-                              type="button"
-                              title="Delete payment record"
-                              onClick={() => onDeletePayment(f.id)}
-                            >
-                              <span className="ic"><Icon name="trash" size={14} /></span>
-                              <span>Delete</span>
-                            </button>
+                            {canManagePayments && (
+                              <>
+                                <button
+                                  className="btn sm"
+                                  type="button"
+                                  title="Edit payment"
+                                  onClick={() => handleStartEditPayment(f)}
+                                >
+                                  <span className="ic"><Icon name="edit" size={14} /></span>
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  className="btn sm danger"
+                                  type="button"
+                                  title="Delete payment record"
+                                  onClick={() => onDeletePayment(f.id)}
+                                >
+                                  <span className="ic"><Icon name="trash" size={14} /></span>
+                                  <span>Delete</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               className="btn sm"
                               type="button"
@@ -3654,6 +3663,7 @@ export default function PaymentsSection({
       <StudentFeeLedgerModal
         studentId={ledgerTarget?.studentId}
         initialStudent={ledgerTarget?.initialStudent}
+        canMarkFeeComplete={canMarkFeeComplete}
         onClose={() => setLedgerTarget(null)}
         onRecordPayment={handleOpenRecordPaymentFromLedger}
         onFeeStatusChanged={handleRefresh}

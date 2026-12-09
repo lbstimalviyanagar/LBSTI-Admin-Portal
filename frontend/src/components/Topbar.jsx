@@ -1,25 +1,59 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Icon from './Icons';
-import { ORG, parseDate, dayDiff, sod, isPendingFU, getTelUrl, getWhatsAppUrl } from '../utils/helpers';
+import api from '../services/api';
+import { ORG, parseDate, dayDiff, sod, isPendingFU, getTelUrl, getWhatsAppUrl, initials, avColor } from '../utils/helpers';
 import { getTabBreadcrumb } from '../utils/navigation';
+import { AVAILABLE_MENUS, hasMenuAccess } from '../utils/permissions';
 
 const CLEARED_ENQ_KEY = 'lbsti_cleared_notif_ids';
 const SEEN_ADM_KEY = 'lbsti_seen_admission_ids';
+
+function resizeAvatarToDataUrl(file, maxSize = 256) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const outType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outType, 0.86));
+      };
+      img.onerror = () => reject(new Error('Could not read the selected image.'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('Failed to load image file.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export default function Topbar({
   user,
   tab = 'table',
   enquiries = [],
   pendingAdmissions = [],
+  dueTodayFeesCount = 0,
   onOpenEdit,
   onNavigateHome,
   onNavigateTab,
   onToggleSidebar,
+  onOpenQuickSearch,
+  onUpdateUser,
+  onToast,
   collapsed
 }) {
   const [bellOpen, setBellOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [canNotify, setCanNotify] = useState(false);
   const [filterTab, setFilterTab] = useState('urgent'); // 'urgent' | 'admissions' | 'followups'
+  const fileInputRef = useRef(null);
 
   const [dismissedIds, setDismissedIds] = useState(() => {
     try {
@@ -69,8 +103,18 @@ export default function Topbar({
         setBellOpen(false);
       }
     }
+    function handleKeyDown(ev) {
+      if (ev.key === 'Escape') {
+        setBellOpen(false);
+        setProfileOpen(false);
+      }
+    }
     document.addEventListener('click', handleClickOutside);
-    return () => document.removeEventListener('click', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('click', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   // Categorized follow-ups (excluding non-actionable or already-dismissed leads)
@@ -105,16 +149,20 @@ export default function Topbar({
 
   const overdueList = allFollowUps.filter((x) => x.cat === 'overdue');
   const todayList = allFollowUps.filter((x) => x.cat === 'today');
-  const urgentFollowUps = [...overdueList, ...todayList];
+  // Limit Urgent badge noise to today + recent 14d overdue follow-ups (full backlog remains in Follow-ups tab)
+  const urgentFollowUps = [
+    ...todayList,
+    ...overdueList.filter((x) => x.diff >= -14).sort((a, b) => b.diff - a.diff)
+  ];
 
   const admissionRecords = Array.isArray(pendingAdmissions)
     ? pendingAdmissions.filter((adm) => adm && typeof adm === 'object')
     : [];
   const unreadAdmissions = admissionRecords.filter((adm) => !seenAdmissionIds.includes(adm.id));
 
-  // Only count high-priority actionable items in bell badge
-  const actionableCount = unreadAdmissions.length + urgentFollowUps.length;
-  const urgentCount = unreadAdmissions.length + urgentFollowUps.length;
+  // Strictly urgent actionable items: Pending Online Admissions + Today/Recent Overdue Follow-ups + Today's Fee Due
+  const actionableCount = unreadAdmissions.length + urgentFollowUps.length + (Number(dueTodayFeesCount) || 0);
+  const urgentCount = unreadAdmissions.length + urgentFollowUps.length + (Number(dueTodayFeesCount) || 0);
   const hasAnyDismissed = dismissedIds.length > 0 || seenAdmissionIds.length > 0;
 
   const markAllRead = () => {
@@ -163,6 +211,64 @@ export default function Topbar({
   };
 
   const userName = String(user?.name || user?.fullName || 'User');
+  const userAvatar = user?.avatarUrl || user?.profilePhotoUrl || '';
+  const assignedMenuLabels = useMemo(() => {
+    if (isAdmin) return ['Full Administrator Access (All Modules)'];
+    return AVAILABLE_MENUS.filter((m) => hasMenuAccess(user, m.id)).map((m) => m.label);
+  }, [isAdmin, user]);
+
+  const handleAvatarFileChange = async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
+      if (onToast) onToast('Please choose a JPG, PNG, or WebP image.', true);
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      if (onToast) onToast('Avatar image must be 2MB or smaller.', true);
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const dataUrl = await resizeAvatarToDataUrl(file, 256);
+      const res = await api.updateMyAvatar({ dataUrl });
+      const nextAvatar = res?.avatarUrl || res?.profilePhotoUrl || dataUrl;
+      if (onUpdateUser) {
+        onUpdateUser((prev) => ({
+          ...(prev || user),
+          ...(res?.user || {}),
+          profilePhotoUrl: nextAvatar,
+          avatarUrl: nextAvatar
+        }));
+      }
+      if (onToast) onToast(res?.message || 'Profile photo updated.');
+    } catch (err) {
+      if (onToast) onToast(err?.message || 'Unable to update profile photo.', true);
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarBusy(true);
+    try {
+      const res = await api.updateMyAvatar({ remove: true });
+      if (onUpdateUser) {
+        onUpdateUser((prev) => ({
+          ...(prev || user),
+          ...(res?.user || {}),
+          profilePhotoUrl: null,
+          avatarUrl: null
+        }));
+      }
+      if (onToast) onToast('Profile photo removed.');
+    } catch (err) {
+      if (onToast) onToast(err?.message || 'Unable to remove profile photo.', true);
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   return (
     <header className="topbar">
@@ -205,6 +311,19 @@ export default function Topbar({
       </div>
 
       <div className="r">
+        {onOpenQuickSearch && (
+          <button
+            type="button"
+            className="topbar-search-btn"
+            onClick={onOpenQuickSearch}
+            title="Quick Search (Ctrl+K)"
+            aria-label="Search student, phone, STU ID (Ctrl+K)"
+          >
+            <Icon name="search" size={15} />
+            <span className="tsb-text">Search student, phone, STU ID...</span>
+            <kbd className="tsb-kbd">Ctrl+K</kbd>
+          </button>
+        )}
         <span className="domain">{ORG.domain}</span>
         <span className="sep" />
 
@@ -362,6 +481,48 @@ export default function Topbar({
               </div>
 
               <ul className="rp-list" style={{ overflowY: 'auto', flex: 1, margin: 0, padding: 0 }}>
+                {/* Fee Due Today alert item */}
+                {filterTab === 'urgent' && Number(dueTodayFeesCount) > 0 && (
+                  <li
+                    style={{
+                      borderBottom: '1px solid #f1f5f9',
+                      borderLeft: '3px solid #16a34a',
+                      background: '#f0fdf4',
+                      padding: '9px 12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px'
+                    }}
+                  >
+                    <div
+                      style={{ flex: 1, minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
+                      onClick={() => {
+                        setBellOpen(false);
+                        if (onNavigateTab) onNavigateTab('payments');
+                      }}
+                    >
+                      <b style={{ fontSize: '0.88rem', color: '#166534' }}>
+                        {dueTodayFeesCount} Fee Reminder{dueTodayFeesCount === 1 ? '' : 's'} Due Today
+                      </b>
+                      <div style={{ fontSize: '0.77rem', color: '#15803d', marginTop: '2px' }}>
+                        Open Payments to send 1-click WhatsApp / Email fee alerts.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      style={{ fontSize: '0.74rem', padding: '4px 8px', flexShrink: 0 }}
+                      onClick={() => {
+                        setBellOpen(false);
+                        if (onNavigateTab) onNavigateTab('payments');
+                      }}
+                    >
+                      View Dues
+                    </button>
+                  </li>
+                )}
+
                 {/* Pending Online Admissions rows shown in Urgent (top) and Admissions tab */}
                 {(filterTab === 'urgent' || filterTab === 'admissions') &&
                   unreadAdmissions.slice(0, 15).map((adm) => (
@@ -534,15 +695,135 @@ export default function Topbar({
           )}
         </div>
 
-        <div className="top-user">
-          {user?.profilePhotoUrl ? (
-            <img src={user.profilePhotoUrl} alt={userName} className="avatar" />
+        <button
+          type="button"
+          className="top-user"
+          onClick={() => setProfileOpen(true)}
+          title="My Profile & Account Settings"
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px', borderRadius: '10px' }}
+        >
+          {userAvatar ? (
+            <img src={userAvatar} alt={userName} className="avatar" style={{ objectFit: 'cover' }} />
           ) : (
-            <div className="avatar">{userName.charAt(0).toUpperCase()}</div>
+            <div className="avatar" style={{ background: avColor(userName), color: '#fff' }}>{initials(userName)}</div>
           )}
           <span>{userName}</span>
-        </div>
+        </button>
       </div>
+
+      {profileOpen && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1350 }}
+          onMouseDown={(e) => {
+            if (e.target.classList.contains('modal-backdrop')) setProfileOpen(false);
+          }}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="My Profile"
+            style={{ maxWidth: '480px', width: 'calc(100vw - 24px)' }}
+          >
+            <div className="modal-head">
+              <h3>My Profile &amp; Account</h3>
+              <button type="button" className="close-btn" onClick={() => setProfileOpen(false)} aria-label="Close">
+                <Icon name="x" size={18} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'grid', gap: '16px', padding: '18px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                {userAvatar ? (
+                  <img
+                    src={userAvatar}
+                    alt={userName}
+                    style={{ width: '68px', height: '68px', borderRadius: '50%', objectFit: 'cover', border: '2px solid #cbd5e1' }}
+                  />
+                ) : (
+                  <div
+                    style={{
+                      width: '68px',
+                      height: '68px',
+                      borderRadius: '50%',
+                      background: avColor(userName),
+                      color: '#fff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '1.35rem',
+                      fontWeight: 800
+                    }}
+                  >
+                    {initials(userName)}
+                  </div>
+                )}
+                <div style={{ minWidth: 0, flex: '1 1 180px' }}>
+                  <div style={{ fontWeight: 800, fontSize: '1.08rem', color: '#0f172a' }}>{userName}</div>
+                  <div style={{ fontSize: '0.84rem', color: '#64748b', marginTop: '2px' }}>
+                    @{user?.username || 'staff'} &bull;{' '}
+                    <span className="pill" style={{ background: '#eff6ff', color: '#1d4ed8', fontWeight: 700, textTransform: 'capitalize' }}>
+                      {user?.role || 'Staff'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '10px' }}>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      style={{ display: 'none' }}
+                      onChange={handleAvatarFileChange}
+                    />
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      disabled={avatarBusy}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      {avatarBusy ? 'Saving...' : (userAvatar ? 'Change Photo' : 'Upload Photo')}
+                    </button>
+                    {userAvatar && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={avatarBusy}
+                        onClick={handleRemoveAvatar}
+                      >
+                        Remove Photo
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '0.73rem', color: '#64748b', marginTop: '4px' }}>
+                    JPG, PNG, or WebP up to 2MB
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--line)', paddingTop: '12px' }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', marginBottom: '8px' }}>
+                  Assigned Permissions
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {assignedMenuLabels.length === 0 ? (
+                    <span style={{ fontSize: '0.84rem', color: '#64748b' }}>Student Portal Access</span>
+                  ) : assignedMenuLabels.map((lbl) => (
+                    <span
+                      key={lbl}
+                      className="pill"
+                      style={{ background: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', fontSize: '0.78rem' }}
+                    >
+                      {lbl}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="btn" onClick={() => setProfileOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

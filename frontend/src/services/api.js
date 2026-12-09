@@ -454,6 +454,12 @@ export const api = {
       method: "DELETE"
     });
   },
+  async updateMyAvatar(payload) {
+    return request("/users/me/avatar", {
+      method: "POST",
+      body: payload
+    });
+  },
 
   // Attendance
   async getAttendance(filters = {}) {

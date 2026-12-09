@@ -1,7 +1,8 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import Icon from "./Icons";
 import DateRangeFilter from "./DateRangeFilter";
 import api from "../services/api";
+import { hasMenuAccess } from "../utils/permissions";
 import { useTableSort } from "../hooks/useTableSort";
 import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
@@ -73,6 +74,29 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const addToast = onToast || (() => {});
   const { width: windowWidth, isMobile } = useResponsive();
   const isAdmin = String(user?.role || "").toLowerCase() === "admin";
+  const canManageStudents = isAdmin || hasMenuAccess(user, "students");
+  const canMarkFeeComplete = isAdmin || hasMenuAccess(user, "students") || hasMenuAccess(user, "payments");
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef(null);
+
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setImportMenuOpen(false);
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
   const [courseInsightsMode, setCourseInsightsMode] = useState('auto'); // 'auto' | 'bars' (horizontal rows) | 'columns' (vertical bars)
   const [batchOptions, setBatchOptions] = useState([]);
   const [batchOptionsError, setBatchOptionsError] = useState("");
@@ -1760,40 +1784,98 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 <option value="Completed">Fee Completed</option>
                 <option value="Pending">Fee Pending</option>
               </select>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setMergeModalState({ open: true, initialStudent: null })}
-                title="Scan for duplicate student profiles (e.g. Father vs Husband guardian or secondary phone) and merge safely"
-              >
-                <span className="ic"><Icon name="users" size={15} /></span> Scan Duplicates
-              </button>
-              <input type="file" id="import-students" style={{display: "none"}} accept=".csv" onChange={e => handleImportCSV(e, "students")} />
-              <button className="btn primary" onClick={() => document.getElementById("import-students").click()} disabled={importing}>
-                <span className="ic"><Icon name="upload" size={16} /></span> Import CSV
-              </button>
-              {isAdmin && (
-                <>
-                  <input type="file" id="import-enrollment-schedules" style={{display: "none"}} accept=".csv" onChange={handleImportScheduleCSV} />
+              {canManageStudents && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setMergeModalState({ open: true, initialStudent: null })}
+                  title="Scan for duplicate student profiles (e.g. Father vs Husband guardian or secondary phone) and merge safely"
+                >
+                  <span className="ic"><Icon name="users" size={15} /></span> Scan Duplicates
+                </button>
+              )}
+              {(canManageStudents || isAdmin) && (
+                <div className="import-dropdown-wrap" ref={importMenuRef} style={{ position: "relative" }}>
+                  <input type="file" id="import-students" style={{ display: "none" }} accept=".csv" onChange={e => handleImportCSV(e, "students")} />
+                  {isAdmin && (
+                    <input type="file" id="import-enrollment-schedules" style={{ display: "none" }} accept=".csv" onChange={handleImportScheduleCSV} />
+                  )}
                   <button
-                    className="btn"
                     type="button"
-                    onClick={() => document.getElementById("import-enrollment-schedules").click()}
-                    disabled={importing}
-                    title="Import REG, TIME, and FACULTY from the schedule sheet"
-                  >
-                    <span className="ic"><Icon name="upload" size={16} /></span> Import Batch Timings
-                  </button>
-                  <button
                     className="btn primary"
-                    type="button"
-                    onClick={() => setCsvImportModal({ open: true, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" })}
                     disabled={importing}
-                    title="Smart CSV Import with Unique Batch IDs & Duplicate Prevention"
+                    aria-expanded={importMenuOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImportMenuOpen(v => !v);
+                    }}
                   >
-                    <span className="ic"><Icon name="upload" size={16} /></span> Batch &amp; Student CSV Import
+                    <span className="ic"><Icon name="upload" size={15} /></span>
+                    <span>Import ▾</span>
                   </button>
-                </>
+                  {importMenuOpen && (
+                    <div
+                      className="dropdown-menu"
+                      style={{
+                        position: "absolute",
+                        top: "calc(100% + 6px)",
+                        right: 0,
+                        minWidth: "230px",
+                        background: "#fff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "10px",
+                        boxShadow: "0 12px 28px rgba(15, 23, 42, 0.14)",
+                        padding: "6px",
+                        zIndex: 40,
+                        display: "grid",
+                        gap: "4px"
+                      }}
+                    >
+                      {canManageStudents && (
+                        <button
+                          type="button"
+                          className="btn sm"
+                          style={{ justifyContent: "flex-start", border: "none", background: "transparent" }}
+                          onClick={() => {
+                            setImportMenuOpen(false);
+                            document.getElementById("import-students").click();
+                          }}
+                        >
+                          <span className="ic"><Icon name="upload" size={14} /></span>
+                          <span>Import Students CSV</span>
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            style={{ justifyContent: "flex-start", border: "none", background: "transparent" }}
+                            onClick={() => {
+                              setImportMenuOpen(false);
+                              document.getElementById("import-enrollment-schedules").click();
+                            }}
+                          >
+                            <span className="ic"><Icon name="clock" size={14} /></span>
+                            <span>Import Batch Timings</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            style={{ justifyContent: "flex-start", border: "none", background: "transparent", color: "#1d4ed8", fontWeight: 700 }}
+                            onClick={() => {
+                              setImportMenuOpen(false);
+                              setCsvImportModal({ open: true, loading: false, committing: false, fileName: "", rawRows: [], preview: null, error: "" });
+                            }}
+                          >
+                            <span className="ic"><Icon name="users" size={14} /></span>
+                            <span>Batch &amp; Student CSV Import</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
@@ -2022,16 +2104,20 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
-                                <button
-                                  type="button"
-                                  className="btn sm"
-                                  onClick={() => setMergeModalState({ open: true, initialStudent: st })}
-                                  title={`Merge another duplicate student record with ${st.name}`}
-                                >
-                                  Merge
-                                </button>
-                                {(isStudentActive || stFeeState.feeCompleted) && (
+                                {canManageStudents && (
+                                  <>
+                                    <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      onClick={() => setMergeModalState({ open: true, initialStudent: st })}
+                                      title={`Merge another duplicate student record with ${st.name}`}
+                                    >
+                                      Merge
+                                    </button>
+                                  </>
+                                )}
+                                {canMarkFeeComplete && (isStudentActive || stFeeState.feeCompleted) && (
                                   stFeeState.feeCompleted ? (
                                     <button
                                       type="button"
@@ -2054,14 +2140,16 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                     </button>
                                   )
                                 )}
-                                <button
-                                  className={`btn sm ${!isStudentActive ? "primary" : ""}`}
-                                  type="button"
-                                  onClick={() => handleToggleStudentStatus(st)}
-                                  aria-label={`${!isStudentActive ? "Activate" : "Deactivate"} ${st.name}`}
-                                >
-                                  {!isStudentActive ? "Activate" : "Deactivate"}
-                                </button>
+                                {canManageStudents && (
+                                  <button
+                                    className={`btn sm ${!isStudentActive ? "primary" : ""}`}
+                                    type="button"
+                                    onClick={() => handleToggleStudentStatus(st)}
+                                    aria-label={`${!isStudentActive ? "Activate" : "Deactivate"} ${st.name}`}
+                                  >
+                                    {!isStudentActive ? "Activate" : "Deactivate"}
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </>
@@ -2603,8 +2691,10 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               </td>
                               <td data-label="Actions" data-card-actions>
                                 <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                                  <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
-                                  {(isEnrActive || enFeeState.feeCompleted) && (
+                                  {canManageStudents && (
+                                    <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
+                                  )}
+                                  {canMarkFeeComplete && (isEnrActive || enFeeState.feeCompleted) && (
                                     enFeeState.feeCompleted ? (
                                       <button
                                         type="button"
@@ -2627,7 +2717,9 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                       </button>
                                     )
                                   )}
-                                  <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
+                                  {canManageStudents && (
+                                    <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
+                                  )}
                                 </div>
                               </td>
                             </>
@@ -2880,6 +2972,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       <StudentFeeLedgerModal
         studentId={ledgerTarget?.studentId}
         initialStudent={ledgerTarget?.initialStudent}
+        canMarkFeeComplete={canMarkFeeComplete}
         onClose={() => setLedgerTarget(null)}
         onRecordPayment={onRecordPayment ? (payload) => {
           setLedgerTarget(null);

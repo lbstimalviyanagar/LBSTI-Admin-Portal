@@ -40,6 +40,39 @@ export function hasMenuAccess(user, menuId) {
   return false;
 }
 
+export function getDefaultTabForUser(user) {
+  if (!user) return 'dashboard';
+  const role = String(user.role || '').toLowerCase().trim();
+  if (role === 'student' || role === 'admin') return 'dashboard';
+
+  if (role === 'teacher' || role === 'faculty') {
+    if (hasMenuAccess(user, 'student_attendance')) return 'student-attendance';
+    const teacherFallbacks = [
+      ['attendance', 'attendance'],
+      ['batches', 'batches'],
+      ['tasks', 'tasks'],
+      ['course_content', 'course-content']
+    ];
+    const match = teacherFallbacks.find(([perm]) => hasMenuAccess(user, perm));
+    return match ? match[1] : 'dashboard';
+  }
+
+  // Counselor / Staff / Other
+  if (hasMenuAccess(user, 'enquiries')) return 'table';
+  const staffFallbacks = [
+    ['payments', 'payments'],
+    ['students', 'students'],
+    ['student_attendance', 'student-attendance'],
+    ['batches', 'batches'],
+    ['tasks', 'tasks'],
+    ['attendance', 'attendance'],
+    ['course_content', 'course-content'],
+    ['social_planner', 'social-planner']
+  ];
+  const match = staffFallbacks.find(([perm]) => hasMenuAccess(user, perm));
+  return match ? match[1] : 'dashboard';
+}
+
 export const AVAILABLE_MENUS = [
   { id: 'enquiries', label: 'Enquiries', description: 'Leads, calls, and conversions' },
   { id: 'payments', label: 'Payments', description: 'Fee receipts and payment logs' },

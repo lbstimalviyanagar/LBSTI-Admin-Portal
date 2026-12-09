@@ -2,6 +2,7 @@ import React from 'react';
 import PaymentsSection from '../components/PaymentsSection';
 
 export default function PaymentsPage({
+  user,
   fees,
   feeLoadError,
   enquiries,
@@ -18,6 +19,7 @@ export default function PaymentsPage({
 }) {
   return (
     <PaymentsSection
+      user={user}
       fees={fees}
       feeLoadError={feeLoadError}
       enquiries={enquiries}

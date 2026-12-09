@@ -135,6 +135,7 @@ export function FeeCompleteConfirmDialog({
 export default function StudentFeeLedgerModal({
   studentId,
   initialStudent = null,
+  canMarkFeeComplete = true,
   onClose,
   onRecordPayment,
   onFeeStatusChanged,
@@ -170,6 +171,21 @@ export default function StudentFeeLedgerModal({
       loadLedger();
     }
   }, [studentId, loadLedger]);
+
+  useEffect(() => {
+    if (!studentId) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (confirmState.open && !savingStatus) {
+          setConfirmState({ open: false, enrollment: null, isReopen: false });
+        } else if (!confirmState.open && onClose) {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [studentId, confirmState.open, savingStatus, onClose]);
 
   if (!studentId) return null;
 
@@ -636,7 +652,7 @@ export default function StudentFeeLedgerModal({
                           <span>WhatsApp</span>
                         </a>
                       )}
-                      {summary.allFeesCompleted ? (
+                      {canMarkFeeComplete && (summary.allFeesCompleted ? (
                         <button
                           type="button"
                           className="btn sm"
@@ -654,7 +670,7 @@ export default function StudentFeeLedgerModal({
                         >
                           ✓ Mark Fee Complete
                         </button>
-                      )}
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -782,7 +798,7 @@ export default function StudentFeeLedgerModal({
                                 )}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                {enr.feeCompleted ? (
+                                {canMarkFeeComplete ? (enr.feeCompleted ? (
                                   <button
                                     type="button"
                                     className="btn sm"
@@ -800,7 +816,7 @@ export default function StudentFeeLedgerModal({
                                   >
                                     ✓ Mark Complete
                                   </button>
-                                )}
+                                )) : '–'}
                               </td>
                             </tr>
                           );

@@ -22,12 +22,14 @@ import {
   isPendingFU,
   fmtDay,
   fmtShort,
-  parseDate
+  parseDate,
+  dayDiff,
+  sod,
+  normalizeLeadSource
 } from '../utils/helpers';
 import { hasMenuAccess } from '../utils/permissions';
+import { getCachedRef, setCachedRef, clearCachedRef } from '../utils/refCache';
 
-let dashboardCache = null;
-let dashboardCacheTime = 0;
 const CACHE_TTL_MS = 60000;
 
 const NON_ACTIONABLE_ENQ = new Set([
@@ -48,8 +50,7 @@ function normalizeDashboardRecords(value) {
 }
 
 export function clearDashboardCache() {
-  dashboardCache = null;
-  dashboardCacheTime = 0;
+  clearCachedRef('dashboard_extras');
 }
 
 export default function DashboardPage({
@@ -73,14 +74,17 @@ export default function DashboardPage({
   onToast,
   onRecordPayment
 }) {
-  const [extraData, setExtraData] = useState({
+  const [extraData, setExtraData] = useState(() => getCachedRef('dashboard_extras', CACHE_TTL_MS)?.data || {
     expenses: [],
     attendance: [],
     studentAttendance: [],
     batches: [],
     tasks: [],
     courses: [],
-    calendarEvents: []
+    calendarEvents: [],
+    pendingAdmissions: [],
+    dueSummary: null,
+    absentAlerts: []
   });
   const [extraLoading, setExtraLoading] = useState(true);
   const [extraLoadError, setExtraLoadError] = useState('');
@@ -120,8 +124,9 @@ export default function DashboardPage({
 
   useEffect(() => {
     let isMounted = true;
-    if (dashboardCache && (Date.now() - dashboardCacheTime < CACHE_TTL_MS)) {
-      setExtraData(dashboardCache);
+    const cached = getCachedRef('dashboard_extras', CACHE_TTL_MS);
+    if (cached && cached.isFresh && refreshKey === 0) {
+      setExtraData(cached.data);
       setExtraLoading(false);
       return;
     }
@@ -131,9 +136,10 @@ export default function DashboardPage({
         if (isMounted) setExtraLoading(false);
         return;
       }
-      setExtraLoading(true);
+      if (!cached?.data) setExtraLoading(true);
       setExtraLoadError('');
       try {
+        const canSeeOnlineAdm = isAdmin || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries');
         const results = await Promise.allSettled([
           canSeeExpenses ? api.getExpenses() : Promise.resolve([]),
           hasMenuAccess(user, 'attendance') ? api.getAttendance({ date: todayStr }) : Promise.resolve([]),
@@ -141,7 +147,10 @@ export default function DashboardPage({
           canSeeBatches ? api.getBatches() : Promise.resolve([]),
           canSeeTasks ? api.getTasks() : Promise.resolve([]),
           api.getCourses(),
-          api.getCalendarEvents({ upcoming: true, limit: 6 })
+          api.getCalendarEvents({ upcoming: true, limit: 6 }),
+          canSeeOnlineAdm ? api.getOnlineAdmissions('Pending Approval') : Promise.resolve([]),
+          canSeePayments ? api.getDailyDueFeeReminders() : Promise.resolve(null),
+          canSeeStudentAttendance ? api.getStudentAbsentAlerts(5) : Promise.resolve(null)
         ]);
 
         const nextData = {
@@ -151,12 +160,16 @@ export default function DashboardPage({
           batches: results[3].status === 'fulfilled' ? normalizeDashboardRecords(results[3].value) : [],
           tasks: results[4].status === 'fulfilled' ? normalizeDashboardRecords(results[4].value) : [],
           courses: results[5].status === 'fulfilled' ? normalizeDashboardRecords(results[5].value) : [],
-          calendarEvents: results[6].status === 'fulfilled' ? normalizeDashboardRecords(results[6].value) : []
+          calendarEvents: results[6].status === 'fulfilled' ? normalizeDashboardRecords(results[6].value) : [],
+          pendingAdmissions: results[7].status === 'fulfilled' ? normalizeDashboardRecords(results[7].value) : [],
+          dueSummary: results[8].status === 'fulfilled' ? (results[8].value?.summary || null) : null,
+          absentAlerts: results[9].status === 'fulfilled' ? (results[9].value?.alerts || normalizeDashboardRecords(results[9].value)) : []
         };
 
         if (isMounted) {
-          dashboardCache = nextData;
-          dashboardCacheTime = Date.now();
+          setCachedRef('dashboard_extras', nextData);
+          if (nextData.courses.length) setCachedRef('courses', nextData.courses);
+          if (nextData.batches.length) setCachedRef('batches', nextData.batches);
           setExtraData(nextData);
         }
       } catch (err) {
@@ -168,7 +181,7 @@ export default function DashboardPage({
 
     fetchExtras();
     return () => { isMounted = false; };
-  }, [isAdmin, isStudent, canSeeExpenses, canSeeStudentAttendance, canSeeBatches, canSeeTasks, refreshKey, todayStr]);
+  }, [isAdmin, isStudent, canSeeExpenses, canSeePayments, canSeeStudentAttendance, canSeeBatches, canSeeTasks, refreshKey, todayStr, user]);
 
   const activeRange = useMemo(() => rangeOf(localRange, localFrom, localTo), [localRange, localFrom, localTo]);
 
@@ -224,27 +237,66 @@ export default function DashboardPage({
     return active;
   }, [extraData.batches, isTeacher, myNameLower, user]);
 
-  // Core KPIs
+  // Core KPIs + Business Insights
   const metrics = useMemo(() => {
     const totalCollected = filteredFees.reduce((s, f) => s + (Number(f.amount) || 0), 0);
     const totalExpenses = filteredExpenses.reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
     const netSurplus = totalCollected - totalExpenses;
+
+    // Month-over-month fee comparison (IST calendar month)
+    const curYm = todayStr.slice(0, 7);
+    const curMonthRange = rangeOf('month');
+    const prevMonthRange = rangeOf('lastmonth');
+    const thisMonthFeesTotal = fees.reduce((s, f) => {
+      const d = parseDate(f.paymentDate || f.payment_date || f.createdAt || f.created_at);
+      if (!d || !curMonthRange.start || !curMonthRange.end) return s;
+      return (d >= curMonthRange.start && d < curMonthRange.end) ? s + (Number(f.amount) || 0) : s;
+    }, 0);
+    const prevMonthFeesTotal = fees.reduce((s, f) => {
+      const d = parseDate(f.paymentDate || f.payment_date || f.createdAt || f.created_at);
+      if (!d || !prevMonthRange.start || !prevMonthRange.end) return s;
+      return (d >= prevMonthRange.start && d < prevMonthRange.end) ? s + (Number(f.amount) || 0) : s;
+    }, 0);
+    const momDeltaPct = prevMonthFeesTotal > 0
+      ? Math.round(((thisMonthFeesTotal - prevMonthFeesTotal) / prevMonthFeesTotal) * 100)
+      : (thisMonthFeesTotal > 0 ? 100 : 0);
+
+    const thisMonthExpensesTotal = extraData.expenses.reduce((s, ex) => {
+      const d = parseDate(ex.expense_date || ex.date || ex.created_at);
+      if (!d || !curMonthRange.start || !curMonthRange.end) return s;
+      return (d >= curMonthRange.start && d < curMonthRange.end) ? s + (Number(ex.amount) || 0) : s;
+    }, 0);
 
     const totalEnq = filteredEnquiries.length;
     const confirmedEnq = filteredEnquiries.filter(e => {
       const st = String(e.status || '').trim().toLowerCase();
       return st === 'confirmed' || st === 'admission confirmed';
     }).length;
+    const activePipelineEnq = enquiries.filter(e => !NON_ACTIONABLE_ENQ.has(String(e.status || '').trim().toLowerCase())).length;
     const conversionRate = totalEnq > 0 ? Math.round((confirmedEnq / totalEnq) * 100) : 0;
 
-    const priorityFollowUps = enquiries.filter(e =>
-      isPendingFU(e) && !NON_ACTIONABLE_ENQ.has(String(e.status || '').trim().toLowerCase())
-    ).length;
+    const todaySod = sod(new Date());
+    let overdueFollowUpsCount = 0;
+    let followUpsTodayCount = 0;
+    const todaysFollowUpsList = [];
+    enquiries.forEach(e => {
+      if (!isPendingFU(e) || NON_ACTIONABLE_ENQ.has(String(e.status || '').trim().toLowerCase())) return;
+      const d = parseDate(e.followUpDate);
+      if (!d || d.getFullYear() < 2020) return;
+      const diff = dayDiff(todaySod, d);
+      if (diff < 0) overdueFollowUpsCount++;
+      else if (diff === 0) {
+        followUpsTodayCount++;
+        todaysFollowUpsList.push(e);
+      }
+    });
+    const priorityFollowUps = overdueFollowUpsCount + followUpsTodayCount;
 
     const activeEnr = filteredEnrollments.filter(e => String(e.status || 'Active').trim().toLowerCase() === 'active').length;
     const completedEnr = filteredEnrollments.filter(e => String(e.status || '').trim().toLowerCase() === 'completed').length;
     const droppedEnr = filteredEnrollments.filter(e => String(e.status || '').trim().toLowerCase() === 'dropped').length;
     const activeStu = students.filter(s => String(s.status || 'Active').trim().toLowerCase() === 'active').length;
+    const newAdmissionsMonth = enrollments.filter(e => String(e.doa || e.createdAt || '').slice(0, 7) === curYm).length;
 
     const todayStuAtt = extraData.studentAttendance.filter(a => String(a.date || '').slice(0, 10) === todayStr);
     const stuPresentToday = todayStuAtt.filter(a => a.status === 'Present').length;
@@ -253,41 +305,100 @@ export default function DashboardPage({
     const todayStaffAtt = extraData.attendance.filter(a => String(a.date || '').slice(0, 10) === todayStr);
     const staffPresentToday = todayStaffAtt.filter(a => a.status === 'Present' || a.clock_in).length;
 
-    const pendingTasks = extraData.tasks.filter(t => String(t.status || '').toLowerCase() !== 'completed').length;
+    const pendingTasksList = extraData.tasks.filter(t => String(t.status || '').toLowerCase() !== 'completed');
+    const pendingTasks = pendingTasksList.length;
+
+    const feeDueTodayCount = Number(extraData.dueSummary?.dueTodayCount || 0);
+    const feeOverdueCount = Number(extraData.dueSummary?.overdueCount || 0);
+    const pendingOnlineAdmissionsCount = (extraData.pendingAdmissions || []).length;
+    const absent5DayCount = (extraData.absentAlerts || []).length;
 
     return {
       totalCollected,
       totalExpenses,
       netSurplus,
+      thisMonthFeesTotal,
+      prevMonthFeesTotal,
+      momDeltaPct,
+      thisMonthExpensesTotal,
+      monthNetCashflow: thisMonthFeesTotal - thisMonthExpensesTotal,
       totalEnq,
       confirmedEnq,
+      activePipelineEnq,
       conversionRate,
       priorityFollowUps,
+      overdueFollowUpsCount,
+      followUpsTodayCount,
+      todaysFollowUpsList,
       activeEnr,
       completedEnr,
       droppedEnr,
       activeStu,
+      newAdmissionsMonth,
       stuPresentToday,
       stuAbsentToday,
       staffPresentToday,
-      pendingTasks
+      pendingTasks,
+      pendingTasksList,
+      feeDueTodayCount,
+      feeOverdueCount,
+      outstandingFeeDueCount: feeDueTodayCount + feeOverdueCount,
+      pendingOnlineAdmissionsCount,
+      absent5DayCount
     };
-  }, [filteredFees, filteredExpenses, filteredEnquiries, enquiries, filteredEnrollments, students, extraData, todayStr]);
+  }, [filteredFees, filteredExpenses, filteredEnquiries, enquiries, filteredEnrollments, enrollments, fees, students, extraData, todayStr]);
 
-  // Top Courses Chart (Active Enrollments)
+  // Course Demand & Status Breakdown
   const topCoursesData = useMemo(() => {
     const map = {};
-    filteredEnrollments
-      .filter(e => String(e.status || 'Active').trim().toLowerCase() === 'active')
-      .forEach(e => {
-        const c = String(e.course || 'Other').replace(/\s*\([^)]*\)/, '').trim();
-        map[c] = (map[c] || 0) + 1;
-      });
-    return Object.entries(map)
-      .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => b.count - a.count)
+    filteredEnrollments.forEach(e => {
+      const c = String(e.course || 'Other').replace(/\s*\([^)]*\)/, '').trim();
+      if (!map[c]) map[c] = { name: c, Active: 0, Completed: 0, Dropped: 0, count: 0 };
+      const st = String(e.status || 'Active').trim().toLowerCase();
+      if (st === 'completed') map[c].Completed += 1;
+      else if (st === 'dropped') map[c].Dropped += 1;
+      else {
+        map[c].Active += 1;
+        map[c].count += 1;
+      }
+    });
+    return Object.values(map)
+      .sort((a, b) => (b.Active + b.Completed + b.Dropped) - (a.Active + a.Completed + a.Dropped))
       .slice(0, 8);
   }, [filteredEnrollments]);
+
+  // Lead Source & Conversion Breakdown
+  const leadSourceConversionData = useMemo(() => {
+    if (!canSeeEnquiries) return [];
+    const map = {};
+    filteredEnquiries.forEach(e => {
+      const src = normalizeLeadSource(e.source) || 'Others';
+      if (!map[src]) map[src] = { source: src, leads: 0, confirmed: 0 };
+      map[src].leads += 1;
+      const st = String(e.status || '').trim().toLowerCase();
+      if (st === 'confirmed' || st === 'admission confirmed') {
+        map[src].confirmed += 1;
+      }
+    });
+    return Object.values(map)
+      .map(row => ({
+        ...row,
+        convPct: row.leads > 0 ? Math.round((row.confirmed / row.leads) * 100) : 0
+      }))
+      .sort((a, b) => b.leads - a.leads);
+  }, [canSeeEnquiries, filteredEnquiries]);
+
+  // Faculty & Batch Utilization Summary
+  const facultyUtilizationData = useMemo(() => {
+    const map = {};
+    visibleBatches.forEach(b => {
+      const fac = String(b.instructor_name || 'Unassigned').trim();
+      if (!map[fac]) map[fac] = { name: fac, batches: 0, activeStudents: 0 };
+      map[fac].batches += 1;
+      map[fac].activeStudents += Number(b.student_count || 0);
+    });
+    return Object.values(map).sort((a, b) => b.activeStudents - a.activeStudents);
+  }, [visibleBatches]);
 
   // Monthly Revenue vs Expenses Chart (Admin only)
   const financeChartData = useMemo(() => {
@@ -415,47 +526,87 @@ export default function DashboardPage({
       {canSeeStudentAttendance && <AbsentAlertsPanel onToast={onToast} minDays={5} />}
       {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} />}
 
-      {/* 3. ROLE-BASED KPI CARDS */}
+      {/* 3. EXECUTIVE KPI ROW (CLICKABLE CARDS) */}
       <div className="dash-kpi-grid-v2">
+        {(canSeeStudents || isTeacher) && (
+          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate(isTeacher ? 'student-attendance' : 'students')} style={{ borderTop: '3px solid #8b5cf6', cursor: 'pointer' }}>
+            <div className="dash-kpi-label">Active Students &amp; Seats</div>
+            <div className="dash-kpi-value" style={{ color: '#6d28d9' }}>
+              {metrics.activeStu}{' '}
+              <span style={{ fontSize: '0.86rem', fontWeight: 600, color: '#64748b' }}>
+                ({metrics.activeEnr} active courses)
+              </span>
+            </div>
+            <div className="dash-kpi-sub">
+              +{metrics.newAdmissionsMonth} this month &bull; {metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped
+            </div>
+          </div>
+        )}
+
         {canSeePayments && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('payments')} style={{ borderTop: '3px solid #10b981', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Fee Collected</div>
-            <div className="dash-kpi-value" style={{ color: '#047857' }}>₹{Math.round(metrics.totalCollected).toLocaleString('en-IN')}</div>
-            <div className="dash-kpi-sub">{filteredFees.length} payment receipt(s) in range</div>
+            <div className="dash-kpi-label">Monthly Fee Collection</div>
+            <div className="dash-kpi-value" style={{ color: '#047857' }}>
+              ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')}
+              <span style={{
+                marginLeft: '8px',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: '999px',
+                background: metrics.momDeltaPct >= 0 ? '#dcfce7' : '#fee2e2',
+                color: metrics.momDeltaPct >= 0 ? '#15803d' : '#b91c1c'
+              }}>
+                {metrics.momDeltaPct >= 0 ? `+${metrics.momDeltaPct}%` : `${metrics.momDeltaPct}%`} vs prev mo
+              </span>
+            </div>
+            <div className="dash-kpi-sub">
+              {filteredFees.length} receipt(s) &bull; {metrics.outstandingFeeDueCount} fee due ({metrics.feeDueTodayCount} today)
+            </div>
           </div>
         )}
 
         {isAdmin && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('expenses')} style={{ borderTop: '3px solid #ef4444', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Expenses &amp; Net Surplus</div>
-            <div className="dash-kpi-value" style={{ color: metrics.netSurplus >= 0 ? '#0f172a' : '#b91c1c' }}>
-              ₹{Math.round(metrics.netSurplus).toLocaleString('en-IN')}
+            <div className="dash-kpi-label">Net Cashflow (This Month)</div>
+            <div className="dash-kpi-value" style={{ color: (localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus) >= 0 ? '#0f172a' : '#b91c1c' }}>
+              ₹{Math.round(localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus).toLocaleString('en-IN')}
             </div>
-            <div className="dash-kpi-sub">Expenses: ₹{Math.round(metrics.totalExpenses).toLocaleString('en-IN')}</div>
+            <div className="dash-kpi-sub">
+              Income ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')} &minus; Expenses ₹{Math.round(localRange === 'month' ? metrics.thisMonthExpensesTotal : metrics.totalExpenses).toLocaleString('en-IN')}
+            </div>
           </div>
         )}
 
         {canSeeEnquiries && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('table')} style={{ borderTop: '3px solid #2563eb', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Admissions Funnel</div>
-            <div className="dash-kpi-value" style={{ color: '#1d4ed8' }}>{metrics.totalEnq} <span style={{ fontSize: '0.9rem', fontWeight: 600, color: '#047857' }}>({metrics.conversionRate}% conv)</span></div>
-            <div className="dash-kpi-sub">{metrics.confirmedEnq} confirmed &bull; {metrics.priorityFollowUps} pending follow-ups</div>
+            <div className="dash-kpi-label">Enquiry Conversion Funnel</div>
+            <div className="dash-kpi-value" style={{ color: '#1d4ed8' }}>
+              {metrics.totalEnq}{' '}
+              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#047857' }}>({metrics.conversionRate}% conv)</span>
+            </div>
+            <div className="dash-kpi-sub">
+              {metrics.activePipelineEnq} active pipeline &bull; {metrics.overdueFollowUpsCount} overdue follow-ups
+            </div>
           </div>
         )}
 
-        {(canSeeStudents || isTeacher) && (
-          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate(isTeacher ? 'student-attendance' : 'students')} style={{ borderTop: '3px solid #8b5cf6', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Active Students &amp; Enrollments</div>
-            <div className="dash-kpi-value" style={{ color: '#6d28d9' }}>{metrics.activeStu} <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#64748b' }}>({metrics.activeEnr} active courses)</span></div>
-            <div className="dash-kpi-sub">{metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped</div>
-          </div>
-        )}
-
-        {canSeeStudentAttendance && (
-          <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('student-attendance')} style={{ borderTop: '3px solid #f59e0b', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Today&apos;s Student Attendance</div>
-            <div className="dash-kpi-value" style={{ color: '#b45309' }}>{metrics.stuPresentToday} Present</div>
-            <div className="dash-kpi-sub">{metrics.stuAbsentToday} Absent today &bull; Tap to mark batch</div>
+        {(isAdmin || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries') || canSeeStudentAttendance) && (
+          <div
+            className="card dash-kpi-card"
+            onClick={() => onNavigate && onNavigate(metrics.pendingOnlineAdmissionsCount > 0 ? 'online-admissions' : 'student-attendance')}
+            style={{ borderTop: '3px solid #f59e0b', cursor: 'pointer' }}
+          >
+            <div className="dash-kpi-label">Admissions &amp; 5-Day Absent Alerts</div>
+            <div className="dash-kpi-value" style={{ color: '#b45309', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'baseline' }}>
+              <span>{metrics.pendingOnlineAdmissionsCount} Online</span>
+              <span style={{ fontSize: '0.92rem', color: metrics.absent5DayCount > 0 ? '#b91c1c' : '#64748b' }}>
+                &bull; {metrics.absent5DayCount} Absent 5d+
+              </span>
+            </div>
+            <div className="dash-kpi-sub">
+              {metrics.stuPresentToday} Present today &bull; Tap to review
+            </div>
           </div>
         )}
 
@@ -468,13 +619,13 @@ export default function DashboardPage({
         )}
       </div>
 
-      {/* 4. VISUAL INSIGHTS (ADMIN: FINANCE + COURSES | COUNSELOR/TEACHER: COURSES + BATCHES) */}
+      {/* 4. ACTIONABLE CHARTS & INSIGHTS GRID */}
       <div className="dash-charts-grid-v2">
         {isAdmin && financeChartData.length > 0 && (
           <div className="card" style={{ padding: '16px 18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
               <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>6-Month Fee Collection vs Expenses</b>
-              <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Admin Only</span>
+              <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Financial Health</span>
             </div>
             <div style={{ width: '100%', height: '240px' }}>
               <ResponsiveContainer width="100%" height="100%">
@@ -494,19 +645,56 @@ export default function DashboardPage({
         {topCoursesData.length > 0 && (
           <div className="card" style={{ padding: '16px 18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-              <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Active Students by Top Courses</b>
-              <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Active Enrollments</span>
+              <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Course Demand &amp; Status Breakdown</b>
+              <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Active / Completed / Dropped</span>
             </div>
             <div style={{ width: '100%', height: '240px' }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={topCoursesData} layout="vertical" margin={{ left: 10 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                   <XAxis type="number" tick={{ fontSize: 11 }} />
-                  <YAxis dataKey="name" type="category" width={90} tick={{ fontSize: 11 }} />
+                  <YAxis dataKey="name" type="category" width={92} tick={{ fontSize: 11 }} />
                   <Tooltip />
-                  <Bar dataKey="count" name="Active Students" fill="#2563eb" radius={[0, 4, 4, 0]} />
+                  <Bar dataKey="Active" stackId="a" fill="#2563eb" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="Completed" stackId="a" fill="#10b981" radius={[0, 0, 0, 0]} />
+                  <Bar dataKey="Dropped" stackId="a" fill="#f97316" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+
+        {canSeeEnquiries && leadSourceConversionData.length > 0 && (
+          <div className="card" style={{ padding: '16px 18px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Lead Source &amp; Conversion</b>
+              <button type="button" className="btn sm" onClick={() => onNavigate && onNavigate('table')}>View Leads</button>
+            </div>
+            <div className="tbl-scroll" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+              <table className="table" style={{ width: '100%', fontSize: '0.82rem', margin: 0 }}>
+                <thead>
+                  <tr>
+                    <th>Channel</th>
+                    <th style={{ textAlign: 'right' }}>Leads</th>
+                    <th style={{ textAlign: 'right' }}>Confirmed</th>
+                    <th style={{ textAlign: 'right' }}>Conv %</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {leadSourceConversionData.map(row => (
+                    <tr key={row.source}>
+                      <td style={{ fontWeight: 700 }}>{row.source}</td>
+                      <td style={{ textAlign: 'right' }}>{row.leads}</td>
+                      <td style={{ textAlign: 'right', color: '#047857', fontWeight: 700 }}>{row.confirmed}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <span className="pill" style={{ background: row.convPct >= 25 ? '#dcfce7' : '#f1f5f9', color: row.convPct >= 25 ? '#15803d' : '#475569' }}>
+                          {row.convPct}%
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         )}
@@ -528,17 +716,76 @@ export default function DashboardPage({
         )}
       </div>
 
-      {/* 5. ACTIVE BATCHES & UPCOMING EVENTS ROW */}
+      {/* 4b. TODAY'S ACTION CENTER */}
+      <div className="card" style={{ padding: '16px 18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+          <b style={{ fontSize: '0.98rem', color: '#0f172a' }}>Today&apos;s Action Center</b>
+          <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Urgent daily items across Finance, Admissions, Attendance &amp; Tasks</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+          {canSeePayments && (
+            <div
+              onClick={() => onNavigate && onNavigate('payments')}
+              style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #bbf7d0', background: '#f0fdf4', cursor: 'pointer' }}
+            >
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#166534', textTransform: 'uppercase' }}>Fee Due Today</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#15803d', marginTop: '4px' }}>{metrics.feeDueTodayCount}</div>
+              <div style={{ fontSize: '0.77rem', color: '#166534', marginTop: '2px' }}>{metrics.feeOverdueCount} overdue reminders pending</div>
+            </div>
+          )}
+          {canSeeEnquiries && (
+            <div
+              onClick={() => onNavigate && onNavigate('table')}
+              style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #fde68a', background: '#fffbeb', cursor: 'pointer' }}
+            >
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#92400e', textTransform: 'uppercase' }}>Today&apos;s Follow-ups</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#b45309', marginTop: '4px' }}>{metrics.followUpsTodayCount}</div>
+              <div style={{ fontSize: '0.77rem', color: '#92400e', marginTop: '2px' }}>{metrics.overdueFollowUpsCount} overdue in pipeline</div>
+            </div>
+          )}
+          {canSeeStudentAttendance && (
+            <div
+              onClick={() => onNavigate && onNavigate('student-attendance')}
+              style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #fecaca', background: '#fef2f2', cursor: 'pointer' }}
+            >
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#991b1b', textTransform: 'uppercase' }}>5-Day Absent Students</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#b91c1c', marginTop: '4px' }}>{metrics.absent5DayCount}</div>
+              <div style={{ fontSize: '0.77rem', color: '#991b1b', marginTop: '2px' }}>Needs attendance follow-up call</div>
+            </div>
+          )}
+          {canSeeTasks && (
+            <div
+              onClick={() => onNavigate && onNavigate('tasks')}
+              style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #bfdbfe', background: '#eff6ff', cursor: 'pointer' }}
+            >
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1e40af', textTransform: 'uppercase' }}>Pending Tasks</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#1d4ed8', marginTop: '4px' }}>{metrics.pendingTasks}</div>
+              <div style={{ fontSize: '0.77rem', color: '#1e40af', marginTop: '2px' }}>Tap to review assigned staff tasks</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 5. FACULTY & BATCH UTILIZATION + UPCOMING EVENTS ROW */}
       <div className="dash-charts-grid-v2">
         {canSeeBatches && (
           <div className="card" style={{ padding: '16px 18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
               <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>
-                {isTeacher ? 'My Active Batches' : `Active Institute Batches (${visibleBatches.length})`}
+                {isTeacher ? 'My Active Batches' : `Faculty & Batch Utilization (${visibleBatches.length})`}
               </b>
               <button type="button" className="btn sm" onClick={() => onNavigate && onNavigate('batches')}>View All</button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '250px', overflowY: 'auto' }}>
+            {facultyUtilizationData.length > 0 && !isTeacher && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                {facultyUtilizationData.map(f => (
+                  <span key={f.name} className="pill" style={{ background: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', fontSize: '0.75rem' }}>
+                    <strong>{f.name}:</strong>&nbsp;{f.activeStudents} active ({f.batches} batch{f.batches === 1 ? '' : 'es'})
+                  </span>
+                ))}
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '220px', overflowY: 'auto' }}>
               {visibleBatches.length === 0 ? (
                 <div style={{ color: '#64748b', fontSize: '0.85rem' }}>No active batches found.</div>
               ) : visibleBatches.slice(0, 8).map(b => (

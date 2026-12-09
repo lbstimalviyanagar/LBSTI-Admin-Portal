@@ -251,6 +251,7 @@ function getAdminAdmissionDetail($pdo, $id) {
 function approveAdminAdmission($pdo, $id, $user) {
     date_default_timezone_set('Asia/Kolkata');
     ensureAdmissionApplicationsTable($pdo);
+    require_once __DIR__ . '/../helpers/StudentIdentity.php';
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureStudentExtendedColumns($pdo);
