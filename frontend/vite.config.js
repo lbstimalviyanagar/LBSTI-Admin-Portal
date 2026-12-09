@@ -11,6 +11,7 @@ export default defineConfig(({ mode }) => {
     }
   }
   return {
+    base: './',
     plugins: [react()],
     server: { port: 5173, proxy: { '/api': { target: 'http://localhost:5000', changeOrigin: true } } },
     build: {
@@ -20,7 +21,6 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) return 'vendor';
-            if (id.includes('/components/Charts/')) return 'charts';
           },
         },
       },

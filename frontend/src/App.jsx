@@ -1,15 +1,31 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Sidebar from './components/Sidebar';
 import Topbar from './components/Topbar';
 import MobileBottomNav from './components/MobileBottomNav';
+import DashboardPage, { clearDashboardCache } from './pages/DashboardPage';
+import NewEnquiryPage from './pages/NewEnquiryPage';
+import EnquiriesPage from './pages/EnquiriesPage';
+import PaymentsPage from './pages/PaymentsPage';
+import ExpensesPage from './pages/ExpensesPage';
+import StudentsPage from './pages/StudentsPage';
 import LoginPage from './pages/LoginPage';
+import UserManagementPage from './pages/UserManagementPage';
+import AttendancePage from './pages/AttendancePage';
+import CourseContentPage from './pages/CourseContentPage';
+import StudentAttendancePage from './pages/StudentAttendancePage';
+import SocialPlannerPage from './pages/SocialPlannerPage';
+import BlogManagerPage from './pages/BlogManagerPage';
+import CalendarPage from './pages/CalendarPage';
+import StudentPortalPage from './pages/StudentPortalPage';
+import TasksPage from './pages/TasksPage';
+import BatchesPage from './pages/BatchesPage';
+import OnlineAdmissionsPage from './pages/OnlineAdmissionsPage';
 import EditLeadModal from './components/EditLeadModal';
 import ConfirmDialog from './components/ConfirmDialog';
 import SectionErrorBoundary from './components/SectionErrorBoundary';
 import DailyReminder from './components/DailyReminder';
 import DateRangeFilter from './components/DateRangeFilter';
 import ToastContainer from './components/ToastContainer';
-import PageSkeleton from './components/PageSkeleton';
 import GlobalQuickSearch from './components/GlobalQuickSearch';
 import StudentFeeLedgerModal from './components/StudentFeeLedgerModal';
 import Icon from './components/Icons';
@@ -29,24 +45,6 @@ import {
   isPendingFU
 } from './utils/helpers';
 import { hasMenuAccess, getDefaultTabForUser } from './utils/permissions';
-
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
-const NewEnquiryPage = lazy(() => import('./pages/NewEnquiryPage'));
-const EnquiriesPage = lazy(() => import('./pages/EnquiriesPage'));
-const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
-const ExpensesPage = lazy(() => import('./pages/ExpensesPage'));
-const StudentsPage = lazy(() => import('./pages/StudentsPage'));
-const UserManagementPage = lazy(() => import('./pages/UserManagementPage'));
-const AttendancePage = lazy(() => import('./pages/AttendancePage'));
-const CourseContentPage = lazy(() => import('./pages/CourseContentPage'));
-const StudentAttendancePage = lazy(() => import('./pages/StudentAttendancePage'));
-const SocialPlannerPage = lazy(() => import('./pages/SocialPlannerPage'));
-const BlogManagerPage = lazy(() => import('./pages/BlogManagerPage'));
-const CalendarPage = lazy(() => import('./pages/CalendarPage'));
-const StudentPortalPage = lazy(() => import('./pages/StudentPortalPage'));
-const TasksPage = lazy(() => import('./pages/TasksPage'));
-const BatchesPage = lazy(() => import('./pages/BatchesPage'));
-const OnlineAdmissionsPage = lazy(() => import('./pages/OnlineAdmissionsPage'));
 
 const VALID_TABS = [
   'dashboard',
@@ -87,6 +85,18 @@ export default function App() {
   const [paymentPrefill, setPaymentPrefill] = useState(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [quickLedgerTarget, setQuickLedgerTarget] = useState(null);
+
+  // Modals & Dialogs (declared before keyboard/effect hooks to avoid TDZ errors)
+  const [editLeadId, setEditLeadId] = useState(null);
+  const [confirmDialogState, setConfirmDialogState] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    confirmText: 'Confirm',
+    danger: false,
+    success: false,
+    onConfirm: () => {}
+  });
 
   const initialExplicitHashRef = useRef((() => {
     try {
@@ -250,18 +260,6 @@ export default function App() {
     size: 10
   });
 
-  // Modals & Dialogs
-  const [editLeadId, setEditLeadId] = useState(null);
-  const [confirmDialogState, setConfirmDialogState] = useState({
-    isOpen: false,
-    title: '',
-    message: '',
-    confirmText: 'Confirm',
-    danger: false,
-    success: false,
-    onConfirm: () => {}
-  });
-
   const dataLoadedRef = useRef(false);
 
   // Fetch initial data
@@ -363,6 +361,7 @@ export default function App() {
   }, [logout, userRole, user]);
 
   const refreshDashboard = useCallback(() => {
+    clearDashboardCache();
     clearCachedRef();
     setDashboardRefreshKey(value => value + 1);
     return loadData(false);
@@ -379,6 +378,7 @@ export default function App() {
   const handleLogout = () => {
     dataLoadedRef.current = false;
     roleLandedUserRef.current = null;
+    clearDashboardCache();
     clearCachedRef();
     logout();
     setEnquiries([]);
@@ -812,7 +812,6 @@ export default function App() {
             key={tab}
             onRetry={refreshDashboard}
           >
-          <Suspense fallback={<PageSkeleton />}>
           {tab === 'dashboard' && (userRole === 'student' ? (
             <StudentPortalPage />
           ) : (
@@ -993,7 +992,6 @@ export default function App() {
               }}
             />
           )}
-          </Suspense>
           </SectionErrorBoundary>
         </div>
 
