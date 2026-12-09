@@ -373,17 +373,21 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif (strpos($route, 'fees') === 0) {
     require 'controllers/FeeController.php';
     $user = requireAuth($authSecret);
-    requireMenuPermission($user, 'payments', $pdo);
-    
-    $parts = explode('/', $route);
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    
-    if ($method === 'GET' && $id === 'due-reminders') getDailyDueFeeReminders($pdo);
-    elseif ($method === 'POST' && $id === 'send-reminder') sendFeeReminderNotification($pdo, is_array($body) ? $body : []);
-    elseif ($method === 'GET') getFees($pdo, $id);
-    elseif ($method === 'POST') createFee($pdo, $body, $user);
-    elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
-    elseif ($method === 'DELETE') deleteFee($pdo, $id);
+
+    if ($method === 'POST' && $id === 'mark-complete') {
+        requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
+        markFeeComplete($pdo, is_array($body) ? $body : [], $user);
+    } else {
+        requireMenuPermission($user, 'payments', $pdo);
+        if ($method === 'GET' && $id === 'due-reminders') getDailyDueFeeReminders($pdo);
+        elseif ($method === 'POST' && $id === 'send-reminder') sendFeeReminderNotification($pdo, is_array($body) ? $body : []);
+        elseif ($method === 'GET') getFees($pdo, $id);
+        elseif ($method === 'POST') createFee($pdo, $body, $user);
+        elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
+        elseif ($method === 'DELETE') deleteFee($pdo, $id);
+    }
 } elseif (strpos($route, 'receipts') === 0) {
     require 'controllers/ReceiptController.php';
     $user = requireAuth($authSecret);
@@ -450,36 +454,41 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif (strpos($route, "students") === 0) {
     require "controllers/StudentController.php";
     $user = requireAuth($authSecret);
-    requireMenuPermission($user, 'students', $pdo);
     $parts = array_values(array_filter(explode("/", trim($route, "/")), 'strlen'));
     $id = isset($parts[1]) ? $parts[1] : null;
-    if ($id === "import-csv" && $method === "POST") {
-        if (strtolower($user['role'] ?? '') !== 'admin') {
-            http_response_code(403);
-            echo json_encode(["message" => "Only administrators can import student CSV data."]);
-        } else {
-            require "controllers/CsvImportController.php";
-            $sub = $parts[2] ?? 'preview';
-            if ($sub === "commit") {
-                commitCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+    if ($id !== null && ($parts[2] ?? null) === "fee-ledger" && $method === "GET") {
+        requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
+        getStudentFeeLedger($pdo, $id);
+    } else {
+        requireMenuPermission($user, 'students', $pdo);
+        if ($id === "import-csv" && $method === "POST") {
+            if (strtolower($user['role'] ?? '') !== 'admin') {
+                http_response_code(403);
+                echo json_encode(["message" => "Only administrators can import student CSV data."]);
             } else {
-                previewCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+                require "controllers/CsvImportController.php";
+                $sub = $parts[2] ?? 'preview';
+                if ($sub === "commit") {
+                    commitCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+                } else {
+                    previewCsvStudentImport($pdo, is_array($body) ? $body : [], $user);
+                }
             }
         }
-    }
-    elseif ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
-    elseif (count($parts) === 3 && $parts[2] === "batch-assignment" && ($method === "PUT" || $method === "PATCH")) {
-        if (strtolower($user['role'] ?? '') !== 'admin') {
-            http_response_code(403);
-            echo json_encode(["message" => "Only administrators can change student batch assignments."]);
-        } else {
-            updateStudentBatchAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+        elseif ($id === "bulk" && $method === "POST") bulkCreateStudents($pdo, $body);
+        elseif (count($parts) === 3 && $parts[2] === "batch-assignment" && ($method === "PUT" || $method === "PATCH")) {
+            if (strtolower($user['role'] ?? '') !== 'admin') {
+                http_response_code(403);
+                echo json_encode(["message" => "Only administrators can change student batch assignments."]);
+            } else {
+                updateStudentBatchAssignment($pdo, $id, is_array($body) ? $body : [], $user);
+            }
         }
+        elseif ($method === "GET") getStudents($pdo);
+        elseif ($method === "POST") createStudent($pdo, $body);
+        elseif ($method === "PUT" || $method === "PATCH") updateStudent($pdo, $id, $body);
+        elseif ($method === "DELETE") deleteStudent($pdo, $id);
     }
-    elseif ($method === "GET") getStudents($pdo);
-    elseif ($method === "POST") createStudent($pdo, $body);
-    elseif ($method === "PUT" || $method === "PATCH") updateStudent($pdo, $id, $body);
-    elseif ($method === "DELETE") deleteStudent($pdo, $id);
 } elseif (strpos($route, "enrollments") === 0) {
     require "controllers/EnrollmentController.php";
     $user = requireAuth($authSecret);

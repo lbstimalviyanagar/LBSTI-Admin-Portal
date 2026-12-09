@@ -22,6 +22,7 @@ import {
 } from '../utils/helpers';
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
+import StudentFeeLedgerModal from './StudentFeeLedgerModal';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
 
@@ -241,9 +242,12 @@ export default function PaymentsSection({
   onUpdatePayment,
   onDeletePayment,
   onRefresh,
-  onToast
+  onToast,
+  paymentPrefill = null,
+  onClearPaymentPrefill = null
 }) {
   const [feeTab, setFeeTab] = useState('dashboard');
+  const [ledgerTarget, setLedgerTarget] = useState(null);
   
   // Date Range Filter state (preset options: all, today, yesterday, week, month, lastmonth, custom)
   const [dateRangeKind, setDateRangeKind] = useState('today');
@@ -592,6 +596,29 @@ export default function PaymentsSection({
     }
     setFeeTab('payment');
   };
+
+  const handleOpenRecordPaymentFromLedger = useCallback((payload) => {
+    const targetStu = payload?.student || payload;
+    if (!targetStu) return;
+    const matched = (students || []).find(s =>
+      (targetStu.studentId && String(s.studentId) === String(targetStu.studentId)) ||
+      (targetStu.id && String(s.id) === String(targetStu.id))
+    );
+    const baseStudent = matched || targetStu;
+    const enrichedStudent = Array.isArray(payload?.enrollments) && payload.enrollments.length > 0 && !baseStudent.enrolledCourses
+      ? { ...baseStudent, enrolledCourses: payload.enrollments }
+      : baseStudent;
+    setLedgerTarget(null);
+    setShowDuesModal(false);
+    handleSelectStudent(enrichedStudent);
+    setFeeTab('payment');
+  }, [students, handleSelectStudent]);
+
+  useEffect(() => {
+    if (!paymentPrefill) return;
+    handleOpenRecordPaymentFromLedger(paymentPrefill);
+    if (onClearPaymentPrefill) onClearPaymentPrefill();
+  }, [paymentPrefill, handleOpenRecordPaymentFromLedger, onClearPaymentPrefill]);
 
   const handleStartEditPayment = (fee) => {
     setEditingPayment(fee);
@@ -1432,6 +1459,8 @@ export default function PaymentsSection({
       return {
         id: f.id,
         receiptNo,
+        studentId: f.studentId || student.studentId || '',
+        enquiryId: f.enquiryId || student.id || null,
         studentName,
         studentPhone: student.phone || f.studentPhone || f.phone || '',
         date: dateStr,
@@ -1572,7 +1601,12 @@ export default function PaymentsSection({
       {/* Sub Tabs Container */}
       {feeTab === 'dashboard' && (
         <div style={{ marginBottom: '16px' }}>
-          <DailyFeeDuePanel onToast={onToast} compact={false} />
+          <DailyFeeDuePanel
+            onToast={onToast}
+            compact={false}
+            onRecordPayment={handleOpenRecordPaymentFromLedger}
+            onRefresh={handleRefresh}
+          />
         </div>
       )}
 
@@ -1808,8 +1842,33 @@ export default function PaymentsSection({
                         </span>
                       </td>
                       <td data-label="Student Name" data-card-primary>
-                        <div style={{ fontWeight: 700, color: '#0f172a' }}>{tx.studentName}</div>
-                        {tx.studentPhone && <small style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>{tx.studentPhone}</small>}
+                        {(tx.studentId || tx.enquiryId) ? (
+                          <button
+                            type="button"
+                            className="student-ledger-link"
+                            onClick={() => setLedgerTarget({
+                              studentId: tx.studentId || tx.enquiryId,
+                              initialStudent: { studentId: tx.studentId, name: tx.studentName, phone: tx.studentPhone, course: tx.course }
+                            })}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              padding: 0,
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              fontWeight: 700,
+                              color: '#1d4ed8',
+                              fontSize: 'inherit',
+                              fontFamily: 'inherit'
+                            }}
+                            title="View Student Fee Ledger & Profile"
+                          >
+                            {tx.studentName}
+                          </button>
+                        ) : (
+                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{tx.studentName}</div>
+                        )}
+                        {tx.studentPhone && <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.78rem' }}>{tx.studentPhone}</small>}
                       </td>
                       <td data-label="Date">{tx.date}</td>
                       <td data-label="Course">
@@ -2825,10 +2884,41 @@ export default function PaymentsSection({
                     displayedHistoryFees.map((f) => {
                       const linkedStudent = findFeeStudent(f);
                       const studentId = f.studentId || linkedStudent.studentId || '';
+                      const ledgerLookupId = studentId || linkedStudent.id || f.enquiryId || '';
                       return (
                       <tr key={f.id}>
                         <td data-label="Student" data-card-primary>
-                          <b>{f.studentName || "Student"}</b>
+                          {ledgerLookupId ? (
+                            <button
+                              type="button"
+                              className="student-ledger-link"
+                              onClick={() => setLedgerTarget({
+                                studentId: ledgerLookupId,
+                                initialStudent: {
+                                  studentId: studentId || String(ledgerLookupId),
+                                  name: f.studentName || linkedStudent.name || 'Student',
+                                  phone: f.studentPhone || linkedStudent.phone || '',
+                                  course: f.course || ''
+                                }
+                              })}
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                padding: 0,
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                                fontWeight: 700,
+                                color: '#1d4ed8',
+                                fontSize: 'inherit',
+                                fontFamily: 'inherit'
+                              }}
+                              title="View Student Fee Ledger & Profile"
+                            >
+                              {f.studentName || 'Student'}
+                            </button>
+                          ) : (
+                            <b>{f.studentName || 'Student'}</b>
+                          )}
                           {studentId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>ID: {studentId}</small> : null}
                           {f.course ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.8rem' }}>{f.course}</small> : null}
                           {f.transactionId ? <small style={{ display: 'block', color: 'var(--muted)', fontSize: '0.75rem' }}>Txn: {f.transactionId}</small> : null}
@@ -3020,9 +3110,37 @@ export default function PaymentsSection({
                       filteredPendingDues.map((item) => (
                         <tr key={item.id} style={{ borderBottom: '1px solid var(--line)' }}>
                           <td data-label="Student Name" data-card-primary style={{ padding: '12px 18px' }}>
-                            <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
-                              {item.name}
-                            </div>
+                            {(item.studentId || item.id) ? (
+                              <button
+                                type="button"
+                                className="student-ledger-link"
+                                onClick={() => {
+                                  setShowDuesModal(false);
+                                  setLedgerTarget({
+                                    studentId: item.studentId || item.id,
+                                    initialStudent: { studentId: item.studentId, name: item.name, phone: item.phone, course: item.course, balance: item.balance }
+                                  });
+                                }}
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  padding: 0,
+                                  textAlign: 'left',
+                                  cursor: 'pointer',
+                                  fontWeight: 700,
+                                  color: '#1d4ed8',
+                                  fontSize: '0.92rem',
+                                  fontFamily: 'inherit'
+                                }}
+                                title="View Student Fee Ledger & Profile"
+                              >
+                                {item.name}
+                              </button>
+                            ) : (
+                              <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
+                                {item.name}
+                              </div>
+                            )}
                             <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
                               ID: {item.studentId}
                             </div>
@@ -3428,6 +3546,15 @@ export default function PaymentsSection({
           </div>
         </div>
       )}
+
+      <StudentFeeLedgerModal
+        studentId={ledgerTarget?.studentId}
+        initialStudent={ledgerTarget?.initialStudent}
+        onClose={() => setLedgerTarget(null)}
+        onRecordPayment={handleOpenRecordPaymentFromLedger}
+        onFeeStatusChanged={handleRefresh}
+        onToast={onToast}
+      />
 
     </section>
   );

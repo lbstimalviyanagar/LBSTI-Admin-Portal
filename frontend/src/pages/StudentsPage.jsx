@@ -8,7 +8,8 @@ export default function StudentsPage({
   user,
   loading,
   onRefresh,
-  onToast
+  onToast,
+  onRecordPayment
 }) {
   return (
     <StudentsSection
@@ -18,6 +19,7 @@ export default function StudentsPage({
       loading={loading}
       onRefresh={onRefresh}
       onToast={onToast}
+      onRecordPayment={onRecordPayment}
     />
   );
 }

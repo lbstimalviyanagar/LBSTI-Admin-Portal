@@ -808,12 +808,18 @@ export const api = {
     return request(`/calendar/${id}`, { method: "DELETE" });
   },
 
-  // Daily Fee Due Reminders (DOA 1-15 -> 10th, DOA 16-31 -> 20th)
+  // Daily Fee Due Reminders & Student Fee Completion / Ledger
   async getDailyDueFeeReminders() {
     return request("/fees/due-reminders", { method: "GET" });
   },
   async sendFeeReminder(payload) {
     return request("/fees/send-reminder", { method: "POST", body: payload });
+  },
+  async markFeeComplete(payload) {
+    return request("/fees/mark-complete", { method: "POST", body: payload });
+  },
+  async getStudentFeeLedger(studentId) {
+    return request(`/students/${encodeURIComponent(String(studentId || "").trim())}/fee-ledger`, { method: "GET" });
   },
 
   // 5-Day Consecutive Student Absence Alerts

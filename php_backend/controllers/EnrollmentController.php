@@ -33,6 +33,12 @@ function normalizeEnrollment($row) {
         "status" => normalizeEnrollmentStatus($row["status"] ?? null),
         "balance" => isset($row["balance"]) ? (float)$row["balance"] : 0,
         "feeDue" => isset($row["fee_due"]) ? (float)$row["fee_due"] : 0,
+        "feeCompleted" => !empty($row["fee_completed"]) && (int)$row["fee_completed"] === 1,
+        "feeCompletedAt" => $row["fee_completed_at"] ?? null,
+        "feeCompletedBy" => $row["fee_completed_by"] ?? null,
+        "feeCompletedNote" => $row["fee_completed_note"] ?? null,
+        "totalPaid" => isset($row["total_paid"]) ? (float)$row["total_paid"] : 0.0,
+        "paymentCount" => isset($row["payment_count"]) ? (int)$row["payment_count"] : 0,
         "createdAt" => $row["created_at"],
         "updatedAt" => $row["updated_at"],
         "studentName" => $row["student_name"] ?? "",
@@ -48,12 +54,15 @@ function normalizeEnrollment($row) {
 function getEnrollments($pdo) {
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
     require_once __DIR__ . '/BatchController.php';
     ensureBatchesTable($pdo);
     require_once __DIR__ . '/CourseContentController.php';
     ensureCourseContentTables($pdo);
+    require_once __DIR__ . '/FeeController.php';
+    ensureFeesTable($pdo);
     $stmt = $pdo->query("
-        SELECT e.*, s.name AS student_name,
+        SELECT e.*, s.name AS student_name, s.id AS student_record_id,
                COALESCE(c.id, cn.id) AS resolved_course_id,
                COALESCE(c.code, cn.code) AS resolved_course_code,
                COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
@@ -75,8 +84,75 @@ function getEnrollments($pdo) {
         LEFT JOIN portal_users bu ON bu.id = b.instructor_id
         ORDER BY e.id DESC
     ");
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $enrCountBySid = [];
+    $sidByRecordId = [];
+    foreach ($rows as $r) {
+        $sidKey = strtolower(trim((string)($r["student_id"] ?? "")));
+        if ($sidKey !== "") {
+            $enrCountBySid[$sidKey] = ($enrCountBySid[$sidKey] ?? 0) + 1;
+            if (!empty($r["student_record_id"])) {
+                $sidByRecordId[(string)$r["student_record_id"]] = $sidKey;
+            }
+        }
+    }
+
+    $feesByEnrId = [];
+    $feesBySidCourse = [];
+    $feesBySidAll = [];
+    try {
+        $feeRows = $pdo->query("SELECT student_id, enquiry_id, enrollment_id, course, amount FROM fees")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($feeRows as $f) {
+            $amt = (float)($f["amount"] ?? 0);
+            $fEnrId = strtolower(trim((string)($f["enrollment_id"] ?? "")));
+            $fSid = strtolower(trim((string)($f["student_id"] ?? "")));
+            if ($fSid === "" && !empty($f["enquiry_id"])) {
+                $fSid = $sidByRecordId[(string)$f["enquiry_id"]] ?? "";
+            }
+            $fCourse = strtolower(trim((string)($f["course"] ?? "")));
+
+            if ($fEnrId !== "" && $fEnrId !== "bulk") {
+                if (!isset($feesByEnrId[$fEnrId])) $feesByEnrId[$fEnrId] = ["total" => 0.0, "count" => 0];
+                $feesByEnrId[$fEnrId]["total"] += $amt;
+                $feesByEnrId[$fEnrId]["count"]++;
+            } elseif ($fSid !== "" && $fCourse !== "" && strpos($fCourse, "bulk payment") === false) {
+                $scKey = $fSid . "||" . $fCourse;
+                if (!isset($feesBySidCourse[$scKey])) $feesBySidCourse[$scKey] = ["total" => 0.0, "count" => 0];
+                $feesBySidCourse[$scKey]["total"] += $amt;
+                $feesBySidCourse[$scKey]["count"]++;
+            } elseif ($fSid !== "") {
+                if (!isset($feesBySidAll[$fSid])) $feesBySidAll[$fSid] = ["total" => 0.0, "count" => 0];
+                $feesBySidAll[$fSid]["total"] += $amt;
+                $feesBySidAll[$fSid]["count"]++;
+            }
+        }
+    } catch (Exception $e) {}
+
     $data = [];
-    while ($row = $stmt->fetch()) {
+    foreach ($rows as $row) {
+        $enrKey = strtolower(trim((string)($row["enrollment_id"] ?? "")));
+        $sidKey = strtolower(trim((string)($row["student_id"] ?? "")));
+        $courseKey = strtolower(trim((string)($row["course"] ?? "")));
+        $scKey = $sidKey . "||" . $courseKey;
+
+        $totalPaid = 0.0;
+        $paymentCount = 0;
+        if (isset($feesByEnrId[$enrKey])) {
+            $totalPaid += $feesByEnrId[$enrKey]["total"];
+            $paymentCount += $feesByEnrId[$enrKey]["count"];
+        }
+        if (isset($feesBySidCourse[$scKey])) {
+            $totalPaid += $feesBySidCourse[$scKey]["total"];
+            $paymentCount += $feesBySidCourse[$scKey]["count"];
+        }
+        if (($enrCountBySid[$sidKey] ?? 0) === 1 && isset($feesBySidAll[$sidKey])) {
+            $totalPaid += $feesBySidAll[$sidKey]["total"];
+            $paymentCount += $feesBySidAll[$sidKey]["count"];
+        }
+
+        $row["total_paid"] = round($totalPaid, 2);
+        $row["payment_count"] = $paymentCount;
         $data[] = normalizeEnrollment($row);
     }
     echo json_encode($data);

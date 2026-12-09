@@ -361,6 +361,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
     ensureFeesTable($pdo);
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
 
     try {
         $today = new DateTime('now', new DateTimeZone('Asia/Kolkata'));
@@ -374,6 +375,8 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
         $enrStmt = $pdo->query("
             SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.doa,
                    e.balance AS enr_balance, e.fee_due,
+                   COALESCE(e.fee_completed, 0) AS fee_completed,
+                   e.fee_completed_at, e.fee_completed_by, e.fee_completed_note,
                    s.id AS student_record_id, s.name AS student_name, s.phone, s.email,
                    s.balance AS stu_balance, s.total_fees,
                    COALESCE(a.batch_time, b.batch_time) AS batch_time,
@@ -436,10 +439,12 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
         $dueToday = [];
         $dueSoon = [];
         $upcoming = [];
+        $feeCompleted = [];
         $seenStudents = [];
         $seenStudentIds = [];
 
         $computeDueItem = function($row) use ($curYear, $curMonth, $curDay, $paidThisMonthByStudent, $lastPaymentByStudent) {
+            if ((int)($row['fee_completed'] ?? 0) === 1) return null;
             $sid = trim((string)($row['student_id'] ?? ''));
             $recKey = 'REC_' . (string)$row['student_record_id'];
             $paidThisMonth = !empty($paidThisMonthByStudent[$sid]) || !empty($paidThisMonthByStudent[$recKey]);
@@ -496,6 +501,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             return [
                 "studentRecordId" => (int)$row['student_record_id'],
                 "studentId" => $sid,
+                "enrollmentRecordId" => (int)($row['enrollment_record_id'] ?? 0),
                 "enrollmentId" => $row['enrollment_id'] ?? '',
                 "studentName" => $name,
                 "phone" => $row['phone'] ?? '',
@@ -513,6 +519,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 "lastPaymentAmount" => $lastPay ? $lastPay['amount'] : null,
                 "facultyName" => $row['faculty_name'] ?? '',
                 "batchTime" => $row['batch_time'] ?? '',
+                "feeCompleted" => false,
                 "whatsappMessage" => $waMsg
             ];
         };
@@ -523,6 +530,38 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             if (isset($seenStudents[$dedupKey])) continue;
             $seenStudents[$dedupKey] = true;
             $seenStudentIds[$sid] = true;
+
+            if ((int)($row['fee_completed'] ?? 0) === 1) {
+                $recKey = 'REC_' . (string)$row['student_record_id'];
+                $lastPay = $lastPaymentByStudent[$sid] ?? ($lastPaymentByStudent[$recKey] ?? null);
+                $feeCompleted[] = [
+                    "studentRecordId" => (int)$row['student_record_id'],
+                    "studentId" => $sid,
+                    "enrollmentRecordId" => (int)($row['enrollment_record_id'] ?? 0),
+                    "enrollmentId" => $row['enrollment_id'] ?? '',
+                    "studentName" => $row['student_name'],
+                    "phone" => $row['phone'] ?? '',
+                    "email" => $row['email'] ?? '',
+                    "course" => $row['course'] ?: 'Course',
+                    "doa" => (string)($row['doa'] ?? ''),
+                    "dueDate" => !empty($row['fee_completed_at']) ? substr((string)$row['fee_completed_at'], 0, 10) : $todayStr,
+                    "daysLeft" => 0,
+                    "slotLabel" => "Fee Completed",
+                    "urgency" => "fee_completed",
+                    "balance" => 0,
+                    "totalFees" => (float)($row['total_fees'] ?? 0),
+                    "lastPaymentDate" => $lastPay ? $lastPay['date'] : null,
+                    "lastPaymentAmount" => $lastPay ? $lastPay['amount'] : null,
+                    "facultyName" => $row['faculty_name'] ?? '',
+                    "batchTime" => $row['batch_time'] ?? '',
+                    "feeCompleted" => true,
+                    "feeCompletedAt" => $row['fee_completed_at'] ?? null,
+                    "feeCompletedBy" => $row['fee_completed_by'] ?? null,
+                    "feeCompletedNote" => $row['fee_completed_note'] ?? null,
+                    "whatsappMessage" => ""
+                ];
+                continue;
+            }
 
             $item = $computeDueItem($row);
             if (!$item) continue;
@@ -552,7 +591,8 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 'stu_balance' => $srow['stu_balance'],
                 'total_fees' => $srow['total_fees'],
                 'faculty_name' => '',
-                'batch_time' => ''
+                'batch_time' => '',
+                'fee_completed' => 0
             ];
             $item = $computeDueItem($row);
             if (!$item) continue;
@@ -571,12 +611,14 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 "overdueCount" => count($overdue),
                 "dueSoonCount" => count($dueSoon),
                 "upcomingCount" => count($upcoming),
+                "feeCompletedCount" => count($feeCompleted),
                 "totalActionable" => count($dueToday) + count($overdue) + count($dueSoon)
             ],
             "dueToday" => $dueToday,
             "overdue" => $overdue,
             "dueSoon" => $dueSoon,
-            "upcoming" => $upcoming
+            "upcoming" => $upcoming,
+            "feeCompleted" => $feeCompleted
         ];
         if ($returnArray) return $result;
         echo json_encode($result);
@@ -639,5 +681,166 @@ function sendFeeReminderNotification($pdo, $body) {
         "ok" => true,
         "message" => "Fee reminder processed for {$name}.",
         "channels" => $results
+    ]);
+}
+
+function markFeeComplete($pdo, $body, $user) {
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
+
+    date_default_timezone_set('Asia/Kolkata');
+    $now = date('Y-m-d H:i:s');
+    $staffName = trim((string)($user['name'] ?? ($user['full_name'] ?? ($user['username'] ?? 'Admin'))));
+    if ($staffName === '') $staffName = 'Admin';
+
+    $rawEnrId = trim((string)($body['enrollmentId'] ?? ($body['enrollmentRecordId'] ?? '')));
+    $rawStuId = trim((string)($body['studentId'] ?? ($body['studentRecordId'] ?? '')));
+    $markAllActive = !empty($body['markAllActive']);
+    $isReopen = !empty($body['reopen'])
+        || (array_key_exists('completed', $body) && $body['completed'] === false)
+        || (array_key_exists('feeCompleted', $body) && $body['feeCompleted'] === false)
+        || strtolower(trim((string)($body['action'] ?? ''))) === 'reopen';
+    $completed = !$isReopen;
+    $note = trim((string)($body['note'] ?? ($body['feeCompletedNote'] ?? '')));
+
+    if ($rawEnrId === '' && $rawStuId === '') {
+        http_response_code(400);
+        echo json_encode(["message" => "An enrollmentId or studentId is required."]);
+        return;
+    }
+
+    $targetStudentId = '';
+    $affectedCount = 0;
+
+    if ($rawEnrId !== '' && !$markAllActive) {
+        if (is_numeric($rawEnrId)) {
+            $stmt = $pdo->prepare("SELECT id, enrollment_id, student_id FROM enrollments WHERE id = ? OR LOWER(TRIM(enrollment_id)) = LOWER(?) LIMIT 1");
+            $stmt->execute([(int)$rawEnrId, $rawEnrId]);
+        } else {
+            $stmt = $pdo->prepare("SELECT id, enrollment_id, student_id FROM enrollments WHERE LOWER(TRIM(enrollment_id)) = LOWER(?) LIMIT 1");
+            $stmt->execute([$rawEnrId]);
+        }
+        $enr = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$enr) {
+            http_response_code(404);
+            echo json_encode(["message" => "Enrollment not found."]);
+            return;
+        }
+        $targetStudentId = trim((string)$enr['student_id']);
+        if ($completed) {
+            $upd = $pdo->prepare("
+                UPDATE enrollments
+                SET fee_completed = 1, balance = 0, fee_completed_at = ?, fee_completed_by = ?, fee_completed_note = ?, updated_at = ?
+                WHERE id = ?
+            ");
+            $upd->execute([$now, $staffName, ($note !== '' ? $note : null), $now, (int)$enr['id']]);
+        } else {
+            $upd = $pdo->prepare("
+                UPDATE enrollments
+                SET fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, fee_completed_note = ?, updated_at = ?
+                WHERE id = ?
+            ");
+            $upd->execute([($note !== '' ? $note : null), $now, (int)$enr['id']]);
+        }
+        $affectedCount = 1;
+    } else {
+        if (is_numeric($rawStuId)) {
+            $stuStmt = $pdo->prepare("SELECT id, student_id FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) OR id = ? LIMIT 1");
+            $stuStmt->execute([$rawStuId, (int)$rawStuId]);
+        } else {
+            $stuStmt = $pdo->prepare("SELECT id, student_id FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) LIMIT 1");
+            $stuStmt->execute([$rawStuId]);
+        }
+        $stuRow = $stuStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$stuRow) {
+            http_response_code(404);
+            echo json_encode(["message" => "Student not found."]);
+            return;
+        }
+        $targetStudentId = trim((string)$stuRow['student_id']);
+
+        $activeCheck = $pdo->prepare("
+            SELECT COUNT(*) FROM enrollments
+            WHERE LOWER(TRIM(student_id)) = LOWER(?)
+              AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+        ");
+        $activeCheck->execute([$targetStudentId]);
+        $hasActiveEnr = (int)$activeCheck->fetchColumn() > 0;
+
+        if ($hasActiveEnr) {
+            if ($completed) {
+                $upd = $pdo->prepare("
+                    UPDATE enrollments
+                    SET fee_completed = 1, balance = 0, fee_completed_at = ?, fee_completed_by = ?, fee_completed_note = ?, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                      AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+                ");
+                $upd->execute([$now, $staffName, ($note !== '' ? $note : null), $now, $targetStudentId]);
+            } else {
+                $upd = $pdo->prepare("
+                    UPDATE enrollments
+                    SET fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, fee_completed_note = ?, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                      AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+                ");
+                $upd->execute([($note !== '' ? $note : null), $now, $targetStudentId]);
+            }
+            $affectedCount = $upd->rowCount();
+        } else {
+            if ($completed) {
+                $upd = $pdo->prepare("
+                    UPDATE enrollments
+                    SET fee_completed = 1, balance = 0, fee_completed_at = ?, fee_completed_by = ?, fee_completed_note = ?, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                      AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+                ");
+                $upd->execute([$now, $staffName, ($note !== '' ? $note : null), $now, $targetStudentId]);
+            } else {
+                $upd = $pdo->prepare("
+                    UPDATE enrollments
+                    SET fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, fee_completed_note = ?, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                ");
+                $upd->execute([($note !== '' ? $note : null), $now, $targetStudentId]);
+            }
+            $affectedCount = $upd->rowCount();
+        }
+    }
+
+    if ($targetStudentId !== '') {
+        try {
+            $balStmt = $pdo->prepare("
+                SELECT COUNT(*) AS active_cnt,
+                       SUM(CASE WHEN COALESCE(fee_completed, 0) = 0 THEN 1 ELSE 0 END) AS uncompleted_cnt,
+                       COALESCE(SUM(CASE WHEN COALESCE(fee_completed, 0) = 0 THEN COALESCE(balance, 0) ELSE 0 END), 0) AS uncompleted_bal
+                FROM enrollments
+                WHERE LOWER(TRIM(student_id)) = LOWER(?)
+                  AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+            ");
+            $balStmt->execute([$targetStudentId]);
+            $balRow = $balStmt->fetch(PDO::FETCH_ASSOC);
+            if ($balRow && (int)$balRow['active_cnt'] > 0 && (int)$balRow['uncompleted_cnt'] === 0) {
+                $pdo->prepare("UPDATE students SET balance = 0, updated_at = ? WHERE LOWER(TRIM(student_id)) = LOWER(?)")
+                    ->execute([$now, $targetStudentId]);
+            } elseif ($completed && $markAllActive) {
+                $pdo->prepare("UPDATE students SET balance = 0, updated_at = ? WHERE LOWER(TRIM(student_id)) = LOWER(?)")
+                    ->execute([$now, $targetStudentId]);
+            }
+        } catch (Exception $e) {}
+    }
+
+    echo json_encode([
+        "ok" => true,
+        "feeCompleted" => $completed,
+        "studentId" => $targetStudentId,
+        "enrollmentId" => $rawEnrId !== '' ? $rawEnrId : null,
+        "feeCompletedAt" => $completed ? $now : null,
+        "feeCompletedBy" => $completed ? $staffName : null,
+        "feeCompletedNote" => $note !== '' ? $note : null,
+        "affectedEnrollments" => $affectedCount,
+        "message" => $completed
+            ? "Fee marked as completed for {$targetStudentId}."
+            : "Fee status reopened for {$targetStudentId}."
     ]);
 }

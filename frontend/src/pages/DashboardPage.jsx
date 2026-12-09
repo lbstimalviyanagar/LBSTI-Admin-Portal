@@ -70,7 +70,8 @@ export default function DashboardPage({
   onDrillIntoTable,
   onGoToNewLead,
   onRefresh,
-  onToast
+  onToast,
+  onRecordPayment
 }) {
   const [extraData, setExtraData] = useState({
     expenses: [],
@@ -412,7 +413,7 @@ export default function DashboardPage({
 
       {/* 2. ACTIONABLE LIVE ALERTS (5-DAY ABSENCE & DAILY FEE DUE) */}
       {canSeeStudentAttendance && <AbsentAlertsPanel onToast={onToast} minDays={5} />}
-      {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} />}
+      {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} />}
 
       {/* 3. ROLE-BASED KPI CARDS */}
       <div className="dash-kpi-grid-v2">

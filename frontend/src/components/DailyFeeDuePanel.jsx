@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import api from '../services/api';
 import Icon from './Icons';
+import StudentFeeLedgerModal from './StudentFeeLedgerModal';
 import { getWhatsAppUrl, getTelUrl } from '../utils/helpers';
 
-export default function DailyFeeDuePanel({ onToast, compact = false }) {
+export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPayment, onRefresh }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState('dueToday'); // 'dueToday' | 'overdue' | 'dueSoon' | 'upcoming'
+  const [tab, setTab] = useState('dueToday'); // 'dueToday' | 'overdue' | 'dueSoon' | 'upcoming' | 'feeCompleted'
   const [search, setSearch] = useState('');
   const [sendingId, setSendingId] = useState(null);
   const [expanded, setExpanded] = useState(!compact);
+  const [ledgerTarget, setLedgerTarget] = useState(null);
 
   const loadReminders = async () => {
     setLoading(true);
@@ -44,6 +46,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
       tab === 'dueToday' ? (data.dueToday || []) :
       tab === 'overdue' ? (data.overdue || []) :
       tab === 'dueSoon' ? (data.dueSoon || []) :
+      tab === 'feeCompleted' ? (data.feeCompleted || []) :
       (data.upcoming || []);
     if (!search.trim()) return base;
     const q = search.toLowerCase();
@@ -95,7 +98,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
     );
   }
 
-  const summary = data?.summary || { dueTodayCount: 0, overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, totalActionable: 0 };
+  const summary = data?.summary || { dueTodayCount: 0, overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, feeCompletedCount: 0, totalActionable: 0 };
 
   return (
     <div className="card" style={{ padding: '16px 20px', borderLeft: '4px solid #d97706', background: '#fffdf7' }}>
@@ -114,6 +117,9 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
             </span>
             <span style={{ background: '#e0f2fe', color: '#0369a1', fontSize: '0.75rem', fontWeight: 600, padding: '2px 8px', borderRadius: '999px' }}>
               Upcoming: {summary.upcomingCount}
+            </span>
+            <span style={{ background: '#dcfce7', color: '#166534', border: '1px solid #86efac', fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
+              ✓ Fee Completed: {summary.feeCompletedCount || 0}
             </span>
           </div>
           <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
@@ -160,6 +166,14 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
               <button type="button" className={`btn sm ${tab === 'upcoming' ? 'primary' : ''}`} onClick={() => setTab('upcoming')}>
                 Upcoming ({summary.upcomingCount})
               </button>
+              <button
+                type="button"
+                className={`btn sm ${tab === 'feeCompleted' ? 'primary' : ''}`}
+                style={tab === 'feeCompleted' ? { background: '#15803d', borderColor: '#15803d' } : { color: '#15803d', borderColor: '#86efac', background: '#f0fdf4' }}
+                onClick={() => setTab('feeCompleted')}
+              >
+                ✓ Fee Completed ({summary.feeCompletedCount || 0})
+              </button>
             </div>
             <input
               type="text"
@@ -196,7 +210,25 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
                   return (
                     <tr key={key}>
                       <td>
-                        <b>{item.studentName}</b>
+                        <button
+                          type="button"
+                          className="student-ledger-link"
+                          onClick={() => setLedgerTarget({ studentId: item.studentId || item.studentRecordId, initialStudent: item })}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            fontWeight: 700,
+                            color: '#1d4ed8',
+                            fontSize: 'inherit',
+                            fontFamily: 'inherit'
+                          }}
+                          title="Open Student Fee Ledger & Profile"
+                        >
+                          {item.studentName}
+                        </button>
                         <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{item.studentId} &bull; {item.phone || 'No phone'}</div>
                       </td>
                       <td>
@@ -206,19 +238,30 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
                         </div>
                       </td>
                       <td>
-                        <span style={{
-                          fontWeight: 700,
-                          color: item.urgency === 'due_today' ? '#15803d' : item.urgency === 'overdue' ? '#b91c1c' : item.urgency === 'due_soon' ? '#b45309' : '#0369a1'
-                        }}>
-                          {item.dueDate}
-                        </span>
-                        <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
-                          {item.daysLeft < 0 ? `${Math.abs(item.daysLeft)}d overdue` : item.daysLeft === 0 ? 'Due Today' : `In ${item.daysLeft}d`}
-                        </div>
+                        {item.feeCompleted ? (
+                          <>
+                            <span style={{ fontWeight: 700, color: '#15803d' }}>✓ Fee Completed</span>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                              {item.feeCompletedBy ? `By ${item.feeCompletedBy}` : item.dueDate}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <span style={{
+                              fontWeight: 700,
+                              color: item.urgency === 'due_today' ? '#15803d' : item.urgency === 'overdue' ? '#b91c1c' : item.urgency === 'due_soon' ? '#b45309' : '#0369a1'
+                            }}>
+                              {item.dueDate}
+                            </span>
+                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                              {item.daysLeft < 0 ? `${Math.abs(item.daysLeft)}d overdue` : item.daysLeft === 0 ? 'Due Today' : `In ${item.daysLeft}d`}
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td>
-                        <div>{item.lastPaymentDate ? `Last: ${item.lastPaymentDate}` : 'Not paid this month'}</div>
-                        {item.balance > 0 && (
+                        <div>{item.lastPaymentDate ? `Last: ${item.lastPaymentDate}` : (item.feeCompleted ? 'Settled' : 'Not paid this month')}</div>
+                        {item.balance > 0 && !item.feeCompleted && (
                           <div style={{ fontSize: '0.75rem', color: '#b91c1c', fontWeight: 600 }}>
                             Balance: ₹{Number(item.balance).toLocaleString('en-IN')}
                           </div>
@@ -226,32 +269,44 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
                       </td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: '6px' }}>
-                          {waUrl && (
-                            <a
-                              href={waUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                          {item.feeCompleted ? (
+                            <button
+                              type="button"
                               className="btn sm"
-                              style={{ background: '#dcfce7', color: '#15803d', borderColor: '#86efac', textDecoration: 'none' }}
-                              title="Send WhatsApp Fee Reminder"
+                              onClick={() => setLedgerTarget({ studentId: item.studentId || item.studentRecordId, initialStudent: item })}
                             >
-                              WhatsApp
-                            </a>
+                              View Ledger
+                            </button>
+                          ) : (
+                            <>
+                              {waUrl && (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn sm"
+                                  style={{ background: '#dcfce7', color: '#15803d', borderColor: '#86efac', textDecoration: 'none' }}
+                                  title="Send WhatsApp Fee Reminder"
+                                >
+                                  WhatsApp
+                                </a>
+                              )}
+                              {telUrl && (
+                                <a href={telUrl} className="btn sm" style={{ textDecoration: 'none' }} title="Call Student">
+                                  Call
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                className="btn sm primary"
+                                disabled={sendingId === key}
+                                onClick={() => handleSendEmailOrApi(item)}
+                                title={item.email ? `Email to ${item.email}` : 'Trigger Email / WhatsApp API'}
+                              >
+                                {sendingId === key ? 'Sending...' : 'Email / API'}
+                              </button>
+                            </>
                           )}
-                          {telUrl && (
-                            <a href={telUrl} className="btn sm" style={{ textDecoration: 'none' }} title="Call Student">
-                              Call
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            className="btn sm primary"
-                            disabled={sendingId === key}
-                            onClick={() => handleSendEmailOrApi(item)}
-                            title={item.email ? `Email to ${item.email}` : 'Trigger Email / WhatsApp API'}
-                          >
-                            {sendingId === key ? 'Sending...' : 'Email / API'}
-                          </button>
                         </div>
                       </td>
                     </tr>
@@ -262,6 +317,21 @@ export default function DailyFeeDuePanel({ onToast, compact = false }) {
           </div>
         </div>
       )}
+
+      <StudentFeeLedgerModal
+        studentId={ledgerTarget?.studentId}
+        initialStudent={ledgerTarget?.initialStudent}
+        onClose={() => setLedgerTarget(null)}
+        onRecordPayment={onRecordPayment ? (payload) => {
+          setLedgerTarget(null);
+          onRecordPayment(payload);
+        } : undefined}
+        onFeeStatusChanged={async () => {
+          await loadReminders();
+          if (onRefresh) await onRefresh();
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 }

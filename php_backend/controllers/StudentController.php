@@ -55,8 +55,11 @@ function studentRosterContains($roster, $student, $uniqueName) {
 
 function getStudents($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
     require_once __DIR__ . '/BatchController.php';
     ensureBatchesTable($pdo);
+    require_once __DIR__ . '/FeeController.php';
+    ensureFeesTable($pdo);
 
     $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
     $batches = $pdo->query("
@@ -75,6 +78,78 @@ function getStudents($pdo) {
         FROM student_identity_merge_reviews
         WHERE status = 'pending'
     ")->fetchAll(PDO::FETCH_ASSOC);
+
+    $sidByRecordId = [];
+    foreach ($students as $studentRow) {
+        $sidKey = strtolower(trim((string)($studentRow["student_id"] ?? "")));
+        if ($sidKey !== "") {
+            $sidByRecordId[(string)$studentRow["id"]] = $sidKey;
+        }
+    }
+
+    $enrFeeStats = [];
+    try {
+        $enrStatsRows = $pdo->query("
+            SELECT LOWER(TRIM(student_id)) AS sid,
+                   COALESCE(NULLIF(TRIM(status), ''), 'Active') AS status,
+                   COALESCE(fee_completed, 0) AS fee_completed,
+                   fee_completed_at,
+                   fee_completed_by,
+                   fee_completed_note
+            FROM enrollments
+            ORDER BY COALESCE(fee_completed_at, updated_at, created_at) DESC, id DESC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($enrStatsRows as $erow) {
+            $sidKey = trim((string)($erow["sid"] ?? ""));
+            if ($sidKey === "") continue;
+            if (!isset($enrFeeStats[$sidKey])) {
+                $enrFeeStats[$sidKey] = [
+                    "activeCount" => 0,
+                    "activeCompletedCount" => 0,
+                    "totalCount" => 0,
+                    "allCompletedCount" => 0,
+                    "feeCompletedAt" => null,
+                    "feeCompletedBy" => null,
+                    "feeCompletedNote" => null,
+                ];
+            }
+            $isActiveEnr = strtolower(trim((string)($erow["status"] ?? "Active"))) === "active";
+            $isDone = (int)($erow["fee_completed"] ?? 0) === 1;
+            $enrFeeStats[$sidKey]["totalCount"]++;
+            if ($isDone) {
+                $enrFeeStats[$sidKey]["allCompletedCount"]++;
+                if ($enrFeeStats[$sidKey]["feeCompletedAt"] === null && !empty($erow["fee_completed_at"])) {
+                    $enrFeeStats[$sidKey]["feeCompletedAt"] = $erow["fee_completed_at"];
+                    $enrFeeStats[$sidKey]["feeCompletedBy"] = $erow["fee_completed_by"] ?? null;
+                    $enrFeeStats[$sidKey]["feeCompletedNote"] = $erow["fee_completed_note"] ?? null;
+                } elseif ($enrFeeStats[$sidKey]["feeCompletedBy"] === null && !empty($erow["fee_completed_by"])) {
+                    $enrFeeStats[$sidKey]["feeCompletedBy"] = $erow["fee_completed_by"];
+                    $enrFeeStats[$sidKey]["feeCompletedNote"] = $erow["fee_completed_note"] ?? null;
+                }
+            }
+            if ($isActiveEnr) {
+                $enrFeeStats[$sidKey]["activeCount"]++;
+                if ($isDone) {
+                    $enrFeeStats[$sidKey]["activeCompletedCount"]++;
+                }
+            }
+        }
+    } catch (Exception $e) {}
+
+    $paidTotalsBySid = [];
+    $paymentCountBySid = [];
+    try {
+        $feeRows = $pdo->query("SELECT student_id, enquiry_id, amount FROM fees")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($feeRows as $frow) {
+            $sidKey = strtolower(trim((string)($frow["student_id"] ?? "")));
+            if ($sidKey === "" && !empty($frow["enquiry_id"])) {
+                $sidKey = $sidByRecordId[(string)$frow["enquiry_id"]] ?? "";
+            }
+            if ($sidKey === "") continue;
+            $paidTotalsBySid[$sidKey] = ($paidTotalsBySid[$sidKey] ?? 0.0) + (float)($frow["amount"] ?? 0);
+            $paymentCountBySid[$sidKey] = ($paymentCountBySid[$sidKey] ?? 0) + 1;
+        }
+    } catch (Exception $e) {}
 
     $assignments = [];
     foreach ($assignmentRows as $assignment) {
@@ -103,6 +178,7 @@ function getStudents($pdo) {
     $data = [];
     foreach ($students as $student) {
         $recordId = (string)$student["id"];
+        $sidKey = strtolower(trim((string)($student["student_id"] ?? "")));
         $hasExplicitAssignment = array_key_exists($recordId, $assignments);
         $matches = [];
 
@@ -121,7 +197,32 @@ function getStudents($pdo) {
             }
         }
 
+        $stats = $enrFeeStats[$sidKey] ?? [
+            "activeCount" => 0,
+            "activeCompletedCount" => 0,
+            "totalCount" => 0,
+            "allCompletedCount" => 0,
+            "feeCompletedAt" => null,
+            "feeCompletedBy" => null,
+            "feeCompletedNote" => null,
+        ];
+        $activeEnrCount = (int)$stats["activeCount"];
+        $activeFeeDoneCount = (int)$stats["activeCompletedCount"];
+        $totalEnrCount = (int)$stats["totalCount"];
+        $allFeeDoneCount = (int)$stats["allCompletedCount"];
+        $isFeeCompleted = $activeEnrCount > 0
+            ? ($activeFeeDoneCount >= $activeEnrCount)
+            : ($totalEnrCount > 0 && $allFeeDoneCount >= $totalEnrCount);
+
         $normalized = normalizeStudent($student);
+        $normalized["feeCompleted"] = $isFeeCompleted;
+        $normalized["activeEnrollmentsCount"] = $activeEnrCount;
+        $normalized["feeCompletedCount"] = $activeEnrCount > 0 ? $activeFeeDoneCount : $allFeeDoneCount;
+        $normalized["feeCompletedAt"] = $isFeeCompleted ? $stats["feeCompletedAt"] : null;
+        $normalized["feeCompletedBy"] = $isFeeCompleted ? $stats["feeCompletedBy"] : null;
+        $normalized["feeCompletedNote"] = $isFeeCompleted ? $stats["feeCompletedNote"] : null;
+        $normalized["totalPaid"] = round((float)($paidTotalsBySid[$sidKey] ?? 0.0), 2);
+        $normalized["paymentCount"] = (int)($paymentCountBySid[$sidKey] ?? 0);
         $normalized["assignedBatch"] = count($matches) === 1 ? normalizeStudentBatch($matches[0]) : null;
         $normalized["batchAssignmentConflict"] = !$hasExplicitAssignment && count($matches) > 1;
         $normalized["batchAssignmentExplicit"] = $hasExplicitAssignment;
@@ -186,6 +287,34 @@ function updateStudentBatchAssignment($pdo, $studentId, $body, $user) {
     echo json_encode(["message" => "Student batch assignment updated."]);
 }
 
+function ensureEnrollmentFeeCompletedColumns($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+    $colsToAdd = [
+        "fee_completed"      => "TINYINT(1) NOT NULL DEFAULT 0",
+        "fee_completed_at"   => "DATETIME DEFAULT NULL",
+        "fee_completed_by"   => "VARCHAR(255) DEFAULT NULL",
+        "fee_completed_note" => "TEXT DEFAULT NULL"
+    ];
+    $existing = [];
+    try {
+        $res = $pdo->query("SHOW COLUMNS FROM enrollments");
+        while ($col = $res->fetch(PDO::FETCH_ASSOC)) {
+            $existing[] = strtolower((string)$col["Field"]);
+        }
+    } catch (Exception $e) {
+        return;
+    }
+    foreach ($colsToAdd as $col => $def) {
+        if (!in_array(strtolower($col), $existing, true)) {
+            try {
+                $pdo->exec("ALTER TABLE enrollments ADD COLUMN $col $def");
+            } catch (Exception $e) {}
+        }
+    }
+}
+
 function ensureStudentsAndEnrollmentsTables($pdo) {
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS students (
@@ -236,6 +365,7 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
             $pdo->exec("ALTER TABLE enrollments ADD COLUMN $col $def");
         } catch (Exception $e) {}
     }
+    ensureEnrollmentFeeCompletedColumns($pdo);
 }
 
 function generateNextStudentId($pdo) {
@@ -909,6 +1039,240 @@ function bulkCreateStudents($pdo, $body) {
         "successCount" => $success,
         "skippedCount" => $skipped,
         "errors" => $errors
+    ]);
+}
+
+function derivePaymentParticularsLabel($row, $receiptDetails) {
+    $labelMap = [
+        "registrationFee"   => "Registration Fee",
+        "maintenanceCharge" => "Maintenance Charge",
+        "enrollmentFee"     => "Enrollment Fee",
+        "reinstatementFee"  => "Re-instatement Fee",
+        "lateFee"           => "Late Fee",
+        "extraCourseware"   => "Extra Courseware",
+        "others"            => "Others"
+    ];
+    $othersDesc = trim((string)($row["others_description"] ?? ($receiptDetails["othersDescription"] ?? "")));
+    $parts = [];
+    if (is_array($receiptDetails) && !empty($receiptDetails["items"]) && is_array($receiptDetails["items"])) {
+        foreach ($receiptDetails["items"] as $key => $item) {
+            if (!is_array($item)) continue;
+            $sum = (float)($item["cash"] ?? 0) + (float)($item["cheque"] ?? 0) + (float)($item["online"] ?? 0);
+            if ($sum > 0) {
+                $baseLabel = $labelMap[$key] ?? ucfirst((string)$key);
+                if ($key === "others" && $othersDesc !== "") {
+                    $baseLabel .= " (" . $othersDesc . ")";
+                }
+                $parts[] = $baseLabel;
+            }
+        }
+    }
+    if (!empty($parts)) {
+        return implode(", ", $parts);
+    }
+    if ($othersDesc !== "") return $othersDesc;
+    if (!empty($row["billing_month"])) return "Monthly Fee (" . $row["billing_month"] . ")";
+    return "Course Fee";
+}
+
+function getStudentFeeLedger($pdo, $studentIdentifier) {
+    ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
+    require_once __DIR__ . '/BatchController.php';
+    ensureBatchesTable($pdo);
+    require_once __DIR__ . '/CourseContentController.php';
+    ensureCourseContentTables($pdo);
+    require_once __DIR__ . '/FeeController.php';
+    ensureFeesTable($pdo);
+
+    $identifier = urldecode(trim((string)$studentIdentifier));
+    if ($identifier === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Student ID is required."]);
+        return;
+    }
+
+    $studentStmt = $pdo->prepare("SELECT * FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) LIMIT 1");
+    $studentStmt->execute([$identifier]);
+    $studentRow = $studentStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$studentRow && is_numeric($identifier)) {
+        $studentByIdStmt = $pdo->prepare("SELECT * FROM students WHERE id = ? LIMIT 1");
+        $studentByIdStmt->execute([(int)$identifier]);
+        $studentRow = $studentByIdStmt->fetch(PDO::FETCH_ASSOC);
+    }
+
+    if (!$studentRow) {
+        http_response_code(404);
+        echo json_encode(["message" => "Student not found."]);
+        return;
+    }
+
+    $studentRecordId = (int)$studentRow["id"];
+    $studentIdStr = trim((string)$studentRow["student_id"]);
+
+    $enrStmt = $pdo->prepare("
+        SELECT e.*,
+               COALESCE(c.id, cn.id) AS resolved_course_id,
+               COALESCE(c.code, cn.code) AS resolved_course_code,
+               COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
+               COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS assigned_faculty_name,
+               b.batch_code
+        FROM enrollments e
+        LEFT JOIN courses c ON c.id = e.course_id
+        LEFT JOIN courses cn ON e.course_id IS NULL AND cn.id = (
+            SELECT c2.id FROM courses c2
+            WHERE LOWER(TRIM(c2.name)) = LOWER(TRIM(e.course))
+            ORDER BY c2.is_active DESC, c2.id ASC
+            LIMIT 1
+        )
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN portal_users u ON u.id = a.faculty_id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+        WHERE LOWER(TRIM(e.student_id)) = LOWER(?)
+        ORDER BY e.doa DESC, e.id DESC
+    ");
+    $enrStmt->execute([$studentIdStr]);
+    $rawEnrollments = $enrStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $enrTotalCount = count($rawEnrollments);
+    $enrollmentsOut = [];
+    $activeCount = 0;
+    $activeCompletedCount = 0;
+    $allCompletedCount = 0;
+    $sumEnrFees = 0.0;
+    $sumActiveBalance = 0.0;
+
+    foreach ($rawEnrollments as $erow) {
+        $statusVal = trim((string)($erow["status"] ?? "")) ?: "Active";
+        $isActiveEnr = strtolower($statusVal) === "active";
+        $feeDone = (int)($erow["fee_completed"] ?? 0) === 1;
+        $enrFeeDue = (float)($erow["fee_due"] ?? 0);
+        if ($enrFeeDue <= 0 && $enrTotalCount === 1 && (float)($studentRow["total_fees"] ?? 0) > 0) {
+            $enrFeeDue = (float)$studentRow["total_fees"];
+        }
+        $enrBalance = $feeDone ? 0.0 : (float)($erow["balance"] ?? 0);
+
+        if ($isActiveEnr) {
+            $activeCount++;
+            if ($feeDone) $activeCompletedCount++;
+            $sumActiveBalance += $enrBalance;
+        }
+        if ($feeDone) $allCompletedCount++;
+        $sumEnrFees += $enrFeeDue;
+
+        $enrollmentsOut[] = [
+            "id" => (int)$erow["id"],
+            "enrollmentId" => $erow["enrollment_id"],
+            "studentId" => $erow["student_id"],
+            "course" => $erow["course"] ?? "",
+            "courseCode" => $erow["resolved_course_code"] ?? null,
+            "doa" => $erow["doa"] ?? null,
+            "batchTime" => $erow["assigned_batch_time"] ?? null,
+            "batchCode" => $erow["batch_code"] ?? null,
+            "facultyName" => $erow["assigned_faculty_name"] ?? null,
+            "status" => ucfirst(strtolower($statusVal)),
+            "totalFees" => round($enrFeeDue, 2),
+            "balance" => round($enrBalance, 2),
+            "feeCompleted" => $feeDone,
+            "feeCompletedAt" => $erow["fee_completed_at"] ?? null,
+            "feeCompletedBy" => $erow["fee_completed_by"] ?? null,
+            "feeCompletedNote" => $erow["fee_completed_note"] ?? null
+        ];
+    }
+
+    $feeStmt = $pdo->prepare("
+        SELECT *
+        FROM fees
+        WHERE (student_id IS NOT NULL AND LOWER(TRIM(student_id)) = LOWER(?))
+           OR enquiry_id = ?
+        ORDER BY payment_date DESC, id DESC
+    ");
+    $feeStmt->execute([$studentIdStr, $studentRecordId]);
+    $rawFees = $feeStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $paymentsOut = [];
+    $totalPaid = 0.0;
+    $lastPaymentDate = null;
+
+    foreach ($rawFees as $frow) {
+        $receiptDetails = null;
+        if (!empty($frow["receipt_details"])) {
+            $decoded = json_decode($frow["receipt_details"], true);
+            if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+                $receiptDetails = $decoded;
+            }
+        }
+        $amountVal = (float)($frow["amount"] ?? 0);
+        $totalPaid += $amountVal;
+        $payDate = $frow["payment_date"] ?? "";
+        if ($lastPaymentDate === null && $payDate !== "") {
+            $lastPaymentDate = $payDate;
+        }
+        $yearStr = $payDate ? substr($payDate, 0, 4) : date("Y");
+        $receiptNo = !empty($frow["receipt_number"])
+            ? $frow["receipt_number"]
+            : ("LBSTI-" . $yearStr . "-" . str_pad((string)$frow["id"], 6, "0", STR_PAD_LEFT));
+        $particulars = derivePaymentParticularsLabel($frow, $receiptDetails);
+
+        $paymentsOut[] = [
+            "id" => (int)$frow["id"],
+            "enquiryId" => (int)($frow["enquiry_id"] ?? 0),
+            "studentId" => $frow["student_id"] ?: $studentIdStr,
+            "studentName" => $frow["student_name"] ?: $studentRow["name"],
+            "receiptNo" => $receiptNo,
+            "receiptNumber" => $frow["receipt_number"] ?? null,
+            "paymentDate" => $payDate,
+            "course" => $frow["course"] ?: ($receiptDetails["course"] ?? ($receiptDetails["batch"] ?? "")),
+            "enrollmentId" => $frow["enrollment_id"] ?? ($receiptDetails["enrollmentId"] ?? null),
+            "billingMonth" => $frow["billing_month"] ?? ($receiptDetails["month"] ?? null),
+            "amount" => round($amountVal, 2),
+            "paymentMode" => $frow["mode"] ?? "Cash",
+            "mode" => $frow["mode"] ?? "Cash",
+            "particulars" => $particulars,
+            "feeType" => $particulars,
+            "collectedBy" => $frow["received_by"] ?? "Admin",
+            "receivedBy" => $frow["received_by"] ?? "Admin",
+            "notes" => $frow["notes"] ?? "",
+            "othersDescription" => $frow["others_description"] ?? ($receiptDetails["othersDescription"] ?? ""),
+            "transactionId" => $frow["transaction_id"] ?? ($receiptDetails["transactionId"] ?? ""),
+            "receiptDetails" => $receiptDetails,
+            "createdAt" => $frow["created_at"] ?? ""
+        ];
+    }
+
+    $allFeesCompleted = $activeCount > 0
+        ? ($activeCompletedCount >= $activeCount)
+        : ($enrTotalCount > 0 && $allCompletedCount >= $enrTotalCount);
+
+    $studentBalanceVal = (float)($studentRow["balance"] ?? 0);
+    $remainingBalance = $allFeesCompleted ? 0.0 : max($studentBalanceVal, $sumActiveBalance);
+    $totalCourseFees = (float)($studentRow["total_fees"] ?? 0);
+    if ($totalCourseFees <= 0 && $sumEnrFees > 0) {
+        $totalCourseFees = $sumEnrFees;
+    }
+
+    $studentNormalized = normalizeStudent($studentRow);
+    $studentNormalized["feeCompleted"] = $allFeesCompleted;
+    $studentNormalized["activeEnrollmentsCount"] = $activeCount;
+    $studentNormalized["feeCompletedCount"] = $activeCount > 0 ? $activeCompletedCount : $allCompletedCount;
+    $studentNormalized["totalPaid"] = round($totalPaid, 2);
+    $studentNormalized["paymentCount"] = count($paymentsOut);
+
+    echo json_encode([
+        "ok" => true,
+        "student" => $studentNormalized,
+        "enrollments" => $enrollmentsOut,
+        "payments" => $paymentsOut,
+        "summary" => [
+            "totalPaid" => round($totalPaid, 2),
+            "totalCourseFees" => round($totalCourseFees, 2),
+            "remainingBalance" => round($remainingBalance, 2),
+            "paymentCount" => count($paymentsOut),
+            "lastPaymentDate" => $lastPaymentDate,
+            "allFeesCompleted" => $allFeesCompleted
+        ]
     ]);
 }
 

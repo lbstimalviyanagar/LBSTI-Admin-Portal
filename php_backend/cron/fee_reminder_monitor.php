@@ -11,7 +11,12 @@ require_once 'controllers/FeeController.php';
 date_default_timezone_set('Asia/Kolkata');
 echo "[" . date("Y-m-d H:i:s") . "] LBSTI Daily Fee Reminder Monitor starting...\n";
 $data = getDailyDueFeeReminders($pdo, true);
-$targets = array_merge($data['dueToday'] ?? [], $data['overdue'] ?? [], $data['dueSoon'] ?? []);
+$targets = array_values(array_filter(
+    array_merge($data['dueToday'] ?? [], $data['overdue'] ?? [], $data['dueSoon'] ?? []),
+    function ($item) {
+        return empty($item['feeCompleted']);
+    }
+));
 echo "Found " . count($targets) . " student(s) due today, due soon, or overdue.\n";
 
 foreach ($targets as $item) {

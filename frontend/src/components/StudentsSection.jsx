@@ -5,6 +5,7 @@ import api from "../services/api";
 import { useTableSort } from "../hooks/useTableSort";
 import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
+import StudentFeeLedgerModal, { FeeCompleteConfirmDialog } from "./StudentFeeLedgerModal";
 import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 
@@ -62,7 +63,7 @@ function parseCsvRows(text) {
   return rows;
 }
 
-export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast }) {
+export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast, onRecordPayment }) {
   const [tab, setTab] = useState("dashboard");
   const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
   const [summaryDateRange, setSummaryDateRange] = useState("month");
@@ -141,6 +142,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return () => { isMounted = false; };
   }, []);
 
+  const [studentFeeStatusFilter, setStudentFeeStatusFilter] = useState("All");
+  const [enrollmentFeeStatusFilter, setEnrollmentFeeStatusFilter] = useState("All");
+  const [ledgerTarget, setLedgerTarget] = useState(null);
+  const [feeConfirmTarget, setFeeConfirmTarget] = useState({ open: false, type: null, record: null, isReopen: false });
+  const [savingFeeComplete, setSavingFeeComplete] = useState(false);
+  const [feeStatusOverrides, setFeeStatusOverrides] = useState({});
+
+  useEffect(() => {
+    setFeeStatusOverrides({});
+  }, [students, enrollments]);
+
   // Search state for Students List tab
   const [studentSearchQuery, setStudentSearchQuery] = useState("");
 
@@ -160,6 +172,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     setEnrollmentFacultyFilter("All");
     setEnrollmentSourceFilter("All");
     setEnrollmentStatusFilter("All");
+    setEnrollmentFeeStatusFilter("All");
     setEnrollmentDateFilter("all");
     setEnrollmentCustomFrom("");
     setEnrollmentCustomTo("");
@@ -322,6 +335,27 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return ids;
   }, [students, summaryEnrollments, currentMonthEnrollments]);
 
+  const getEffectiveStudentFeeState = (st) => {
+    const key = `STU::${String(st.studentId || st.id).toLowerCase()}`;
+    return feeStatusOverrides[key] || {
+      feeCompleted: !!st.feeCompleted,
+      feeCompletedAt: st.feeCompletedAt || null,
+      feeCompletedBy: st.feeCompletedBy || null,
+      feeCompletedNote: st.feeCompletedNote || null
+    };
+  };
+
+  const getEffectiveEnrollmentFeeState = (en) => {
+    const enrKey = `ENR::${String(en.enrollmentId || en.id).toLowerCase()}`;
+    const stuKey = `STU::${String(en.studentId || "").toLowerCase()}`;
+    return feeStatusOverrides[enrKey] || feeStatusOverrides[stuKey] || {
+      feeCompleted: !!en.feeCompleted,
+      feeCompletedAt: en.feeCompletedAt || null,
+      feeCompletedBy: en.feeCompletedBy || null,
+      feeCompletedNote: en.feeCompletedNote || null
+    };
+  };
+
   // Filtered students for Students List tab
   const filteredStudents = useMemo(() => {
     const q = studentSearchQuery.toLowerCase().trim();
@@ -329,6 +363,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       if (studentCategoryFilter !== "all") {
         const categoryIds = categoryStudentIds[studentCategoryFilter];
         if (!categoryIds?.has(String(st.studentId || "").trim().toLowerCase())) return false;
+      }
+      if (studentFeeStatusFilter !== "All") {
+        const feeDone = !!getEffectiveStudentFeeState(st).feeCompleted;
+        if (studentFeeStatusFilter === "Completed" && !feeDone) return false;
+        if (studentFeeStatusFilter === "Pending" && feeDone) return false;
       }
       if (!q) return true;
       const idMatch = String(st.studentId || "").toLowerCase().includes(q);
@@ -339,7 +378,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       const remarksMatch = String(st.remarks || "").toLowerCase().includes(q);
       return idMatch || nameMatch || guardianMatch || phoneMatch || emailMatch || remarksMatch;
     });
-  }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds]);
+  }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds, studentFeeStatusFilter, feeStatusOverrides]);
 
   // Unique course & faculty options for Enrollments filter
   const enrollmentCourseOptions = useMemo(() => {
@@ -390,6 +429,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         return false;
       }
 
+      // 3b. Fee Status filter
+      if (enrollmentFeeStatusFilter !== "All") {
+        const feeDone = !!getEffectiveEnrollmentFeeState(en).feeCompleted;
+        if (enrollmentFeeStatusFilter === "Completed" && !feeDone) return false;
+        if (enrollmentFeeStatusFilter === "Pending" && feeDone) return false;
+      }
+
       // 4. Source filter (checks enrollment source, or matched student source/remarks)
       const st = studentMap.get(String(en.studentId || "").toLowerCase());
       if (enrollmentSourceFilter !== "All") {
@@ -432,10 +478,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     enrollmentFacultyFilter,
     enrollmentSourceFilter,
     enrollmentStatusFilter,
+    enrollmentFeeStatusFilter,
     enrollmentDateFilter,
     enrollmentCustomFrom,
     enrollmentCustomTo,
-    studentMap
+    studentMap,
+    feeStatusOverrides
   ]);
 
   // Sorting state for Students List tab
@@ -476,11 +524,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
 
   useEffect(() => {
     setStudentPage(1);
-  }, [studentSearchQuery, studentCategoryFilter, studentPageSize]);
+  }, [studentSearchQuery, studentCategoryFilter, studentFeeStatusFilter, studentPageSize]);
 
   useEffect(() => {
     setEnrollmentPage(1);
-  }, [enrollmentSearchQuery, enrollmentCourseFilter, enrollmentFacultyFilter, enrollmentSourceFilter, enrollmentStatusFilter, enrollmentDateFilter, enrollmentCustomFrom, enrollmentCustomTo, enrollmentPageSize]);
+  }, [enrollmentSearchQuery, enrollmentCourseFilter, enrollmentFacultyFilter, enrollmentSourceFilter, enrollmentStatusFilter, enrollmentFeeStatusFilter, enrollmentDateFilter, enrollmentCustomFrom, enrollmentCustomTo, enrollmentPageSize]);
 
   // Sorting state for Enrollments tab
   const {
@@ -659,6 +707,55 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       onRefresh();
     } catch (err) {
       addToast(err.message || `Failed to ${nextStatus.toLowerCase()} student.`, true);
+    }
+  };
+
+  const handleConfirmFeeComplete = async (note) => {
+    const { type, record, isReopen } = feeConfirmTarget;
+    if (!record) return;
+    setSavingFeeComplete(true);
+    try {
+      const payload = type === "enrollment"
+        ? {
+            enrollmentId: record.enrollmentId || record.id,
+            studentId: record.studentId,
+            completed: !isReopen,
+            note
+          }
+        : {
+            studentId: record.studentId || record.id,
+            markAllActive: true,
+            completed: !isReopen,
+            note
+          };
+      const res = await api.markFeeComplete(payload);
+      const nextState = {
+        feeCompleted: !isReopen,
+        feeCompletedAt: res?.feeCompletedAt || null,
+        feeCompletedBy: res?.feeCompletedBy || null,
+        feeCompletedNote: res?.feeCompletedNote || note || null
+      };
+      setFeeStatusOverrides(prev => {
+        const next = { ...prev };
+        if (type === "enrollment") {
+          next[`ENR::${String(record.enrollmentId || record.id).toLowerCase()}`] = nextState;
+        } else {
+          next[`STU::${String(record.studentId || record.id).toLowerCase()}`] = nextState;
+          enrollments
+            .filter(en => String(en.studentId || "").toLowerCase() === String(record.studentId || "").toLowerCase() && normalizeEnrollmentStatus(en.status) === "Active")
+            .forEach(en => {
+              next[`ENR::${String(en.enrollmentId || en.id).toLowerCase()}`] = nextState;
+            });
+        }
+        return next;
+      });
+      addToast(res?.message || (isReopen ? "Fee status reopened." : "Fee marked as completed."));
+      setFeeConfirmTarget({ open: false, type: null, record: null, isReopen: false });
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      addToast(err?.message || "Failed to update fee completion status.", true);
+    } finally {
+      setSavingFeeComplete(false);
     }
   };
 
@@ -1580,6 +1677,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   autoComplete="off"
                 />
               </div>
+              <select
+                className="select"
+                value={studentFeeStatusFilter}
+                onChange={(e) => setStudentFeeStatusFilter(e.target.value)}
+                aria-label="Filter students by fee status"
+                style={{ minWidth: "155px" }}
+              >
+                <option value="All">All Fee Status</option>
+                <option value="Completed">Fee Completed</option>
+                <option value="Pending">Fee Pending</option>
+              </select>
               <input type="file" id="import-students" style={{display: "none"}} accept=".csv" onChange={e => handleImportCSV(e, "students")} />
               <button className="btn primary" onClick={() => document.getElementById("import-students").click()} disabled={importing}>
                 <span className="ic"><Icon name="upload" size={16} /></span> Import CSV
@@ -1638,18 +1746,19 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   <SortableTh colKey="email" label="Email" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
                   <th scope="col">Remarks</th>
                   <SortableTh colKey="status" label="Status" sortKey={studentSortKey} sortDirection={studentSortDir} onSort={handleStudentSort} />
+                  <th scope="col">Fee Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedStudents.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="8" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
-                      {studentSearchQuery ? (
+                    <td colSpan="9" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                      {studentSearchQuery || studentFeeStatusFilter !== "All" ? (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
-                          <span>No students found matching "{studentSearchQuery}".</span>
-                          <button className="btn sm" type="button" onClick={() => setStudentSearchQuery("")}>
-                            Clear search
+                          <span>No students found matching current filters.</span>
+                          <button className="btn sm" type="button" onClick={() => { setStudentSearchQuery(""); setStudentFeeStatusFilter("All"); }}>
+                            Clear filters
                           </button>
                         </div>
                       ) : (
@@ -1660,10 +1769,16 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 ) : (
                   sortedStudents
                     .slice((studentPage - 1) * studentPageSize, studentPage * studentPageSize)
-                    .map(st => (
+                    .map(st => {
+                      const stFeeState = getEffectiveStudentFeeState(st);
+                      const isStudentActive = String(st.status || "Active").toLowerCase() !== "inactive";
+                      const feeTooltip = stFeeState.feeCompleted
+                        ? `Completed${stFeeState.feeCompletedAt ? ` on ${stFeeState.feeCompletedAt}` : ""}${stFeeState.feeCompletedBy ? ` by ${stFeeState.feeCompletedBy}` : ""}${stFeeState.feeCompletedNote ? ` (${stFeeState.feeCompletedNote})` : ""}`
+                        : "Fee pending / active cycle";
+                      return (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
-                          <td colSpan="8" className="mobile-edit-row">
+                          <td colSpan="9" className="mobile-edit-row">
                             <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                               <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
                               <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
@@ -1679,7 +1794,25 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                           <>
                             <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
                             <td data-label="Student Name" data-card-primary>
-                              <strong>{st.name}</strong>
+                              <button
+                                type="button"
+                                className="student-ledger-link"
+                                onClick={() => setLedgerTarget({ studentId: st.studentId || st.id, initialStudent: st })}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  textAlign: "left",
+                                  cursor: "pointer",
+                                  fontWeight: 700,
+                                  color: "#1d4ed8",
+                                  fontSize: "inherit",
+                                  fontFamily: "inherit"
+                                }}
+                                title="View Student Fee Ledger & Profile"
+                              >
+                                {st.name}
+                              </button>
                               {st.identityReview && (
                                 <small
                                   title={st.identityReviewReason}
@@ -1695,29 +1828,84 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             <td data-label="Remarks">{st.remarks || "–"}</td>
                             <td data-label="Status">
                               <span className="pill" style={{
-                                color: String(st.status || "Active").toLowerCase() === "inactive" ? "#b91c1c" : "#15803d",
-                                background: String(st.status || "Active").toLowerCase() === "inactive" ? "#fee2e2" : "#dcfce7"
+                                color: !isStudentActive ? "#b91c1c" : "#15803d",
+                                background: !isStudentActive ? "#fee2e2" : "#dcfce7"
                               }}>
-                                {String(st.status || "Active").toLowerCase() === "inactive" ? "Inactive" : "Active"}
+                                {!isStudentActive ? "Inactive" : "Active"}
                               </span>
+                            </td>
+                            <td data-label="Fee Status">
+                              {stFeeState.feeCompleted ? (
+                                <span
+                                  className="pill"
+                                  title={feeTooltip}
+                                  style={{
+                                    background: "#dcfce7",
+                                    color: "#15803d",
+                                    border: "1px solid #86efac",
+                                    fontWeight: 700,
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  ✓ Fee Completed
+                                </span>
+                              ) : (
+                                <span
+                                  className="pill"
+                                  title={feeTooltip}
+                                  style={{
+                                    background: isStudentActive ? "#fef3c7" : "#f1f5f9",
+                                    color: isStudentActive ? "#92400e" : "#475569",
+                                    border: `1px solid ${isStudentActive ? "#fde68a" : "#cbd5e1"}`,
+                                    fontWeight: 600,
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  {isStudentActive ? "Active / Fee Due" : "Inactive"}
+                                </span>
+                              )}
                             </td>
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                 <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
+                                {(isStudentActive || stFeeState.feeCompleted) && (
+                                  stFeeState.feeCompleted ? (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      style={{ background: "#fef3c7", color: "#92400e", borderColor: "#f59e0b" }}
+                                      onClick={() => setFeeConfirmTarget({ open: true, type: "student", record: st, isReopen: true })}
+                                      title="Reopen fee completion status"
+                                    >
+                                      Reopen Fee
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="btn sm"
+                                      style={{ background: "#dcfce7", color: "#15803d", borderColor: "#86efac", fontWeight: 700 }}
+                                      onClick={() => setFeeConfirmTarget({ open: true, type: "student", record: st, isReopen: false })}
+                                      title="Mark all active course fees completed"
+                                    >
+                                      ✓ Mark Fee Complete
+                                    </button>
+                                  )
+                                )}
                                 <button
-                                  className={`btn sm ${String(st.status || "Active").toLowerCase() === "inactive" ? "primary" : ""}`}
+                                  className={`btn sm ${!isStudentActive ? "primary" : ""}`}
                                   type="button"
                                   onClick={() => handleToggleStudentStatus(st)}
-                                  aria-label={`${String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"} ${st.name}`}
+                                  aria-label={`${!isStudentActive ? "Activate" : "Deactivate"} ${st.name}`}
                                 >
-                                  {String(st.status || "Active").toLowerCase() === "inactive" ? "Activate" : "Deactivate"}
+                                  {!isStudentActive ? "Activate" : "Deactivate"}
                                 </button>
                               </div>
                             </td>
                           </>
                         )}
                       </tr>
-                    ))
+                      );
+                    })
                 )}
               </tbody>
             </table>
@@ -1850,6 +2038,20 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 </select>
               </div>
 
+              {/* Fee status dropdown */}
+              <div className="fl">
+                <select
+                  className="select"
+                  value={enrollmentFeeStatusFilter}
+                  onChange={(e) => setEnrollmentFeeStatusFilter(e.target.value)}
+                  aria-label="Filter enrollments by fee status"
+                >
+                  <option value="All">All Fee Status</option>
+                  <option value="Completed">Fee Completed</option>
+                  <option value="Pending">Fee Pending</option>
+                </select>
+              </div>
+
               {/* Any date dropdown */}
               <div className="fl">
                 <DateRangeFilter
@@ -1942,13 +2144,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   <th scope="col">Faculty ID &amp; Name</th>
                   <th scope="col">Batch ID &amp; Timing</th>
                   <SortableTh colKey="status" label="Status" sortKey={enrSortKey} sortDirection={enrSortDir} onSort={handleEnrSort} />
+                  <th scope="col">Fee Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {sortedEnrollments.length === 0 ? (
                   <tr className="empty-row">
-                    <td colSpan="8" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
+                    <td colSpan="9" style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--muted)" }}>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
                         <b>No enrollments found matching criteria</b>
                         <span>Try adjusting your search terms or clearing active filters.</span>
@@ -1967,10 +2170,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                       const batchLabel = en.batchCode || (en.batchRecordId ? `#${en.batchRecordId}` : null);
                       const isEditingEnBatch = editingEnrollmentBatch?.enrollmentRecordId === en.id;
                       const isEditingSchedule = editingEnrollmentAssignment?.enrollmentRecordId === en.id;
+                      const enFeeState = getEffectiveEnrollmentFeeState(en);
+                      const isEnrActive = normalizeEnrollmentStatus(en.status) === "Active";
+                      const enFeeTooltip = enFeeState.feeCompleted
+                        ? `Completed${enFeeState.feeCompletedAt ? ` on ${enFeeState.feeCompletedAt}` : ""}${enFeeState.feeCompletedBy ? ` by ${enFeeState.feeCompletedBy}` : ""}${enFeeState.feeCompletedNote ? ` (${enFeeState.feeCompletedNote})` : ""}`
+                        : "Fee pending / active cycle";
                       return (
                         <tr key={en.id}>
                           {editingEnrollment?.id === en.id ? (
-                            <td colSpan="8" className="mobile-edit-row">
+                            <td colSpan="9" className="mobile-edit-row">
                               <form onSubmit={handleUpdateEnrollment} style={{display:"flex", gap: "10px", flexWrap: "wrap"}}>
                                 <input className="input" value={editingEnrollment.enrollmentId} disabled title="Enrollment IDs are permanent because payment history may reference them." placeholder="Enrollment ID" />
                                 <input className="input" value={editingEnrollment.studentId} disabled title="Student links are permanent to preserve payment and attendance history." placeholder="Student ID" />
@@ -2029,7 +2237,25 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             <>
                               <td data-label="Enrollment ID" style={{ fontWeight: "600", color: "#1e293b" }}>{en.enrollmentId}</td>
                               <td data-label="Student" data-card-primary>
-                                <strong>{displayName}</strong>
+                                <button
+                                  type="button"
+                                  className="student-ledger-link"
+                                  onClick={() => setLedgerTarget({ studentId: en.studentId, initialStudent: st || { studentId: en.studentId, name: displayName } })}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    padding: 0,
+                                    textAlign: "left",
+                                    cursor: "pointer",
+                                    fontWeight: 700,
+                                    color: "#1d4ed8",
+                                    fontSize: "inherit",
+                                    fontFamily: "inherit"
+                                  }}
+                                  title="View Student Fee Ledger & Profile"
+                                >
+                                  {displayName}
+                                </button>
                                 <small style={{ display: "block", color: "var(--muted)", marginTop: "2px" }}>{en.studentId}</small>
                               </td>
                               <td data-label="DOA">{en.doa || "–"}</td>
@@ -2181,9 +2407,63 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                   {en.status || 'Active'}
                                 </span>
                               </td>
+                              <td data-label="Fee Status">
+                                {enFeeState.feeCompleted ? (
+                                  <span
+                                    className="pill"
+                                    title={enFeeTooltip}
+                                    style={{
+                                      background: "#dcfce7",
+                                      color: "#15803d",
+                                      border: "1px solid #86efac",
+                                      fontWeight: 700,
+                                      whiteSpace: "nowrap"
+                                    }}
+                                  >
+                                    ✓ Fee Completed
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="pill"
+                                    title={enFeeTooltip}
+                                    style={{
+                                      background: isEnrActive ? "#fef3c7" : "#f1f5f9",
+                                      color: isEnrActive ? "#92400e" : "#475569",
+                                      border: `1px solid ${isEnrActive ? "#fde68a" : "#cbd5e1"}`,
+                                      fontWeight: 600,
+                                      whiteSpace: "nowrap"
+                                    }}
+                                  >
+                                    {isEnrActive ? "Active / Fee Due" : (en.status || "–")}
+                                  </span>
+                                )}
+                              </td>
                               <td data-label="Actions" data-card-actions>
-                                <div style={{ display: "flex", gap: "6px" }}>
+                                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                   <button className="btn sm" onClick={() => setEditingEnrollment(en)}>Edit</button>
+                                  {(isEnrActive || enFeeState.feeCompleted) && (
+                                    enFeeState.feeCompleted ? (
+                                      <button
+                                        type="button"
+                                        className="btn sm"
+                                        style={{ background: "#fef3c7", color: "#92400e", borderColor: "#f59e0b" }}
+                                        onClick={() => setFeeConfirmTarget({ open: true, type: "enrollment", record: { ...en, studentName: displayName }, isReopen: true })}
+                                        title="Reopen fee status for this course"
+                                      >
+                                        Reopen Fee
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="btn sm"
+                                        style={{ background: "#dcfce7", color: "#15803d", borderColor: "#86efac", fontWeight: 700 }}
+                                        onClick={() => setFeeConfirmTarget({ open: true, type: "enrollment", record: { ...en, studentName: displayName }, isReopen: false })}
+                                        title="Mark this course fee as completed"
+                                      >
+                                        ✓ Mark Fee Complete
+                                      </button>
+                                    )
+                                  )}
                                   <button className="btn sm" onClick={() => handleArchiveEnrollment(en.id)} disabled={String(en.status).toLowerCase() === "archived"}>Archive</button>
                                 </div>
                               </td>
@@ -2421,6 +2701,32 @@ export default function StudentsSection({ students = [], enrollments = [], user,
           </div>
         </div>
       )}
+
+      <FeeCompleteConfirmDialog
+        isOpen={feeConfirmTarget.open}
+        isReopen={feeConfirmTarget.isReopen}
+        studentName={feeConfirmTarget.record?.studentName || feeConfirmTarget.record?.name || ""}
+        studentId={feeConfirmTarget.record?.studentId || ""}
+        courseName={feeConfirmTarget.type === "enrollment" ? (feeConfirmTarget.record?.course || "") : ""}
+        enrollmentId={feeConfirmTarget.type === "enrollment" ? (feeConfirmTarget.record?.enrollmentId || "") : ""}
+        busy={savingFeeComplete}
+        onConfirm={handleConfirmFeeComplete}
+        onCancel={() => !savingFeeComplete && setFeeConfirmTarget({ open: false, type: null, record: null, isReopen: false })}
+      />
+
+      <StudentFeeLedgerModal
+        studentId={ledgerTarget?.studentId}
+        initialStudent={ledgerTarget?.initialStudent}
+        onClose={() => setLedgerTarget(null)}
+        onRecordPayment={onRecordPayment ? (payload) => {
+          setLedgerTarget(null);
+          onRecordPayment(payload);
+        } : undefined}
+        onFeeStatusChanged={() => {
+          if (onRefresh) return onRefresh();
+        }}
+        onToast={addToast}
+      />
     </section>
   );
 }

@@ -12,7 +12,9 @@ export default function PaymentsPage({
   onUpdatePayment,
   onDeletePayment,
   onRefresh,
-  onToast
+  onToast,
+  paymentPrefill,
+  onClearPaymentPrefill
 }) {
   return (
     <PaymentsSection
@@ -27,6 +29,8 @@ export default function PaymentsPage({
       onDeletePayment={onDeletePayment}
       onRefresh={onRefresh}
       onToast={onToast}
+      paymentPrefill={paymentPrefill}
+      onClearPaymentPrefill={onClearPaymentPrefill}
     />
   );
 }

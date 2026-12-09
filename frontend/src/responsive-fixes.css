@@ -168,3 +168,14 @@ select {
   }
 }
 
+.student-ledger-link {
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.student-ledger-link:hover,
+.student-ledger-link:focus-visible {
+  text-decoration: underline !important;
+  color: #1e40af !important;
+}
+

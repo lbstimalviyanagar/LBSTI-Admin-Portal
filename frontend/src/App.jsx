@@ -78,6 +78,7 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [feeLoadError, setFeeLoadError] = useState('');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+  const [paymentPrefill, setPaymentPrefill] = useState(null);
 
   const [tab, setTabState] = useState(() => {
     try {
@@ -747,6 +748,10 @@ export default function App() {
               onGoToNewLead={() => setTab('new')}
               onRefresh={refreshDashboard}
               onToast={addToast}
+              onRecordPayment={(payload) => {
+                setPaymentPrefill(payload);
+                setTab('payments');
+              }}
             />
           ))}
 
@@ -799,6 +804,8 @@ export default function App() {
               onDeletePayment={handleDeletePayment}
               onRefresh={() => loadData(false)}
               onToast={addToast}
+              paymentPrefill={paymentPrefill}
+              onClearPaymentPrefill={() => setPaymentPrefill(null)}
             />
           )}
 
@@ -818,6 +825,10 @@ export default function App() {
               loading={loading}
               onRefresh={loadData}
               onToast={addToast}
+              onRecordPayment={(payload) => {
+                setPaymentPrefill(payload);
+                setTab('payments');
+              }}
             />
           )}
 
