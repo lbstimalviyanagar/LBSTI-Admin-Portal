@@ -461,7 +461,11 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
         getStudentFeeLedger($pdo, $id);
     } else {
         requireMenuPermission($user, 'students', $pdo);
-        if ($id === "import-csv" && $method === "POST") {
+        if ($id === "duplicates" && $method === "GET") {
+            findPossibleDuplicateStudents($pdo);
+        } elseif ($id === "merge" && $method === "POST") {
+            mergeDuplicateStudent($pdo, is_array($body) ? $body : [], $user);
+        } elseif ($id === "import-csv" && $method === "POST") {
             if (strtolower($user['role'] ?? '') !== 'admin') {
                 http_response_code(403);
                 echo json_encode(["message" => "Only administrators can import student CSV data."]);

@@ -265,6 +265,8 @@ export default function PaymentsSection({
   const [waMessageType, setWaMessageType] = useState('pending_fee'); // 'pending_fee' | 'assignment' | 'receipt' | 'custom'
   const [waRecipientName, setWaRecipientName] = useState('');
   const [waRecipientPhone, setWaRecipientPhone] = useState('');
+  const [waRegisteredPhone, setWaRegisteredPhone] = useState('');
+  const [waStudentAltPhone, setWaStudentAltPhone] = useState('');
   const [waRecipientEmail, setWaRecipientEmail] = useState('');
   const [waStudentId, setWaStudentId] = useState('');
   const [waCourseName, setWaCourseName] = useState('');
@@ -620,19 +622,49 @@ export default function PaymentsSection({
     if (onClearPaymentPrefill) onClearPaymentPrefill();
   }, [paymentPrefill, handleOpenRecordPaymentFromLedger, onClearPaymentPrefill]);
 
+  const resolveStudentForFee = useCallback((fee) => {
+    if (!fee) return {};
+    const stuList = students || [];
+    const enrList = enrollments || [];
+
+    // 1. Strict match by studentId
+    const feeSid = String(fee.studentId || '').trim().toLowerCase();
+    if (feeSid) {
+      const bySid = stuList.find(s => String(s.studentId || '').trim().toLowerCase() === feeSid);
+      if (bySid) return bySid;
+    }
+
+    // 2. Match via enrollmentId -> enrollment's studentId
+    const feeEnrId = String(fee.enrollmentId || '').trim().toLowerCase();
+    if (feeEnrId && feeEnrId !== 'bulk') {
+      const enr = enrList.find(e => String(e.enrollmentId || '').trim().toLowerCase() === feeEnrId);
+      if (enr?.studentId) {
+        const enrSid = String(enr.studentId).trim().toLowerCase();
+        const byEnrSid = stuList.find(s => String(s.studentId || '').trim().toLowerCase() === enrSid);
+        if (byEnrSid) return byEnrSid;
+      }
+    }
+
+    // 3. Fallback to exact phone ONLY if BOTH studentId and enrollmentId are absent
+    if (!feeSid && (!feeEnrId || feeEnrId === 'bulk')) {
+      const feePhoneDigits = String(fee.studentPhone || '').replace(/\D/g, '').slice(-10);
+      if (feePhoneDigits.length === 10) {
+        const byPhone = stuList.find(s => String(s.phone || '').replace(/\D/g, '').slice(-10) === feePhoneDigits);
+        if (byPhone) return byPhone;
+      }
+    }
+
+    return {};
+  }, [students, enrollments]);
+
   const handleStartEditPayment = (fee) => {
     setEditingPayment(fee);
     setFeeTab('payment');
 
-    const matchedStudent = students.find(s =>
-      fee.studentId && String(s.studentId) === String(fee.studentId)
-    ) || students.find(s =>
-      String(s.id) === String(fee.enquiryId) ||
-      (fee.studentName && s.name && s.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || enquiries.find(e =>
-      String(e.id) === String(fee.enquiryId) ||
-      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
-    );
+    const resolvedStudent = resolveStudentForFee(fee);
+    const matchedStudent = resolvedStudent?.id
+      ? resolvedStudent
+      : (!fee.studentId ? (enquiries || []).find(e => fee.enquiryId && String(e.id) === String(fee.enquiryId)) : null);
 
     if (matchedStudent) {
       setSelectedStudent(matchedStudent);
@@ -836,8 +868,9 @@ export default function PaymentsSection({
     }
 
     let receiptNumber;
+    let issued;
     try {
-      const issued = await api.issueReceipt(fee.id);
+      issued = await api.issueReceipt(fee.id);
       if (!issued || !issued.receiptNumber) throw new Error('The server did not return a receipt number.');
       receiptNumber = issued.receiptNumber;
     } catch (err) {
@@ -846,20 +879,17 @@ export default function PaymentsSection({
       return;
     }
 
-    const enquiry = students.find(e =>
-      (fee.studentId && String(e.studentId) === String(fee.studentId)) ||
-      String(e.id) === String(fee.enquiryId) ||
-      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || enquiries.find(e =>
-      String(e.id) === String(fee.enquiryId) ||
-      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || {};
+    const matchedStudent = resolveStudentForFee(fee);
+    const matchedEnquiry = (!matchedStudent?.id && !fee.studentId && fee.enquiryId)
+      ? ((enquiries || []).find(e => String(e.id) === String(fee.enquiryId)) || {})
+      : {};
+    const record = matchedStudent?.id ? matchedStudent : matchedEnquiry;
     const details = fee.receiptDetails || {};
-    const receiptStudentName = fee.studentName || enquiry.name || "Student";
-    const receiptStudentId = fee.studentId || details.studentId || enquiry.studentId || "–";
-    const receiptPhone = fee.studentPhone || enquiry.phone || enquiry.mobile || "–";
-    const receiptCourse = fee.course || details.course || details.batch || enquiry.course || "–";
-    const receiptBatch = details.batch || fee.course || enquiry.batch || "–";
+    const receiptStudentName = fee.studentName || record.name || "Student";
+    const receiptStudentId = issued?.studentId || fee.studentId || details.studentId || record.studentId || "–";
+    const receiptPhone = issued?.studentPhone || matchedStudent?.phone || fee.studentPhone || matchedEnquiry?.phone || "–";
+    const receiptCourse = fee.course || details.course || details.batch || record.course || "–";
+    const receiptBatch = details.batch || fee.course || record.batch || "–";
     const receiptTransactionId = fee.transactionId || details.transactionId || "–";
     const isOnline = String(fee.mode || '').toLowerCase().includes('upi') || String(fee.mode || '').toLowerCase().includes('online');
     const isCheque = String(fee.mode || '').toLowerCase().includes('cheque') || String(fee.mode || '').toLowerCase().includes('bank') || String(fee.mode || '').toLowerCase().includes('card');
@@ -1071,21 +1101,16 @@ export default function PaymentsSection({
       return;
     }
 
-    const student = (students || []).find(s => 
-      String(s.id) === String(fee.enquiryId) || 
-      String(s.studentId) === String(fee.studentId) || 
-      (fee.studentPhone && s.phone === fee.studentPhone) || 
-      (fee.studentName && s.name && s.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || (enquiries || []).find(e => 
-      String(e.id) === String(fee.enquiryId) || 
-      (fee.studentPhone && e.phone === fee.studentPhone) || 
-      (fee.studentName && e.name && e.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || {};
+    const student = resolveStudentForFee(fee);
+    const fallbackEnquiry = (!student?.id && !fee.studentId && fee.enquiryId)
+      ? ((enquiries || []).find(e => String(e.id) === String(fee.enquiryId)) || {})
+      : {};
 
-    const studentName = fee.studentName || student.name || 'Student';
-    const phone = fee.studentPhone || student.phone || student.mobile || '';
-    const email = student.email || '';
-    const studentId = fee.studentId || student.studentId || '';
+    const studentName = fee.studentName || student.name || fallbackEnquiry.name || 'Student';
+    const phone = issued?.studentPhone || student.phone || fee.studentPhone || fallbackEnquiry.phone || '';
+    const altPhone = issued?.studentAltPhone || student.altPhone || fee.studentAltPhone || '';
+    const email = student.email || fee.studentEmail || fallbackEnquiry.email || '';
+    const studentId = issued?.studentId || fee.studentId || student.studentId || '';
     const course = fee.course || student.course || student.courses || 'Professional Course';
 
     let pendingAmt = 0;
@@ -1105,6 +1130,8 @@ export default function PaymentsSection({
     setWaTargetFee(fee);
     setWaRecipientName(studentName);
     setWaRecipientPhone(phone);
+    setWaRegisteredPhone(phone);
+    setWaStudentAltPhone(altPhone);
     setWaRecipientEmail(email);
     setWaStudentId(studentId);
     setWaCourseName(course);
@@ -1135,11 +1162,44 @@ export default function PaymentsSection({
     setShowWhatsAppModal(true);
   };
 
+  // Direct 1-click Receipt WhatsApp dispatch from Recent Transactions table
+  const handleSendDirectWhatsAppReceipt = (tx) => {
+    const fee = tx?.fee || {};
+    const matchedStudent = resolveStudentForFee(fee);
+    const targetPhone = matchedStudent.phone || tx?.studentPhone || fee.studentPhone || '';
+    const receiptMessage = buildWhatsAppText('receipt', {
+      name: tx.studentName,
+      studentId: tx.studentId || matchedStudent.studentId || '',
+      course: tx.course,
+      receiptNumber: tx.receiptNo,
+      amount: String(tx.amount || '0'),
+      date: tx.date,
+      mode: tx.mode,
+      transactionId: fee.transactionId || fee.receiptDetails?.transactionId || ''
+    });
+
+    const waUrl = getWhatsAppUrl(targetPhone, receiptMessage);
+    if (!waUrl) {
+      onToast && onToast(`No valid registered phone found for ${tx.studentName}. Opening message dialog so you can select/enter a number.`, true);
+      handleOpenWhatsAppModal(fee);
+      return;
+    }
+
+    // Ensure receipt number is persisted if not yet issued on server
+    if (!fee.receiptNumber && tx.id) {
+      api.issueReceipt(tx.id).catch(() => {});
+    }
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
+
   // Open Interactive WhatsApp Choice Modal from Outstanding Dues Table
   const handleOpenWhatsAppModalFromDues = (item) => {
     setWaTargetFee(null);
     setWaRecipientName(item.name || 'Student');
-    setWaRecipientPhone(item.phone && item.phone !== '–' ? item.phone : '');
+    const cleanPhone = item.phone && item.phone !== '–' ? item.phone : '';
+    setWaRecipientPhone(cleanPhone);
+    setWaRegisteredPhone(cleanPhone);
+    setWaStudentAltPhone(item.altPhone || '');
     setWaRecipientEmail('');
     setWaStudentId(item.studentId || '');
     setWaCourseName(item.course || 'Professional Course');
@@ -1188,7 +1248,8 @@ export default function PaymentsSection({
     const csvContent = [
       headers.map(escapeCsv).join(","),
       ...exportList.map((f) => {
-        const enquiry = students.find(e => String(e.id) === String(f.enquiryId)) || {};
+        const resolvedStu = resolveStudentForFee(f);
+        const enquiry = resolvedStu?.id ? resolvedStu : ((!f.studentId && f.enquiryId) ? ((enquiries || []).find(e => String(e.id) === String(f.enquiryId)) || {}) : {});
         const details = f.receiptDetails || {};
         const items = details.items || {
           others: {
@@ -1445,11 +1506,12 @@ export default function PaymentsSection({
   // Recent Transactions calculation from filtered fees
   const recentTransactions = useMemo(() => {
     return filteredFees.map((f) => {
-      const student = students.find(s => f.studentId && String(s.studentId) === String(f.studentId)) ||
-                      students.find(s => String(s.id) === String(f.enquiryId)) ||
-                      enquiries.find(e => String(e.id) === String(f.enquiryId)) || {};
+      const student = resolveStudentForFee(f);
+      const fallbackEnquiry = (!student?.id && !f.studentId && f.enquiryId)
+        ? ((enquiries || []).find(e => String(e.id) === String(f.enquiryId)) || {})
+        : {};
       const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
-      const studentName = f.studentName || student.name || "Enrolled Student";
+      const studentName = f.studentName || student.name || fallbackEnquiry.name || "Enrolled Student";
       const course = f.course || f.receiptDetails?.course || f.receiptDetails?.batch || student.course || "–";
       const dateStr = f.paymentDate ? fmtDate(f.paymentDate) : fmtDate(new Date());
       const amount = Number(f.amount || 0);
@@ -1460,9 +1522,10 @@ export default function PaymentsSection({
         id: f.id,
         receiptNo,
         studentId: f.studentId || student.studentId || '',
-        enquiryId: f.enquiryId || student.id || null,
+        enquiryId: f.enquiryId || null,
         studentName,
-        studentPhone: student.phone || f.studentPhone || f.phone || '',
+        studentPhone: f.studentPhone || student.phone || fallbackEnquiry.phone || '',
+        studentAltPhone: f.studentAltPhone || student.altPhone || '',
         date: dateStr,
         course,
         amount,
@@ -1472,7 +1535,7 @@ export default function PaymentsSection({
         fee: f
       };
     });
-  }, [filteredFees, students, enquiries]);
+  }, [filteredFees, resolveStudentForFee, enquiries]);
 
   // Sorting state for Recent Transactions
   const {
@@ -1498,17 +1561,14 @@ export default function PaymentsSection({
     return sortHistoryFees(historyFees);
   }, [historyFees, sortHistoryFees]);
 
-  const findFeeStudent = useCallback((fee) => (
-    (students || []).find(student =>
-      (fee.studentId && String(student.studentId) === String(fee.studentId)) ||
-      String(student.id) === String(fee.enquiryId) ||
-      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) ||
-    (enquiries || []).find(student =>
-      String(student.id) === String(fee.enquiryId) ||
-      (fee.studentName && student.name && student.name.toLowerCase() === fee.studentName.toLowerCase())
-    ) || {}
-  ), [students, enquiries]);
+  const findFeeStudent = useCallback((fee) => {
+    const stu = resolveStudentForFee(fee);
+    if (stu && stu.id) return stu;
+    if (!fee?.studentId && fee?.enquiryId) {
+      return (enquiries || []).find(e => String(e.id) === String(fee.enquiryId)) || {};
+    }
+    return {};
+  }, [resolveStudentForFee, enquiries]);
 
   const getFeeStudentKey = useCallback((fee) => {
     const linkedStudent = findFeeStudent(fee);
@@ -1937,17 +1997,16 @@ export default function PaymentsSection({
                             </button>
                           )}
                           {getWhatsAppUrl(tx.studentPhone) ? (
-                            <a
+                            <button
                               className="btn sm icon"
-                              href={getWhatsAppUrl(tx.studentPhone, `Hello ${tx.studentName}, regarding your payment ${tx.receiptNo}.`)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={`WhatsApp ${tx.studentName}`}
-                              aria-label={`WhatsApp ${tx.studentName}`}
-                              style={{ color: '#16a34a', textDecoration: 'none' }}
+                              type="button"
+                              onClick={() => handleSendDirectWhatsAppReceipt(tx)}
+                              title={`Send Receipt ${tx.receiptNo} to ${tx.studentName} on WhatsApp (${tx.studentPhone})`}
+                              aria-label={`Send WhatsApp receipt to ${tx.studentName}`}
+                              style={{ color: '#16a34a' }}
                             >
                               <Icon name="whatsapp" size={16} />
-                            </a>
+                            </button>
                           ) : (
                             <button className="btn sm icon" type="button" disabled title="No valid registered phone number">
                               <Icon name="whatsapp" size={16} />
@@ -3303,6 +3362,50 @@ export default function PaymentsSection({
             {/* Body */}
             <div style={{ padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
 
+              {/* Verified recipient banner */}
+              <div style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                fontSize: '0.82rem',
+                color: '#1e3a8a',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}>
+                <div>
+                  Sending to: <strong>{waRecipientName || 'Student'}</strong>
+                  {waStudentId ? <> (<strong>{waStudentId}</strong>)</> : null}
+                  {' '}• Registered: <strong>{waRegisteredPhone || 'Not registered'}</strong>
+                </div>
+                {waStudentAltPhone && (
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {waRecipientPhone !== waStudentAltPhone ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setWaRecipientPhone(waStudentAltPhone)}
+                        style={{ background: '#dcfce7', color: '#15803d', borderColor: '#86efac', fontSize: '0.76rem', fontWeight: 700, padding: '2px 8px', minHeight: '26px' }}
+                      >
+                        Use Alt: {waStudentAltPhone}
+                      </button>
+                    ) : waRegisteredPhone ? (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setWaRecipientPhone(waRegisteredPhone)}
+                        style={{ background: '#fff', color: '#1d4ed8', borderColor: '#93c5fd', fontSize: '0.76rem', fontWeight: 700, padding: '2px 8px', minHeight: '26px' }}
+                      >
+                        Use Registered: {waRegisteredPhone}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
               {/* Recipient phone */}
               <div>
                 <label style={{ fontWeight: 600, fontSize: '0.82rem', color: '#475569', display: 'block', marginBottom: '5px' }}>
@@ -3504,14 +3607,15 @@ export default function PaymentsSection({
                       onToast && onToast('Please enter a valid phone number.', true);
                       return;
                     }
-                    // Normalize: ensure 91 country code for Indian numbers
+                    // Normalize: ensure 91 country code for Indian 10-digit numbers
                     let normalized = digits;
                     if (normalized.length === 10) {
                       normalized = '91' + normalized;
-                    } else if (normalized.length === 12 && normalized.startsWith('0')) {
+                    } else if (normalized.length === 11 && normalized.startsWith('0')) {
                       normalized = '91' + normalized.slice(1);
-                    } else if (normalized.startsWith('+')) {
-                      normalized = normalized.slice(1);
+                    } else if (normalized.length > 10 && !normalized.startsWith('91') && normalized.startsWith('0')) {
+                      normalized = normalized.replace(/^0+/, '');
+                      if (normalized.length === 10) normalized = '91' + normalized;
                     }
                     const url = 'https://wa.me/' + normalized + '?text=' + encodeURIComponent(waCustomMessage);
                     window.open(url, '_blank', 'noopener,noreferrer');

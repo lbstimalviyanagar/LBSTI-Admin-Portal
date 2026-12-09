@@ -6,6 +6,7 @@ import { useTableSort } from "../hooks/useTableSort";
 import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
 import StudentFeeLedgerModal, { FeeCompleteConfirmDialog } from "./StudentFeeLedgerModal";
+import StudentMergeModal from "./StudentMergeModal";
 import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 
@@ -148,6 +149,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [feeConfirmTarget, setFeeConfirmTarget] = useState({ open: false, type: null, record: null, isReopen: false });
   const [savingFeeComplete, setSavingFeeComplete] = useState(false);
   const [feeStatusOverrides, setFeeStatusOverrides] = useState({});
+  const [mergeModalState, setMergeModalState] = useState({ open: false, initialStudent: null });
 
   useEffect(() => {
     setFeeStatusOverrides({});
@@ -190,7 +192,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     name: "",
     guardianName: "",
     phone: "",
+    altPhone: "",
     email: "",
+    dob: "",
+    gender: "",
+    qualification: "",
+    address: "",
+    admissionRef: "",
     course: "",
     remarks: "",
     enrollmentDate: new Date().toISOString().split('T')[0],
@@ -374,9 +382,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       const nameMatch = String(st.name || "").toLowerCase().includes(q);
       const guardianMatch = String(st.guardianName || "").toLowerCase().includes(q);
       const phoneMatch = String(st.phone || "").toLowerCase().includes(q);
+      const altPhoneMatch = String(st.altPhone || "").toLowerCase().includes(q);
       const emailMatch = String(st.email || "").toLowerCase().includes(q);
+      const qualMatch = String(st.qualification || "").toLowerCase().includes(q);
+      const addressMatch = String(st.address || "").toLowerCase().includes(q);
+      const refMatch = String(st.admissionRef || "").toLowerCase().includes(q);
       const remarksMatch = String(st.remarks || "").toLowerCase().includes(q);
-      return idMatch || nameMatch || guardianMatch || phoneMatch || emailMatch || remarksMatch;
+      return idMatch || nameMatch || guardianMatch || phoneMatch || altPhoneMatch || emailMatch || qualMatch || addressMatch || refMatch || remarksMatch;
     });
   }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds, studentFeeStatusFilter, feeStatusOverrides]);
 
@@ -609,7 +621,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         name: "",
         guardianName: "",
         phone: "",
+        altPhone: "",
         email: "",
+        dob: "",
+        gender: "",
+        qualification: "",
+        address: "",
+        admissionRef: "",
         course: "",
         remarks: "",
         enrollmentDate: new Date().toISOString().split('T')[0],
@@ -1518,6 +1536,60 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 />
               </div>
               <div className="fld">
+                <label htmlFor="st-alt-phone">Alt Phone</label>
+                <input
+                  id="st-alt-phone"
+                  className="input"
+                  placeholder="Alternate mobile number"
+                  value={newStudent.altPhone}
+                  onChange={e => setNewStudent({...newStudent, altPhone: e.target.value})}
+                />
+              </div>
+              <div className="fld">
+                <label htmlFor="st-dob">Date of Birth</label>
+                <input
+                  id="st-dob"
+                  type="date"
+                  className="input"
+                  value={newStudent.dob}
+                  onChange={e => setNewStudent({...newStudent, dob: e.target.value})}
+                />
+              </div>
+              <div className="fld">
+                <label htmlFor="st-gender">Gender</label>
+                <select
+                  id="st-gender"
+                  className="select"
+                  value={newStudent.gender}
+                  onChange={e => setNewStudent({...newStudent, gender: e.target.value})}
+                >
+                  <option value="">Select Gender</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
+              </div>
+              <div className="fld">
+                <label htmlFor="st-qualification">Qualification</label>
+                <input
+                  id="st-qualification"
+                  className="input"
+                  placeholder="e.g. 12th Pass, B.Com"
+                  value={newStudent.qualification}
+                  onChange={e => setNewStudent({...newStudent, qualification: e.target.value})}
+                />
+              </div>
+              <div className="fld">
+                <label htmlFor="st-address">Address</label>
+                <input
+                  id="st-address"
+                  className="input"
+                  placeholder="Residential address"
+                  value={newStudent.address}
+                  onChange={e => setNewStudent({...newStudent, address: e.target.value})}
+                />
+              </div>
+              <div className="fld">
                 <label htmlFor="st-course">Course Selection <em>*</em></label>
                 <select
                   id="st-course"
@@ -1688,6 +1760,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 <option value="Completed">Fee Completed</option>
                 <option value="Pending">Fee Pending</option>
               </select>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setMergeModalState({ open: true, initialStudent: null })}
+                title="Scan for duplicate student profiles (e.g. Father vs Husband guardian or secondary phone) and merge safely"
+              >
+                <span className="ic"><Icon name="users" size={15} /></span> Scan Duplicates
+              </button>
               <input type="file" id="import-students" style={{display: "none"}} accept=".csv" onChange={e => handleImportCSV(e, "students")} />
               <button className="btn primary" onClick={() => document.getElementById("import-students").click()} disabled={importing}>
                 <span className="ic"><Icon name="upload" size={16} /></span> Import CSV
@@ -1779,20 +1859,76 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
                           <td colSpan="9" className="mobile-edit-row">
-                            <form onSubmit={handleUpdateStudent} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                              <input className="input" value={editingStudent.studentId} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
-                              <input className="input" value={editingStudent.name} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" />
-                              <input className="input" value={editingStudent.guardianName} onChange={e => setEditingStudent({ ...editingStudent, guardianName: e.target.value })} placeholder="Guardian Name" />
-                              <input className="input" value={editingStudent.phone} onChange={e => setEditingStudent({ ...editingStudent, phone: e.target.value })} placeholder="Phone" />
-                              <input className="input" value={editingStudent.email} onChange={e => setEditingStudent({ ...editingStudent, email: e.target.value })} placeholder="Email" />
-                              <input className="input" value={editingStudent.remarks} onChange={e => setEditingStudent({ ...editingStudent, remarks: e.target.value })} placeholder="Remarks" />
-                              <button type="submit" className="btn primary sm">Save</button>
-                              <button type="button" className="btn sm" onClick={() => setEditingStudent(null)}>Cancel</button>
+                            <form onSubmit={handleUpdateStudent} style={{ display: "grid", gap: "10px" }}>
+                              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "10px" }}>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Student ID</span>
+                                  <input className="input" value={editingStudent.studentId || ""} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Name</span>
+                                  <input className="input" value={editingStudent.name || ""} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" required />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Guardian Name</span>
+                                  <input className="input" value={editingStudent.guardianName || ""} onChange={e => setEditingStudent({ ...editingStudent, guardianName: e.target.value })} placeholder="Guardian Name" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Phone</span>
+                                  <input className="input" value={editingStudent.phone || ""} onChange={e => setEditingStudent({ ...editingStudent, phone: e.target.value })} placeholder="Phone" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Alt Phone</span>
+                                  <input className="input" value={editingStudent.altPhone || ""} onChange={e => setEditingStudent({ ...editingStudent, altPhone: e.target.value })} placeholder="Alt Phone" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Email</span>
+                                  <input className="input" value={editingStudent.email || ""} onChange={e => setEditingStudent({ ...editingStudent, email: e.target.value })} placeholder="Email" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>DOB</span>
+                                  <input className="input" type="date" value={editingStudent.dob || ""} onChange={e => setEditingStudent({ ...editingStudent, dob: e.target.value })} />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Gender</span>
+                                  <select className="select" value={editingStudent.gender || ""} onChange={e => setEditingStudent({ ...editingStudent, gender: e.target.value })}>
+                                    <option value="">Select</option>
+                                    <option value="Male">Male</option>
+                                    <option value="Female">Female</option>
+                                    <option value="Other">Other</option>
+                                  </select>
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Qualification</span>
+                                  <input className="input" value={editingStudent.qualification || ""} onChange={e => setEditingStudent({ ...editingStudent, qualification: e.target.value })} placeholder="Qualification" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                  <span>Admission Ref</span>
+                                  <input className="input" value={editingStudent.admissionRef || ""} onChange={e => setEditingStudent({ ...editingStudent, admissionRef: e.target.value })} placeholder="LBSTI-ADM-..." />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569", gridColumn: "span 2" }}>
+                                  <span>Address</span>
+                                  <input className="input" value={editingStudent.address || ""} onChange={e => setEditingStudent({ ...editingStudent, address: e.target.value })} placeholder="Address" />
+                                </label>
+                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569", gridColumn: "span 2" }}>
+                                  <span>Remarks</span>
+                                  <input className="input" value={editingStudent.remarks || ""} onChange={e => setEditingStudent({ ...editingStudent, remarks: e.target.value })} placeholder="Staff remarks" />
+                                </label>
+                              </div>
+                              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                                <button type="submit" className="btn primary sm">Save Student Profile</button>
+                                <button type="button" className="btn sm" onClick={() => setEditingStudent(null)}>Cancel</button>
+                              </div>
                             </form>
                           </td>
                         ) : (
                           <>
-                            <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>{st.studentId}</td>
+                            <td data-label="Student ID" style={{ fontWeight: "600", color: "#1e293b" }}>
+                              <div>{st.studentId}</div>
+                              {st.admissionRef && (
+                                <small style={{ display: "block", color: "#475569", fontSize: "0.72rem" }}>{st.admissionRef}</small>
+                              )}
+                            </td>
                             <td data-label="Student Name" data-card-primary>
                               <button
                                 type="button"
@@ -1813,6 +1949,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               >
                                 {st.name}
                               </button>
+                              {(st.qualification || st.gender || st.dob) && (
+                                <small style={{ display: "block", color: "var(--muted)", marginTop: "2px", fontSize: "0.74rem" }}>
+                                  {[st.qualification, st.gender, st.dob].filter(Boolean).join(" · ")}
+                                </small>
+                              )}
                               {st.identityReview && (
                                 <small
                                   title={st.identityReviewReason}
@@ -1823,8 +1964,22 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                               )}
                             </td>
                             <td data-label="Guardian Name">{st.guardianName || "–"}</td>
-                            <td data-label="Phone Number">{st.phone || "–"}</td>
-                            <td data-label="Email">{st.email || "–"}</td>
+                            <td data-label="Phone Number">
+                              <div>{st.phone || "–"}</div>
+                              {st.altPhone && (
+                                <small style={{ display: "block", color: "var(--muted)", fontSize: "0.74rem" }}>
+                                  Alt: {st.altPhone}
+                                </small>
+                              )}
+                            </td>
+                            <td data-label="Email">
+                              <div>{st.email || "–"}</div>
+                              {st.address && (
+                                <small style={{ display: "block", color: "var(--muted)", fontSize: "0.74rem", maxWidth: "220px", overflowWrap: "anywhere" }}>
+                                  {st.address}
+                                </small>
+                              )}
+                            </td>
                             <td data-label="Remarks">{st.remarks || "–"}</td>
                             <td data-label="Status">
                               <span className="pill" style={{
@@ -1868,6 +2023,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             <td data-label="Actions" data-card-actions>
                               <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
                                 <button className="btn sm" onClick={() => setEditingStudent(st)}>Edit</button>
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  onClick={() => setMergeModalState({ open: true, initialStudent: st })}
+                                  title={`Merge another duplicate student record with ${st.name}`}
+                                >
+                                  Merge
+                                </button>
                                 {(isStudentActive || stFeeState.feeCompleted) && (
                                   stFeeState.feeCompleted ? (
                                     <button
@@ -2723,6 +2886,18 @@ export default function StudentsSection({ students = [], enrollments = [], user,
           onRecordPayment(payload);
         } : undefined}
         onFeeStatusChanged={() => {
+          if (onRefresh) return onRefresh();
+        }}
+        onToast={addToast}
+      />
+
+      <StudentMergeModal
+        isOpen={mergeModalState.open}
+        initialStudent={mergeModalState.initialStudent}
+        students={students}
+        enrollments={enrollments}
+        onClose={() => setMergeModalState({ open: false, initialStudent: null })}
+        onMerged={() => {
           if (onRefresh) return onRefresh();
         }}
         onToast={addToast}

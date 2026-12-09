@@ -67,20 +67,38 @@ function ensureFeesTable($pdo) {
 
 function getFees($pdo, $id) {
     ensureFeesTable($pdo);
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+
+    $baseSelect = "
+        SELECT f.*,
+               s.student_id AS joined_student_id,
+               s.name AS joined_student_name,
+               s.phone AS joined_student_phone,
+               s.alt_phone AS joined_student_alt_phone,
+               s.email AS joined_student_email,
+               COALESCE(NULLIF(TRIM(enr.course), ''), f.course) AS resolved_course
+        FROM fees f
+        LEFT JOIN enrollments enr
+          ON (f.enrollment_id IS NOT NULL AND f.enrollment_id <> '' AND UPPER(TRIM(f.enrollment_id)) <> 'BULK'
+              AND LOWER(TRIM(enr.enrollment_id)) = LOWER(TRIM(f.enrollment_id)))
+        LEFT JOIN students s
+          ON LOWER(TRIM(s.student_id)) = LOWER(TRIM(COALESCE(NULLIF(TRIM(f.student_id), ''), enr.student_id)))
+    ";
 
     if ($id) {
-        $stmt = $pdo->prepare("SELECT * FROM fees WHERE id = ?");
+        $stmt = $pdo->prepare($baseSelect . " WHERE f.id = ? LIMIT 1");
         $stmt->execute([$id]);
-        $row = $stmt->fetch();
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
         if (!$row) {
             http_response_code(404);
             die(json_encode(["message" => "Fee record not found."]));
         }
         echo json_encode(normalizeFee($row));
     } else {
-        $stmt = $pdo->query("SELECT * FROM fees ORDER BY created_at DESC");
+        $stmt = $pdo->query($baseSelect . " ORDER BY f.created_at DESC, f.id DESC");
         $data = [];
-        while ($row = $stmt->fetch()) {
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
             $data[] = normalizeFee($row);
         }
         echo json_encode($data);
@@ -330,12 +348,23 @@ function normalizeFee($row) {
             $receiptDetails = $decoded;
         }
     }
+    $joinedPhone = trim((string)($row["joined_student_phone"] ?? ""));
+    $fallbackRowPhone = trim((string)($row["student_phone"] ?? ""));
+    $detailsPhone = is_array($receiptDetails) ? trim((string)($receiptDetails["studentPhone"] ?? ($receiptDetails["phone"] ?? ""))) : "";
+    $resolvedPhone = $joinedPhone !== "" ? $joinedPhone : ($fallbackRowPhone !== "" ? $fallbackRowPhone : $detailsPhone);
+    $resolvedStudentId = trim((string)($row["student_id"] ?? "")) ?: (trim((string)($row["joined_student_id"] ?? "")) ?: ($receiptDetails["studentId"] ?? null));
+    $resolvedStudentName = trim((string)($row["student_name"] ?? "")) ?: (trim((string)($row["joined_student_name"] ?? "")) ?: "Student");
+    $resolvedCourse = trim((string)($row["resolved_course"] ?? ($row["course"] ?? "")));
+
     return [
         "id"                => (int)$row["id"],
         "enquiryId"         => (int)($row["enquiry_id"]   ?? 0),
-        "studentId"         => $row["student_id"]          ?? ($receiptDetails["studentId"] ?? null),
-        "studentName"       => $row["student_name"]        ?? "Student",
-        "course"            => $row["course"]              ?? "",
+        "studentId"         => $resolvedStudentId,
+        "studentName"       => $resolvedStudentName,
+        "studentPhone"      => $resolvedPhone,
+        "studentAltPhone"   => trim((string)($row["joined_student_alt_phone"] ?? "")),
+        "studentEmail"      => trim((string)($row["joined_student_email"] ?? "")),
+        "course"            => $resolvedCourse,
         "enrollmentId"      => $row["enrollment_id"]       ?? null,
         "courseId"          => $row["course_id"]           ?? null,
         "billingMonth"      => $row["billing_month"]       ?? ($receiptDetails["month"] ?? null),
@@ -377,12 +406,12 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                    e.balance AS enr_balance, e.fee_due,
                    COALESCE(e.fee_completed, 0) AS fee_completed,
                    e.fee_completed_at, e.fee_completed_by, e.fee_completed_note,
-                   s.id AS student_record_id, s.name AS student_name, s.phone, s.email,
+                   s.id AS student_record_id, s.name AS student_name, s.phone, s.alt_phone, s.email,
                    s.balance AS stu_balance, s.total_fees,
                    COALESCE(a.batch_time, b.batch_time) AS batch_time,
                    COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS faculty_name
             FROM enrollments e
-            INNER JOIN students s ON s.student_id = e.student_id
+            INNER JOIN students s ON LOWER(TRIM(s.student_id)) = LOWER(TRIM(e.student_id))
             LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
             LEFT JOIN portal_users u ON u.id = a.faculty_id
             LEFT JOIN institute_batches b ON b.id = e.batch_id
@@ -424,7 +453,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
 
         // Index active students with balance > 0 in case any lack an active enrollment row
         $stuBalStmt = $pdo->query("
-            SELECT s.id AS student_record_id, s.student_id, s.name AS student_name, s.phone, s.email,
+            SELECT s.id AS student_record_id, s.student_id, s.name AS student_name, s.phone, s.alt_phone, s.email,
                    s.balance AS stu_balance, s.total_fees,
                    (SELECT e.course FROM enrollments e WHERE e.student_id = s.student_id ORDER BY e.id DESC LIMIT 1) AS course,
                    s.created_at
@@ -505,6 +534,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 "enrollmentId" => $row['enrollment_id'] ?? '',
                 "studentName" => $name,
                 "phone" => $row['phone'] ?? '',
+                "altPhone" => $row['alt_phone'] ?? '',
                 "email" => $row['email'] ?? '',
                 "course" => $course,
                 "doa" => $doaStr,
@@ -541,6 +571,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                     "enrollmentId" => $row['enrollment_id'] ?? '',
                     "studentName" => $row['student_name'],
                     "phone" => $row['phone'] ?? '',
+                    "altPhone" => $row['alt_phone'] ?? '',
                     "email" => $row['email'] ?? '',
                     "course" => $row['course'] ?: 'Course',
                     "doa" => (string)($row['doa'] ?? ''),
@@ -584,6 +615,7 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 'enrollment_id' => '',
                 'student_name' => $srow['student_name'],
                 'phone' => $srow['phone'],
+                'alt_phone' => $srow['alt_phone'] ?? '',
                 'email' => $srow['email'],
                 'course' => $srow['course'],
                 'doa' => substr((string)($srow['created_at'] ?? ''), 0, 10),

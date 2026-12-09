@@ -279,7 +279,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
                             </button>
                           ) : (
                             <>
-                              {waUrl && (
+                              {waUrl ? (
                                 <a
                                   href={waUrl}
                                   target="_blank"
@@ -290,6 +290,16 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
                                 >
                                   WhatsApp
                                 </a>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  disabled
+                                  title="No valid student phone registered"
+                                  style={{ opacity: 0.55, cursor: 'not-allowed' }}
+                                >
+                                  WhatsApp
+                                </button>
                               )}
                               {telUrl && (
                                 <a href={telUrl} className="btn sm" style={{ textDecoration: 'none' }} title="Call Student">

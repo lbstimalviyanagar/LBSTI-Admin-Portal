@@ -253,6 +253,7 @@ function approveAdminAdmission($pdo, $id, $user) {
     ensureAdmissionApplicationsTable($pdo);
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
+    ensureStudentExtendedColumns($pdo);
 
     $nowIst = date('Y-m-d H:i:s');
     $todayIst = date('Y-m-d');
@@ -287,22 +288,35 @@ function approveAdminAdmission($pdo, $id, $user) {
             $newStuId = generateNextStudentId($pdo);
             $enrId = generateNextEnrollmentId($pdo);
 
-            $remParts = ["Online Admission Ref: {$app['application_ref']}"];
-            if (!empty($app['qualification'])) $remParts[] = "Qual: {$app['qualification']}";
-            if (!empty($app['preferred_batch_time'])) $remParts[] = "Preferred Batch: {$app['preferred_batch_time']}";
-            if (!empty($app['address'])) $remParts[] = "Address: {$app['address']}";
-            $remarks = implode(' | ', $remParts);
+            // Keep remarks strictly for staff review notes; store profile fields in dedicated columns
+            $remarks = trim((string)($app['review_notes'] ?? ''));
+            $altPhoneVal = trim((string)($app['alt_phone'] ?? ''));
+            $dobVal = trim((string)($app['dob'] ?? ''));
+            $genderVal = trim((string)($app['gender'] ?? ''));
+            $qualVal = trim((string)($app['qualification'] ?? ''));
+            $addressVal = trim((string)($app['address'] ?? ''));
+            $refVal = trim((string)($app['application_ref'] ?? ''));
 
             $sStmt = $pdo->prepare("
-                INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'Active', ?, ?)
+                INSERT INTO students (
+                    student_id, name, guardian_name, phone, alt_phone, email,
+                    dob, gender, qualification, address, admission_ref,
+                    remarks, status, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)
             ");
             $sStmt->execute([
                 $newStuId,
                 strtoupper(trim((string)$app['student_name'])),
                 strtoupper(trim((string)$app['guardian_name'])),
                 $app['phone'],
+                $altPhoneVal !== '' ? $altPhoneVal : null,
                 $app['email'] ?? '',
+                $dobVal !== '' ? $dobVal : null,
+                $genderVal !== '' ? $genderVal : null,
+                $qualVal !== '' ? $qualVal : null,
+                $addressVal !== '' ? $addressVal : null,
+                $refVal !== '' ? $refVal : null,
                 $remarks,
                 $nowIst,
                 $nowIst

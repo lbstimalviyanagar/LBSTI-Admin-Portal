@@ -821,6 +821,12 @@ export const api = {
   async getStudentFeeLedger(studentId) {
     return request(`/students/${encodeURIComponent(String(studentId || "").trim())}/fee-ledger`, { method: "GET" });
   },
+  async getDuplicateStudents() {
+    return request("/students/duplicates", { method: "GET" });
+  },
+  async mergeStudents(payload) {
+    return request("/students/merge", { method: "POST", body: payload });
+  },
 
   // 5-Day Consecutive Student Absence Alerts
   async getStudentAbsentAlerts(minDays = 5) {

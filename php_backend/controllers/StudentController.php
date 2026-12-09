@@ -8,7 +8,13 @@ function normalizeStudent($row) {
         "name" => $row["name"],
         "guardianName" => $row["guardian_name"],
         "phone" => $row["phone"],
+        "altPhone" => $row["alt_phone"] ?? null,
         "email" => $row["email"],
+        "dob" => $row["dob"] ?? null,
+        "gender" => $row["gender"] ?? null,
+        "qualification" => $row["qualification"] ?? null,
+        "address" => $row["address"] ?? null,
+        "admissionRef" => $row["admission_ref"] ?? null,
         "remarks" => $row["remarks"],
         "status" => $row["status"] ?? "Active",
         "balance" => isset($row["balance"]) ? (float)$row["balance"] : 0,
@@ -287,6 +293,120 @@ function updateStudentBatchAssignment($pdo, $studentId, $body, $user) {
     echo json_encode(["message" => "Student batch assignment updated."]);
 }
 
+function ensureStudentExtendedColumns($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $colsToAdd = [
+        "alt_phone"     => "VARCHAR(40) DEFAULT NULL",
+        "dob"           => "DATE DEFAULT NULL",
+        "gender"        => "VARCHAR(30) DEFAULT NULL",
+        "qualification" => "VARCHAR(120) DEFAULT NULL",
+        "address"       => "TEXT DEFAULT NULL",
+        "admission_ref" => "VARCHAR(40) DEFAULT NULL"
+    ];
+    $existing = [];
+    try {
+        $res = $pdo->query("SHOW COLUMNS FROM students");
+        while ($col = $res->fetch(PDO::FETCH_ASSOC)) {
+            $existing[] = strtolower((string)$col["Field"]);
+        }
+    } catch (Exception $e) {
+        return;
+    }
+
+    foreach ($colsToAdd as $col => $def) {
+        if (!in_array(strtolower($col), $existing, true)) {
+            try {
+                $pdo->exec("ALTER TABLE students ADD COLUMN $col $def");
+            } catch (Exception $e) {}
+        }
+    }
+
+    // One-time safe backfill for legacy online-admission approvals where fields were concatenated into remarks
+    try {
+        $legacyRows = $pdo->query("
+            SELECT id, student_id, remarks, alt_phone, dob, gender, qualification, address, admission_ref
+            FROM students
+            WHERE admission_ref IS NULL
+              AND remarks LIKE 'Online Admission Ref:%'
+        ")->fetchAll(PDO::FETCH_ASSOC);
+
+        if (!empty($legacyRows)) {
+            $hasAppTable = false;
+            try {
+                $pdo->query("SELECT 1 FROM admission_applications LIMIT 1");
+                $hasAppTable = true;
+            } catch (Exception $e) {}
+
+            $findByStu = $hasAppTable
+                ? $pdo->prepare("SELECT application_ref, alt_phone, dob, gender, qualification, address, review_notes FROM admission_applications WHERE approved_student_id = ? LIMIT 1")
+                : null;
+            $findByRef = $hasAppTable
+                ? $pdo->prepare("SELECT application_ref, alt_phone, dob, gender, qualification, address, review_notes FROM admission_applications WHERE application_ref = ? LIMIT 1")
+                : null;
+            $updStmt = $pdo->prepare("
+                UPDATE students
+                SET alt_phone = ?,
+                    dob = ?,
+                    gender = ?,
+                    qualification = ?,
+                    address = ?,
+                    admission_ref = ?,
+                    remarks = ?
+                WHERE id = ?
+            ");
+
+            foreach ($legacyRows as $srow) {
+                $remText = (string)($srow["remarks"] ?? "");
+                $parsedRef = null;
+                if (preg_match('/Online Admission Ref:\s*([A-Za-z0-9\-]+)/i', $remText, $m)) {
+                    $parsedRef = trim($m[1]);
+                }
+
+                $app = null;
+                if ($findByStu && !empty($srow["student_id"])) {
+                    $findByStu->execute([$srow["student_id"]]);
+                    $app = $findByStu->fetch(PDO::FETCH_ASSOC) ?: null;
+                }
+                if (!$app && $findByRef && $parsedRef) {
+                    $findByRef->execute([$parsedRef]);
+                    $app = $findByRef->fetch(PDO::FETCH_ASSOC) ?: null;
+                }
+
+                $parsedQual = null;
+                if (preg_match('/(?:^|\|)\s*Qual:\s*([^|]+)/i', $remText, $qm)) {
+                    $parsedQual = trim($qm[1]);
+                }
+                $parsedAddr = null;
+                if (preg_match('/(?:^|\|)\s*Address:\s*(.+)$/i', $remText, $am)) {
+                    $parsedAddr = trim($am[1]);
+                }
+
+                $nextAltPhone = trim((string)($srow["alt_phone"] ?? "")) ?: trim((string)($app["alt_phone"] ?? ""));
+                $nextDob = trim((string)($srow["dob"] ?? "")) ?: trim((string)($app["dob"] ?? ""));
+                $nextGender = trim((string)($srow["gender"] ?? "")) ?: trim((string)($app["gender"] ?? ""));
+                $nextQual = trim((string)($srow["qualification"] ?? "")) ?: (trim((string)($app["qualification"] ?? "")) ?: ($parsedQual ?? ""));
+                $nextAddress = trim((string)($srow["address"] ?? "")) ?: (trim((string)($app["address"] ?? "")) ?: ($parsedAddr ?? ""));
+                $nextRef = trim((string)($app["application_ref"] ?? "")) ?: ($parsedRef ?? "");
+                $cleanRemarks = trim((string)($app["review_notes"] ?? ""));
+
+                $updStmt->execute([
+                    $nextAltPhone !== "" ? $nextAltPhone : null,
+                    $nextDob !== "" ? $nextDob : null,
+                    $nextGender !== "" ? $nextGender : null,
+                    $nextQual !== "" ? $nextQual : null,
+                    $nextAddress !== "" ? $nextAddress : null,
+                    $nextRef !== "" ? $nextRef : null,
+                    $cleanRemarks,
+                    (int)$srow["id"]
+                ]);
+            }
+        }
+    } catch (Exception $e) {}
+}
+
 function ensureEnrollmentFeeCompletedColumns($pdo) {
     static $checked = false;
     if ($checked) return;
@@ -365,13 +485,26 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
             $pdo->exec("ALTER TABLE enrollments ADD COLUMN $col $def");
         } catch (Exception $e) {}
     }
+    ensureStudentExtendedColumns($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
 }
 
 function generateNextStudentId($pdo) {
+    $maxStuNum = 0;
+    try {
+        $maxVal = $pdo->query("
+            SELECT MAX(CAST(SUBSTRING(student_id, 4) AS UNSIGNED))
+            FROM students
+            WHERE student_id LIKE 'STU%'
+              AND SUBSTRING(student_id, 4) REGEXP '^[0-9]{1,6}$'
+        ")->fetchColumn();
+        if ($maxVal !== false && $maxVal !== null) {
+            $maxStuNum = (int)$maxVal;
+        }
+    } catch (Exception $e) {}
+
     $rows = $pdo->query("SELECT student_id FROM students ORDER BY id ASC")->fetchAll(PDO::FETCH_COLUMN);
     $stuPrefixCounts = [];
-    $maxStuNum = 0;
     $padLen = 0;
 
     $scanId = function($raw) use (&$stuPrefixCounts, &$maxStuNum, &$padLen) {
@@ -492,7 +625,13 @@ function createStudent($pdo, $body) {
     $name = trim($body["name"] ?? "");
     $guardianName = trim($body["guardianName"] ?? "");
     $phone = trim($body["phone"] ?? "");
+    $altPhone = trim((string)($body["altPhone"] ?? ($body["alt_phone"] ?? "")));
     $email = trim($body["email"] ?? "");
+    $dob = trim((string)($body["dob"] ?? ""));
+    $gender = trim((string)($body["gender"] ?? ""));
+    $qualification = trim((string)($body["qualification"] ?? ""));
+    $address = trim((string)($body["address"] ?? ""));
+    $admissionRef = trim((string)($body["admissionRef"] ?? ($body["admission_ref"] ?? "")));
     $remarks = trim($body["remarks"] ?? "");
     $course = trim($body["course"] ?? ($body["courseSelection"] ?? ""));
     $rawStudentId = trim($body["studentId"] ?? "");
@@ -687,8 +826,29 @@ function createStudent($pdo, $body) {
     }
 
     $now = date("Y-m-d H:i:s");
-    $stmt = $pdo->prepare("INSERT INTO students (student_id, name, guardian_name, phone, email, remarks, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->execute([$finalStudentId, $name, $guardianName, $phone, $email, $remarks, $now, $now]);
+    $stmt = $pdo->prepare("
+        INSERT INTO students (
+            student_id, name, guardian_name, phone, alt_phone, email,
+            dob, gender, qualification, address, admission_ref,
+            remarks, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ");
+    $stmt->execute([
+        $finalStudentId,
+        $name,
+        $guardianName,
+        $phone,
+        $altPhone !== '' ? $altPhone : null,
+        $email,
+        $dob !== '' ? $dob : null,
+        $gender !== '' ? $gender : null,
+        $qualification !== '' ? $qualification : null,
+        $address !== '' ? $address : null,
+        $admissionRef !== '' ? $admissionRef : null,
+        $remarks,
+        $now,
+        $now
+    ]);
     $newDbId = $pdo->lastInsertId();
 
     // Create enrollment for the course if selected
@@ -808,7 +968,13 @@ function updateStudent($pdo, $id, $body) {
         "name" => "name",
         "guardianName" => "guardian_name",
         "phone" => "phone",
+        "altPhone" => "alt_phone",
         "email" => "email",
+        "dob" => "dob",
+        "gender" => "gender",
+        "qualification" => "qualification",
+        "address" => "address",
+        "admissionRef" => "admission_ref",
         "remarks" => "remarks",
         "status" => "status",
         "balance" => "balance",
@@ -816,8 +982,12 @@ function updateStudent($pdo, $id, $body) {
     ];
     foreach ($fields as $jsonKey => $dbKey) {
         if (array_key_exists($jsonKey, $body)) {
+            $val = $body[$jsonKey];
+            if (in_array($dbKey, ["dob", "alt_phone", "gender", "qualification", "address", "admission_ref"], true) && trim((string)$val) === "") {
+                $val = null;
+            }
             $updates[] = "$dbKey = ?";
-            $params[] = $body[$jsonKey];
+            $params[] = $val;
         }
     }
     
@@ -1274,5 +1444,342 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
             "allFeesCompleted" => $allFeesCompleted
         ]
     ]);
+}
+
+function findPossibleDuplicateStudents($pdo) {
+    ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/FeeController.php';
+    ensureFeesTable($pdo);
+
+    $students = $pdo->query("SELECT * FROM students ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+
+    $enrBySid = [];
+    try {
+        $enrRows = $pdo->query("
+            SELECT id, enrollment_id, student_id, course, doa, status, COALESCE(fee_completed, 0) AS fee_completed
+            FROM enrollments
+            ORDER BY doa DESC, id DESC
+        ")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($enrRows as $er) {
+            $sidKey = strtolower(trim((string)($er["student_id"] ?? "")));
+            if ($sidKey === "") continue;
+            $enrBySid[$sidKey][] = [
+                "id" => (int)$er["id"],
+                "enrollmentId" => $er["enrollment_id"],
+                "course" => $er["course"] ?? "",
+                "doa" => $er["doa"] ?? null,
+                "status" => $er["status"] ?? "Active",
+                "feeCompleted" => (int)($er["fee_completed"] ?? 0) === 1
+            ];
+        }
+    } catch (Exception $e) {}
+
+    $feesBySid = [];
+    try {
+        $feeRows = $pdo->query("
+            SELECT LOWER(TRIM(student_id)) AS sid,
+                   COUNT(*) AS fee_count,
+                   COALESCE(SUM(amount), 0) AS total_paid,
+                   MAX(payment_date) AS last_payment_date
+            FROM fees
+            WHERE student_id IS NOT NULL AND TRIM(student_id) <> ''
+            GROUP BY LOWER(TRIM(student_id))
+        ")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($feeRows as $fr) {
+            $sidKey = trim((string)($fr["sid"] ?? ""));
+            if ($sidKey === "") continue;
+            $feesBySid[$sidKey] = [
+                "feesCount" => (int)$fr["fee_count"],
+                "totalPaid" => round((float)$fr["total_paid"], 2),
+                "lastPaymentDate" => $fr["last_payment_date"] ?? null
+            ];
+        }
+    } catch (Exception $e) {}
+
+    $groupsByName = [];
+    foreach ($students as $srow) {
+        $normName = preg_replace('/\s+/', ' ', strtolower(trim((string)($srow["name"] ?? ""))));
+        if ($normName === "") continue;
+        $sidKey = strtolower(trim((string)($srow["student_id"] ?? "")));
+        $enrs = $enrBySid[$sidKey] ?? [];
+        $feeStat = $feesBySid[$sidKey] ?? ["feesCount" => 0, "totalPaid" => 0.0, "lastPaymentDate" => null];
+
+        $item = normalizeStudent($srow);
+        $item["enrollments"] = $enrs;
+        $item["enrollmentCount"] = count($enrs);
+        $item["courses"] = array_values(array_filter(array_unique(array_map(function($e) {
+            return trim((string)($e["course"] ?? ""));
+        }, $enrs))));
+        $item["feesCount"] = $feeStat["feesCount"];
+        $item["totalPaid"] = $feeStat["totalPaid"];
+        $item["lastPaymentDate"] = $feeStat["lastPaymentDate"];
+
+        $groupsByName[$normName][] = $item;
+    }
+
+    $groups = [];
+    $totalDuplicateRecords = 0;
+    foreach ($groupsByName as $normName => $members) {
+        if (count($members) < 2) continue;
+        $totalDuplicateRecords += count($members);
+        $groups[] = [
+            "normalizedName" => $normName,
+            "displayName" => $members[0]["name"] ?? $normName,
+            "count" => count($members),
+            "records" => $members
+        ];
+    }
+
+    usort($groups, function($a, $b) {
+        return strcmp($a["normalizedName"], $b["normalizedName"]);
+    });
+
+    echo json_encode([
+        "ok" => true,
+        "totalGroups" => count($groups),
+        "totalDuplicateRecords" => $totalDuplicateRecords,
+        "groups" => $groups
+    ]);
+}
+
+function mergeDuplicateStudent($pdo, $body, $user) {
+    ensureStudentsAndEnrollmentsTables($pdo);
+    require_once __DIR__ . '/FeeController.php';
+    ensureFeesTable($pdo);
+
+    date_default_timezone_set('Asia/Kolkata');
+    $now = date('Y-m-d H:i:s');
+
+    $primaryInput = trim((string)($body["primaryStudentId"] ?? ""));
+    $duplicateInput = trim((string)($body["duplicateStudentId"] ?? ""));
+    $keepGuardian = strtolower(trim((string)($body["keepGuardian"] ?? "primary")));
+    if (!in_array($keepGuardian, ["primary", "duplicate"], true)) {
+        $keepGuardian = "primary";
+    }
+
+    if ($primaryInput === "" || $duplicateInput === "") {
+        http_response_code(400);
+        echo json_encode(["message" => "Both primaryStudentId and duplicateStudentId are required."]);
+        return;
+    }
+
+    $resolveQuery = function($pdo, $identifier) {
+        if (ctype_digit($identifier)) {
+            $st = $pdo->prepare("SELECT * FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) OR id = ? LIMIT 1 FOR UPDATE");
+            $st->execute([$identifier, (int)$identifier]);
+        } else {
+            $st = $pdo->prepare("SELECT * FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) LIMIT 1 FOR UPDATE");
+            $st->execute([$identifier]);
+        }
+        return $st->fetch(PDO::FETCH_ASSOC);
+    };
+
+    $pdo->beginTransaction();
+    try {
+        $primary = $resolveQuery($pdo, $primaryInput);
+        $duplicate = $resolveQuery($pdo, $duplicateInput);
+
+        if (!$primary || !$duplicate) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(["message" => "One or both selected student records could not be found."]);
+            return;
+        }
+        if ((int)$primary["id"] === (int)$duplicate["id"]) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(["message" => "Primary and duplicate student records must be different."]);
+            return;
+        }
+
+        $pId = (int)$primary["id"];
+        $dId = (int)$duplicate["id"];
+        $pSid = trim((string)$primary["student_id"]);
+        $dSid = trim((string)$duplicate["student_id"]);
+        $pName = trim((string)$primary["name"]);
+
+        // 1. Reassign enrollments
+        $pdo->prepare("UPDATE enrollments SET student_id = ?, updated_at = ? WHERE LOWER(TRIM(student_id)) = LOWER(?)")
+            ->execute([$pSid, $now, $dSid]);
+
+        // 2. Reassign fees (including updating enquiry_id if it pointed directly to the duplicate student record ID while holding duplicate student_id)
+        $pdo->prepare("
+            UPDATE fees
+            SET student_id = ?,
+                enquiry_id = CASE WHEN enquiry_id = ? THEN ? ELSE enquiry_id END,
+                student_name = ?,
+                updated_at = ?
+            WHERE LOWER(TRIM(student_id)) = LOWER(?)
+        ")->execute([$pSid, $dId, $pId, $pName, $now, $dSid]);
+
+        // 3. Reassign student_attendance safely (handle same date + batch_id collisions)
+        try {
+            $existingAttStmt = $pdo->prepare("SELECT date, COALESCE(CAST(batch_id AS CHAR), '') AS bkey FROM student_attendance WHERE LOWER(TRIM(student_id)) = LOWER(?)");
+            $existingAttStmt->execute([$pSid]);
+            $attSeen = [];
+            foreach ($existingAttStmt->fetchAll(PDO::FETCH_ASSOC) as $ar) {
+                $attSeen[$ar["date"] . "||" . $ar["bkey"]] = true;
+            }
+
+            $dupAttStmt = $pdo->prepare("SELECT id, date, COALESCE(CAST(batch_id AS CHAR), '') AS bkey FROM student_attendance WHERE LOWER(TRIM(student_id)) = LOWER(?)");
+            $dupAttStmt->execute([$dSid]);
+            $delAtt = $pdo->prepare("DELETE FROM student_attendance WHERE id = ?");
+            $movAtt = $pdo->prepare("UPDATE student_attendance SET student_id = ?, student_name = ?, updated_at = ? WHERE id = ?");
+            foreach ($dupAttStmt->fetchAll(PDO::FETCH_ASSOC) as $dar) {
+                $k = $dar["date"] . "||" . $dar["bkey"];
+                if (isset($attSeen[$k])) {
+                    $delAtt->execute([(int)$dar["id"]]);
+                } else {
+                    $movAtt->execute([$pSid, $pName, $now, (int)$dar["id"]]);
+                    $attSeen[$k] = true;
+                }
+            }
+        } catch (Exception $e) {}
+
+        // 4. Reassign student_batch_assignments safely
+        try {
+            $pBatchStmt = $pdo->prepare("SELECT id, batch_id FROM student_batch_assignments WHERE student_record_id = ? LIMIT 1");
+            $pBatchStmt->execute([$pId]);
+            $pBatchRow = $pBatchStmt->fetch(PDO::FETCH_ASSOC);
+
+            $dBatchStmt = $pdo->prepare("SELECT id, batch_id FROM student_batch_assignments WHERE student_record_id = ? LIMIT 1");
+            $dBatchStmt->execute([$dId]);
+            $dBatchRow = $dBatchStmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($dBatchRow) {
+                if ((!$pBatchRow || empty($pBatchRow["batch_id"])) && !empty($dBatchRow["batch_id"])) {
+                    if ($pBatchRow) {
+                        $pdo->prepare("DELETE FROM student_batch_assignments WHERE id = ?")->execute([(int)$pBatchRow["id"]]);
+                    }
+                    $pdo->prepare("UPDATE student_batch_assignments SET student_record_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+                        ->execute([$pId, (int)$dBatchRow["id"]]);
+                } else {
+                    $pdo->prepare("DELETE FROM student_batch_assignments WHERE id = ?")->execute([(int)$dBatchRow["id"]]);
+                }
+            }
+        } catch (Exception $e) {}
+
+        // 5. enrollment_schedule_assignments stays linked via enrollment_record_id, just ensure updated_at is touched if needed (no schema mismatch).
+
+        // 6. Reassign student_portal_links / student_portal_users cleanly
+        try {
+            $pPortalCheck = $pdo->prepare("SELECT portal_user_id FROM student_portal_links WHERE LOWER(TRIM(student_id)) = LOWER(?) LIMIT 1");
+            $pPortalCheck->execute([$pSid]);
+            if ($pPortalCheck->fetchColumn() !== false) {
+                $pdo->prepare("DELETE FROM student_portal_links WHERE LOWER(TRIM(student_id)) = LOWER(?)")->execute([$dSid]);
+            } else {
+                $pdo->prepare("UPDATE student_portal_links SET student_id = ? WHERE LOWER(TRIM(student_id)) = LOWER(?)")->execute([$pSid, $dSid]);
+            }
+        } catch (Exception $e) {}
+        try {
+            $pdo->prepare("UPDATE student_portal_users SET student_id = ? WHERE LOWER(TRIM(student_id)) = LOWER(?)")->execute([$pSid, $dSid]);
+        } catch (Exception $e) {}
+
+        // 7. Merge contact/profile fields onto primary student record
+        $pPhone = trim((string)($primary["phone"] ?? ""));
+        $dPhone = trim((string)($duplicate["phone"] ?? ""));
+        $pAlt = trim((string)($primary["alt_phone"] ?? ""));
+        $dAlt = trim((string)($duplicate["alt_phone"] ?? ""));
+
+        $nextPhone = $pPhone !== "" ? $pPhone : $dPhone;
+        $nextAltPhone = $pAlt;
+        if ($nextAltPhone === "" && $dPhone !== "" && preg_replace('/\D/', '', $dPhone) !== preg_replace('/\D/', '', $nextPhone)) {
+            $nextAltPhone = $dPhone;
+        }
+        if ($nextAltPhone === "" && $dAlt !== "" && preg_replace('/\D/', '', $dAlt) !== preg_replace('/\D/', '', $nextPhone)) {
+            $nextAltPhone = $dAlt;
+        }
+
+        $nextGuardian = ($keepGuardian === "duplicate" && trim((string)($duplicate["guardian_name"] ?? "")) !== "")
+            ? trim((string)$duplicate["guardian_name"])
+            : trim((string)($primary["guardian_name"] ?? ($duplicate["guardian_name"] ?? "")));
+
+        $nextEmail = trim((string)($primary["email"] ?? "")) ?: trim((string)($duplicate["email"] ?? ""));
+        $nextAddress = trim((string)($primary["address"] ?? "")) ?: trim((string)($duplicate["address"] ?? ""));
+        $nextQual = trim((string)($primary["qualification"] ?? "")) ?: trim((string)($duplicate["qualification"] ?? ""));
+        $nextDob = trim((string)($primary["dob"] ?? "")) ?: trim((string)($duplicate["dob"] ?? ""));
+        $nextGender = trim((string)($primary["gender"] ?? "")) ?: trim((string)($duplicate["gender"] ?? ""));
+        $nextAdmRef = trim((string)($primary["admission_ref"] ?? "")) ?: trim((string)($duplicate["admission_ref"] ?? ""));
+
+        $staffLabel = trim((string)($user["name"] ?? ($user["full_name"] ?? ($user["username"] ?? "Admin"))));
+        $mergeNote = "Merged duplicate {$dSid}" . ($dPhone !== "" ? " ({$dPhone})" : "") . " by {$staffLabel} on " . substr($now, 0, 10);
+        $existingRemarks = trim((string)($primary["remarks"] ?? ""));
+        $dupRemarks = trim((string)($duplicate["remarks"] ?? ""));
+        $remarkParts = array_filter([$existingRemarks, ($dupRemarks !== "" && $dupRemarks !== $existingRemarks ? $dupRemarks : ""), $mergeNote]);
+        $nextRemarks = implode(" | ", $remarkParts);
+
+        $nextBalance = max(0.0, (float)($primary["balance"] ?? 0) + (float)($duplicate["balance"] ?? 0));
+        $nextTotalFees = max((float)($primary["total_fees"] ?? 0), (float)($duplicate["total_fees"] ?? 0));
+
+        $pdo->prepare("
+            UPDATE students
+            SET phone = ?,
+                alt_phone = ?,
+                guardian_name = ?,
+                email = ?,
+                address = ?,
+                qualification = ?,
+                dob = ?,
+                gender = ?,
+                admission_ref = ?,
+                remarks = ?,
+                balance = ?,
+                total_fees = ?,
+                updated_at = ?
+            WHERE id = ?
+        ")->execute([
+            $nextPhone,
+            $nextAltPhone !== "" ? $nextAltPhone : null,
+            $nextGuardian,
+            $nextEmail,
+            $nextAddress !== "" ? $nextAddress : null,
+            $nextQual !== "" ? $nextQual : null,
+            $nextDob !== "" ? $nextDob : null,
+            $nextGender !== "" ? $nextGender : null,
+            $nextAdmRef !== "" ? $nextAdmRef : null,
+            $nextRemarks,
+            $nextBalance,
+            $nextTotalFees,
+            $now,
+            $pId
+        ]);
+
+        // 8. Clean up identity tracking / alias tables and delete duplicate student row
+        try {
+            $pdo->prepare("
+                INSERT IGNORE INTO student_identity_aliases (legacy_student_id, canonical_student_record_id, canonical_student_id)
+                VALUES (?, ?, ?)
+            ")->execute([$dSid, $pId, $pSid]);
+        } catch (Exception $e) {}
+        try {
+            $pdo->prepare("DELETE FROM student_identity_keys WHERE student_record_id = ?")->execute([$dId]);
+        } catch (Exception $e) {}
+        try {
+            $pdo->prepare("
+                UPDATE student_identity_merge_reviews
+                SET status = 'resolved'
+                WHERE canonical_student_record_id = ? OR duplicate_student_record_id = ?
+            ")->execute([$dId, $dId]);
+        } catch (Exception $e) {}
+
+        $pdo->prepare("DELETE FROM students WHERE id = ?")->execute([$dId]);
+        $pdo->commit();
+
+        $updatedStmt = $pdo->prepare("SELECT * FROM students WHERE id = ? LIMIT 1");
+        $updatedStmt->execute([$pId]);
+        $updatedPrimary = $updatedStmt->fetch(PDO::FETCH_ASSOC);
+
+        echo json_encode([
+            "ok" => true,
+            "message" => "Merged {$dSid} into {$pSid} successfully.",
+            "primaryStudentId" => $pSid,
+            "mergedDuplicateId" => $dSid,
+            "primaryStudent" => $updatedPrimary ? normalizeStudent($updatedPrimary) : null
+        ]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Failed to merge students: " . $e->getMessage()]);
+    }
 }
 

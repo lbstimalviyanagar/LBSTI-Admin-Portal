@@ -419,8 +419,12 @@ export default function StudentFeeLedgerModal({
           <div><b>Student Name:</b> ${escapeHtml(student.name || '–')}</div>
           <div><b>Student ID:</b> ${escapeHtml(student.studentId || '–')}</div>
           <div><b>Guardian:</b> ${escapeHtml(student.guardianName || '–')}</div>
-          <div><b>Phone:</b> ${escapeHtml(student.phone || '–')}</div>
+          <div><b>Phone:</b> ${escapeHtml(student.phone || '–')}${student.altPhone ? ` (Alt: ${escapeHtml(student.altPhone)})` : ''}</div>
           <div><b>Email:</b> ${escapeHtml(student.email || '–')}</div>
+          <div><b>DOB / Gender:</b> ${escapeHtml([student.dob ? fmtDate(student.dob) : '', student.gender || ''].filter(Boolean).join(' · ') || '–')}</div>
+          <div><b>Qualification:</b> ${escapeHtml(student.qualification || '–')}</div>
+          <div><b>Address:</b> ${escapeHtml(student.address || '–')}</div>
+          ${student.admissionRef ? `<div><b>Admission Ref:</b> ${escapeHtml(student.admissionRef)}</div>` : ''}
           <div><b>Generated On:</b> ${escapeHtml(formatIstDateTime(new Date().toISOString()))}</div>
         </div>
         <div class="kpis">
@@ -592,11 +596,16 @@ export default function StudentFeeLedgerModal({
                         )}
                       </div>
 
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 18px', marginTop: '8px', fontSize: '0.86rem', color: '#334155' }}>
-                        <span><strong>Guardian:</strong> {student.guardianName || '–'}</span>
-                        <span><strong>Phone:</strong> {student.phone || '–'}</span>
-                        <span><strong>Email:</strong> {student.email || '–'}</span>
-                        {student.remarks ? <span><strong>Remarks:</strong> {student.remarks}</span> : null}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '6px 16px', marginTop: '10px', fontSize: '0.85rem', color: '#334155' }}>
+                        <div><strong>Guardian:</strong> {student.guardianName || '–'}</div>
+                        <div><strong>Phone:</strong> {student.phone || '–'}</div>
+                        <div><strong>Alt Phone:</strong> {student.altPhone || '–'}</div>
+                        <div><strong>Email:</strong> {student.email || '–'}</div>
+                        <div><strong>DOB / Gender:</strong> {[student.dob ? fmtDate(student.dob) : '', student.gender || ''].filter(Boolean).join(' · ') || '–'}</div>
+                        <div><strong>Qualification:</strong> {student.qualification || '–'}</div>
+                        {student.admissionRef ? <div><strong>Admission Ref:</strong> {student.admissionRef}</div> : null}
+                        <div style={{ gridColumn: '1 / -1' }}><strong>Address:</strong> {student.address || '–'}</div>
+                        {student.remarks ? <div style={{ gridColumn: '1 / -1' }}><strong>Remarks:</strong> {student.remarks}</div> : null}
                       </div>
 
                       {summary.allFeesCompleted && completedEnrollmentMeta && (
