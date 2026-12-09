@@ -18,6 +18,12 @@ import {
   getWhatsAppUrl
 } from '../utils/helpers';
 import api from '../services/api';
+import {
+  getEnquiryFollowUpDetails,
+  getFollowUpLang,
+  setFollowUpLang,
+  FOLLOW_UP_LANG_EVENT
+} from '../utils/enquiryFollowUp';
 
 export default function EditLeadModal({
   lead,
@@ -28,6 +34,7 @@ export default function EditLeadModal({
   onSave,
   onDelete,
   onConfirmAdmission,
+  onRemarkAdded,
   onToast
 }) {
   const [formData, setFormData] = useState({});
@@ -38,6 +45,11 @@ export default function EditLeadModal({
   const [newRemarkText, setNewRemarkText] = useState('');
   const [saving, setSaving] = useState(false);
   const [coursesList, setCoursesList] = useState(COURSES);
+  const [followUpLang, setFollowUpLangState] = useState(() => getFollowUpLang());
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewDraft, setPreviewDraft] = useState('');
+  const [previewEdited, setPreviewEdited] = useState(false);
+  const [copiedPreview, setCopiedPreview] = useState(false);
 
   useEffect(() => {
     api.getCourses()
@@ -106,9 +118,43 @@ export default function EditLeadModal({
       setNewRemarkText('');
       setNotesTranslation(null);
       setRemarkTranslation(null);
+      setPreviewOpen(false);
+      setPreviewEdited(false);
+      setCopiedPreview(false);
       loadRemarks(lead.id);
     }
   }, [isOpen, lead]);
+
+  useEffect(() => {
+    const syncLang = (ev) => {
+      setFollowUpLangState(ev?.detail || getFollowUpLang());
+    };
+    window.addEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+    return () => window.removeEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+  }, []);
+
+  const followUpDetails = useMemo(() => {
+    if (!lead) {
+      return { text: '', intent: 'general', syllabusUrl: 'https://lbstimn.com/courses/', lang: followUpLang };
+    }
+    const mergedLead = {
+      ...lead,
+      name: formData.name ?? lead.name,
+      course: formData.course ?? lead.course,
+      status: formData.status ?? lead.status,
+      notes: formData.notes ?? lead.notes
+    };
+    return getEnquiryFollowUpDetails(mergedLead, {
+      lang: followUpLang,
+      remarks: remarks.length > 0 ? remarks : lead.remarks
+    });
+  }, [lead, formData.name, formData.course, formData.status, formData.notes, remarks, followUpLang]);
+
+  useEffect(() => {
+    if (!previewEdited) {
+      setPreviewDraft(followUpDetails.text);
+    }
+  }, [followUpDetails.text, previewEdited]);
 
   const loadRemarks = async (leadId) => {
     setLoadingRemarks(true);
@@ -281,6 +327,8 @@ export default function EditLeadModal({
       setRemarks(prev => [...prev, created]);
       setNewRemarkText('');
       setRemarkTranslation(null);
+      setPreviewEdited(false);
+      if (onRemarkAdded) onRemarkAdded(lead.id, created);
       onToast("Remark added successfully.");
       setTimeout(() => {
         if (timelineRef.current) {
@@ -327,6 +375,35 @@ export default function EditLeadModal({
   };
 
   const isConfirmed = formData.status === "Admission Confirmed" || formData.status === "Confirmed" || lead?.status === "Admission Confirmed" || lead?.status === "Confirmed";
+  const activeWhatsAppText = previewEdited && previewDraft.trim() ? previewDraft : followUpDetails.text;
+  const previewWaUrl = getWhatsAppUrl(formData.phone, activeWhatsAppText);
+
+  const handleFollowUpLangToggle = (nextLang) => {
+    setPreviewEdited(false);
+    setFollowUpLangState(setFollowUpLang(nextLang));
+  };
+
+  const handleCopyFollowUp = async () => {
+    const textToCopy = activeWhatsAppText;
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedPreview(true);
+      onToast?.("Follow-up message copied.");
+      setTimeout(() => setCopiedPreview(false), 1800);
+    } catch (e) {
+      onToast?.("Could not copy message.", true);
+    }
+  };
+
+  const intentLabelMap = {
+    demo: 'Demo',
+    fee: 'Fees',
+    timing: 'Batch Timing',
+    callback: 'Callback',
+    visit: 'Campus Visit',
+    general: 'General'
+  };
 
   return (
     <div
@@ -363,12 +440,12 @@ export default function EditLeadModal({
                   <Icon name="phone" size={15} />
                 </a>
                 <a
-                  href={getWhatsAppUrl(formData.phone, `Hello ${formData.name || ''}, greetings from LBSTI!`)}
+                  href={previewWaUrl || '#'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn sm icon"
                   style={{ color: '#16a34a', textDecoration: 'none' }}
-                  title={`WhatsApp ${formData.name}`}
+                  title={`WhatsApp ${formData.name} (${followUpLang === 'hi' ? 'Hinglish' : 'EN'})`}
                 >
                   <Icon name="whatsapp" size={16} />
                 </a>
@@ -806,6 +883,116 @@ export default function EditLeadModal({
                   Add remark
                 </button>
               </div>
+            </div>
+
+            {/* Collapsible Smart Follow-Up Message Preview */}
+            <div className="followup-preview-box">
+              <button
+                type="button"
+                className="followup-preview-toggle"
+                aria-expanded={previewOpen}
+                onClick={() => setPreviewOpen(prev => !prev)}
+              >
+                <span className="followup-preview-title">
+                  <span style={{ color: '#16a34a', display: 'inline-flex' }}>
+                    <Icon name="whatsapp" size={16} />
+                  </span>
+                  <span>Follow-Up Message Preview</span>
+                  <span className="followup-intent-pill">
+                    {intentLabelMap[followUpDetails.intent] || 'General'}
+                  </span>
+                </span>
+                <span className="ic">
+                  <Icon name={previewOpen ? 'chevU' : 'chevD'} size={16} />
+                </span>
+              </button>
+
+              {previewOpen && (
+                <div className="followup-preview-body">
+                  <div className="followup-preview-bar">
+                    <div className="followup-lang-toggle" role="group" aria-label="Preview follow-up language">
+                      <button
+                        type="button"
+                        className={`followup-lang-btn ${followUpLang === 'en' ? 'active' : ''}`}
+                        aria-pressed={followUpLang === 'en'}
+                        onClick={() => handleFollowUpLangToggle('en')}
+                      >
+                        EN
+                      </button>
+                      <button
+                        type="button"
+                        className={`followup-lang-btn ${followUpLang === 'hi' ? 'active' : ''}`}
+                        aria-pressed={followUpLang === 'hi'}
+                        onClick={() => handleFollowUpLangToggle('hi')}
+                      >
+                        Hinglish
+                      </button>
+                    </div>
+                    {previewEdited && (
+                      <button
+                        type="button"
+                        className="btn link sm"
+                        style={{ padding: '2px 6px', fontSize: '0.75rem', height: 'auto', minHeight: 'unset' }}
+                        onClick={() => {
+                          setPreviewEdited(false);
+                          setPreviewDraft(followUpDetails.text);
+                        }}
+                      >
+                        Reset smart draft
+                      </button>
+                    )}
+                  </div>
+
+                  <textarea
+                    className="textarea followup-preview-textarea"
+                    rows={4}
+                    value={previewDraft}
+                    onChange={(e) => {
+                      setPreviewDraft(e.target.value);
+                      setPreviewEdited(true);
+                    }}
+                    aria-label="Follow-up WhatsApp message preview"
+                  />
+
+                  <div className="followup-preview-actions">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={handleCopyFollowUp}
+                    >
+                      <span className="ic"><Icon name={copiedPreview ? 'check' : 'copy'} size={14} /></span>
+                      {copiedPreview ? 'Copied' : 'Copy Message'}
+                    </button>
+                    {previewWaUrl ? (
+                      <a
+                        href={previewWaUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn sm"
+                        style={{
+                          background: '#16a34a',
+                          borderColor: '#16a34a',
+                          color: '#fff',
+                          textDecoration: 'none'
+                        }}
+                      >
+                        <Icon name="whatsapp" size={15} />
+                        Open WhatsApp
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled
+                        title="Enter a valid 10-digit phone number to open WhatsApp"
+                      >
+                        <Icon name="whatsapp" size={15} />
+                        Open WhatsApp
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </aside>
         </div>

@@ -265,11 +265,13 @@ export function detectFollowUpIntent(remarkText = '', status = '', notesText = '
     const isDemo = hasClassIntent(txt);
     const isFee = /\b(?:fees?|pric(?:e|ing)|discount|installments?|emis?)\b/i.test(txt);
     const isTiming = /\b(?:morning|evening|afternoon|batch(?:es)?|timings?|weekends?|sat(?:urday)?)\b/i.test(txt);
-    const isCallback = /\b(?:call(?:\s*back)?|callback|busy|later|after|exams?|next\s*week|month)\b/i.test(txt);
+    const isStrongCallback = /\b(?:busy|later|callback|call\s*back|next\s*week|next\s*month)\b/i.test(txt)
+      || /\bcall\b.*\b(?:after|later|tomorrow|week|month|exams?|evening|morning|afternoon)\b/i.test(txt)
+      || /\bafter\s+(?:my\s+|his\s+|her\s+|their\s+)?exams?\b/i.test(txt);
+    const isCallback = isStrongCallback || /\b(?:call|after|exams?|month)\b/i.test(txt);
     const isVisit = /\b(?:visit(?:ing)?|location|address|metro)\b/i.test(txt);
 
-    // If explicitly busy / later / after exam / next week, honor callback check-in first
-    if (/\b(?:busy|later|after|exams?|next\s*week|month)\b/i.test(txt) && isCallback && !isVisit) {
+    if (isStrongCallback && !isVisit) {
       return 'callback';
     }
     if (isDemo) return 'demo';

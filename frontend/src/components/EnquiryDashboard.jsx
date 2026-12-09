@@ -1,7 +1,14 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Icon from './Icons';
 import DonutChart from './Charts/DonutChart';
 import { useResponsive } from '../hooks/useResponsive';
+import {
+  buildEnquiryFollowUpMessage,
+  getLatestRemarkText,
+  getFollowUpLang,
+  setFollowUpLang,
+  FOLLOW_UP_LANG_EVENT
+} from '../utils/enquiryFollowUp';
 import {
   ResponsiveContainer,
   LineChart,
@@ -56,6 +63,19 @@ export default function EnquiryDashboard({
   const [courseViewMode, setCourseViewMode] = useState('auto'); // 'auto' | 'bars' (horizontal rows) | 'columns' (vertical bars)
   const [activeSourceFilter, setActiveSourceFilter] = useState(null);
   const [trendDays, setTrendDays] = useState(30);
+  const [followUpLang, setFollowUpLangState] = useState(() => getFollowUpLang());
+
+  useEffect(() => {
+    const syncLang = (ev) => {
+      setFollowUpLangState(ev?.detail || getFollowUpLang());
+    };
+    window.addEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+    return () => window.removeEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+  }, []);
+
+  const handleFollowUpLangChange = (nextLang) => {
+    setFollowUpLangState(setFollowUpLang(nextLang));
+  };
 
   const handleSourceClick = (sourceName) => {
     const nextSource = activeSourceFilter && String(activeSourceFilter).trim().toLowerCase() === String(sourceName).trim().toLowerCase()
@@ -385,6 +405,26 @@ export default function EnquiryDashboard({
             </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="followup-lang-toggle" role="group" aria-label="WhatsApp follow-up language">
+              <button
+                type="button"
+                className={`followup-lang-btn ${followUpLang === 'en' ? 'active' : ''}`}
+                aria-pressed={followUpLang === 'en'}
+                onClick={() => handleFollowUpLangChange('en')}
+                title="Polite English WhatsApp follow-up"
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                className={`followup-lang-btn ${followUpLang === 'hi' ? 'active' : ''}`}
+                aria-pressed={followUpLang === 'hi'}
+                onClick={() => handleFollowUpLangChange('hi')}
+                title="Warm Hinglish WhatsApp follow-up"
+              >
+                Hinglish
+              </button>
+            </div>
             {activeSourceFilter && (
               <button
                 className="btn sm"
@@ -573,10 +613,17 @@ export default function EnquiryDashboard({
                           {getWhatsAppUrl(e.phone) ? (
                             <a
                               className="btn sm icon"
-                              href={getWhatsAppUrl(e.phone, `Hello ${e.name || ''}, greetings from LBSTI!`)}
+                              href={getWhatsAppUrl(
+                                e.phone,
+                                buildEnquiryFollowUpMessage(e, {
+                                  lang: followUpLang,
+                                  latestRemark: getLatestRemarkText(e),
+                                  remarks: e.remarks
+                                })
+                              )}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={`WhatsApp ${e.name}`}
+                              title={`WhatsApp ${e.name} (${followUpLang === 'hi' ? 'Hinglish' : 'EN'})`}
                               aria-label={`WhatsApp ${e.name}`}
                               style={{ color: '#16a34a', textDecoration: 'none' }}
                             >

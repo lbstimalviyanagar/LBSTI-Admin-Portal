@@ -1,7 +1,14 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Icon from './Icons';
 import CsvUploader from './CsvUploader';
 import DateRangeFilter from './DateRangeFilter';
+import {
+  buildEnquiryFollowUpMessage,
+  getLatestRemarkText,
+  getFollowUpLang,
+  setFollowUpLang,
+  FOLLOW_UP_LANG_EVENT
+} from '../utils/enquiryFollowUp';
 import {
   STATUSES,
   OPEN_STATUSES,
@@ -36,6 +43,19 @@ export default function EnquiriesTable({
   onToast
 }) {
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
+  const [followUpLang, setFollowUpLangState] = useState(() => getFollowUpLang());
+
+  useEffect(() => {
+    const syncLang = (ev) => {
+      setFollowUpLangState(ev?.detail || getFollowUpLang());
+    };
+    window.addEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+    return () => window.removeEventListener(FOLLOW_UP_LANG_EVENT, syncLang);
+  }, []);
+
+  const handleFollowUpLangChange = (nextLang) => {
+    setFollowUpLangState(setFollowUpLang(nextLang));
+  };
 
   const {
     q,
@@ -366,6 +386,26 @@ export default function EnquiriesTable({
           </div>
 
           <div className="tool-actions">
+            <div className="followup-lang-toggle" role="group" aria-label="WhatsApp follow-up language">
+              <button
+                type="button"
+                className={`followup-lang-btn ${followUpLang === 'en' ? 'active' : ''}`}
+                aria-pressed={followUpLang === 'en'}
+                onClick={() => handleFollowUpLangChange('en')}
+                title="Polite English WhatsApp follow-up"
+              >
+                EN
+              </button>
+              <button
+                type="button"
+                className={`followup-lang-btn ${followUpLang === 'hi' ? 'active' : ''}`}
+                aria-pressed={followUpLang === 'hi'}
+                onClick={() => handleFollowUpLangChange('hi')}
+                title="Warm Hinglish WhatsApp follow-up"
+              >
+                Hinglish
+              </button>
+            </div>
             <CsvUploader onImportSuccess={onRefresh} onToast={onToast} />
             <button
               className="btn"
@@ -526,11 +566,18 @@ export default function EnquiriesTable({
 
                           {getWhatsAppUrl(e.phone) ? (
                             <a
-                              href={getWhatsAppUrl(e.phone, `Hello ${e.name || ''}, greetings from LBSTI!`)}
+                              href={getWhatsAppUrl(
+                                e.phone,
+                                buildEnquiryFollowUpMessage(e, {
+                                  lang: followUpLang,
+                                  latestRemark: getLatestRemarkText(e),
+                                  remarks: e.remarks
+                                })
+                              )}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="btn sm icon"
-                              title={`WhatsApp ${e.name}`}
+                              title={`WhatsApp ${e.name} (${followUpLang === 'hi' ? 'Hinglish' : 'EN'})`}
                               aria-label={`WhatsApp ${e.name}`}
                               style={{ color: '#16a34a', textDecoration: 'none' }}
                             >
