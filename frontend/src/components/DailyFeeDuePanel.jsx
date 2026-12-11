@@ -185,7 +185,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
             />
           </div>
 
-          <div style={{ overflowX: 'auto', maxHeight: '340px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
+          <div className="table-responsive" style={{ overflowX: 'auto', maxHeight: '340px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
             <table className="table" style={{ width: '100%', fontSize: '0.84rem', margin: 0 }}>
               <thead>
                 <tr>

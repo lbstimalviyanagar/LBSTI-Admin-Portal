@@ -670,7 +670,7 @@ export default function DashboardPage({
               <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Lead Source &amp; Conversion</b>
               <button type="button" className="btn sm" onClick={() => onNavigate && onNavigate('table')}>View Leads</button>
             </div>
-            <div className="tbl-scroll" style={{ maxHeight: '240px', overflowY: 'auto' }}>
+            <div className="table-responsive tbl-scroll" style={{ maxHeight: '240px', overflowY: 'auto' }}>
               <table className="table" style={{ width: '100%', fontSize: '0.82rem', margin: 0 }}>
                 <thead>
                   <tr>

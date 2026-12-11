@@ -1360,7 +1360,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 </div>
                 <span style={{ fontSize: "0.78rem", color: "var(--muted)", fontWeight: 600 }}>{teacherData.length} total</span>
               </div>
-              <div className="tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
+              <div className="table-responsive tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
                 <table style={{ width: "100%", fontSize: "0.84rem" }}>
                   <thead>
                     <tr>
@@ -1402,7 +1402,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 </div>
                 <span style={{ fontSize: "0.78rem", color: "var(--muted)", fontWeight: 600 }}>{courseData.length} courses</span>
               </div>
-              <div className="tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
+              <div className="table-responsive tbl-scroll" style={{ maxHeight: "280px", overflowY: "auto" }}>
                 <table style={{ width: "100%", fontSize: "0.84rem" }}>
                   <thead>
                     <tr>
@@ -1897,7 +1897,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
             </div>
           )}
 
-          <div className="tbl-scroll">
+          <div className="table-responsive tbl-scroll">
             <table className="mobile-card-stack">
               <thead>
                 <tr>
@@ -2384,7 +2384,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
             </div>
           </form>
 
-          <div className="tbl-scroll">
+          <div className="table-responsive tbl-scroll">
             <table className="mobile-card-stack">
               <thead>
                 <tr>
@@ -2787,7 +2787,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               <button className="btn close-btn" type="button" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>×</button>
             </div>
 
-            <div className="modal-body" style={{ padding: "16px 20px", overflowY: "auto", display: "grid", gap: "14px" }}>
+            <div className="modal-body" style={{ padding: "16px 20px", overflowY: "auto", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px" }}>
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
                 <input
                   type="file"

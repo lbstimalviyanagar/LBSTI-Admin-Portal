@@ -210,7 +210,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
       </div>
 
       <div className="card section">
-        <div className="tbl-scroll">
+        <div className="table-responsive tbl-scroll">
           <table className="mobile-card-stack">
             <thead>
               <tr>

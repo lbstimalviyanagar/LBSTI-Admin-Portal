@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../helpers/StudentIdentity.php';
+require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
 function normalizeStudent($row) {
     return [
         "id" => (int)$row["id"],
@@ -651,37 +652,55 @@ function createStudent($pdo, $body) {
             $now = date("Y-m-d H:i:s");
             $newEnrId = generateNextEnrollmentId($pdo);
             $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
-            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
-            $resolvedCourse = resolveCourseRecord($pdo, $course, $body['courseId'] ?? null);
-            $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
-            $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
-            $insertEnr->execute([$newEnrId, $existingStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
-            $newEnrRecordId = (int)$pdo->lastInsertId();
-
-            syncEnrollmentToBatch($pdo, [
-                'enrollmentRecordId' => $newEnrRecordId,
-                'course' => $course,
-                'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
-                'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
-                'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
-                'batchStatus' => $body['batchStatus'] ?? '',
-                'batchStartDate' => $body['batchStartDate'] ?? $doa,
-                'doa' => $doa,
-                'forceUpdateBatchLink' => true
-            ]);
-
-            if (!empty($remarks) && $remarks !== ($matchedStudent['remarks'] ?? '')) {
-                $mergedRemarks = trim(($matchedStudent['remarks'] ? $matchedStudent['remarks'] . " | " : "") . $remarks);
-                $upd = $pdo->prepare("UPDATE students SET remarks = ?, updated_at = ? WHERE id = ?");
-                $upd->execute([$mergedRemarks, $now, $matchedStudent['id']]);
+            $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            if (file_exists($resolverPath)) {
+                require_once $resolverPath;
             }
+            try {
+                $resolvedCourse = function_exists('resolveCourseRecord')
+                    ? resolveCourseRecord($pdo, $course, $body['courseId'] ?? null)
+                    : null;
+                $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+                $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
+                $insertEnr->execute([$newEnrId, $existingStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
+                $newEnrRecordId = (int)$pdo->lastInsertId();
 
-            http_response_code(200);
-            $res = normalizeStudent($matchedStudent);
-            $res["isExistingStudent"] = true;
-            $res["message"] = "Added new course enrollment ($course) under existing student ID: $existingStudentId.";
-            echo json_encode($res);
-            exit();
+                if (function_exists('syncEnrollmentToBatch')) {
+                    syncEnrollmentToBatch($pdo, [
+                        'enrollmentRecordId' => $newEnrRecordId,
+                        'course' => $course,
+                        'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+                        'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+                        'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+                        'batchStatus' => $body['batchStatus'] ?? '',
+                        'batchStartDate' => $body['batchStartDate'] ?? $doa,
+                        'doa' => $doa,
+                        'forceUpdateBatchLink' => true
+                    ]);
+                }
+
+                if (!empty($remarks) && $remarks !== ($matchedStudent['remarks'] ?? '')) {
+                    $mergedRemarks = trim(($matchedStudent['remarks'] ? $matchedStudent['remarks'] . " | " : "") . $remarks);
+                    $upd = $pdo->prepare("UPDATE students SET remarks = ?, updated_at = ? WHERE id = ?");
+                    $upd->execute([$mergedRemarks, $now, $matchedStudent['id']]);
+                }
+
+                http_response_code(200);
+                $res = normalizeStudent($matchedStudent);
+                $res["isExistingStudent"] = true;
+                $res["enrollmentId"] = $newEnrId;
+                $res["message"] = "Added new course enrollment ($course) under existing student ID: $existingStudentId.";
+                echo json_encode($res);
+                exit();
+            } catch (Throwable $e) {
+                error_log('Existing student enrollment failed: ' . $e->getMessage());
+                http_response_code(500);
+                echo json_encode([
+                    "error" => true,
+                    "message" => "Unable to enroll existing student in '{$course}': " . $e->getMessage()
+                ]);
+                exit();
+            }
         } else {
             http_response_code(409);
             echo json_encode([
@@ -785,26 +804,44 @@ function createStudent($pdo, $body) {
 
     // Create enrollment for the course if selected
     if (!empty($course)) {
-        $newEnrId = generateNextEnrollmentId($pdo);
-        $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
-        require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
-        $resolvedCourse = resolveCourseRecord($pdo, $course, $body['courseId'] ?? null);
-        $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
-        $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
-        $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
-        $newEnrRecordId = (int)$pdo->lastInsertId();
+        try {
+            $newEnrId = generateNextEnrollmentId($pdo);
+            $doa = !empty($body["enrollmentDate"]) ? $body["enrollmentDate"] : (!empty($body["doa"]) ? $body["doa"] : date("Y-m-d"));
+            $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            if (file_exists($resolverPath)) {
+                require_once $resolverPath;
+            }
+            $resolvedCourse = function_exists('resolveCourseRecord')
+                ? resolveCourseRecord($pdo, $course, $body['courseId'] ?? null)
+                : null;
+            $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+            $insertEnr = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)");
+            $insertEnr->execute([$newEnrId, $finalStudentId, $doa, $course, $resolvedCourseId, $now, $now]);
+            $newEnrRecordId = (int)$pdo->lastInsertId();
 
-        syncEnrollmentToBatch($pdo, [
-            'enrollmentRecordId' => $newEnrRecordId,
-            'course' => $course,
-            'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
-            'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
-            'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
-            'batchStatus' => $body['batchStatus'] ?? '',
-            'batchStartDate' => $body['batchStartDate'] ?? $doa,
-            'doa' => $doa,
-            'forceUpdateBatchLink' => true
-        ]);
+            if (function_exists('syncEnrollmentToBatch')) {
+                syncEnrollmentToBatch($pdo, [
+                    'enrollmentRecordId' => $newEnrRecordId,
+                    'course' => $course,
+                    'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+                    'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+                    'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+                    'batchStatus' => $body['batchStatus'] ?? '',
+                    'batchStartDate' => $body['batchStartDate'] ?? $doa,
+                    'doa' => $doa,
+                    'forceUpdateBatchLink' => true
+                ]);
+            }
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            error_log('New student enrollment creation failed: ' . $e->getMessage());
+            http_response_code(500);
+            echo json_encode([
+                "error" => true,
+                "message" => "Unable to create course enrollment: " . $e->getMessage()
+            ]);
+            exit();
+        }
     }
 
     if ($identityKey !== null) {

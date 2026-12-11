@@ -283,41 +283,50 @@ function syncEnrollmentToBatch($pdo, array $opts) {
 }
 
 function resolveCourseRecord($pdo, $courseName = '', $explicitCourseId = null) {
-    require_once __DIR__ . '/../controllers/CourseContentController.php';
-    ensureCourseContentTables($pdo);
-
-    $cid = filter_var($explicitCourseId, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
-    if ($cid !== false) {
-        $stmt = $pdo->prepare("SELECT id, name, code FROM courses WHERE id = ? LIMIT 1");
-        $stmt->execute([$cid]);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        if ($row) return $row;
+    $courseControllerPath = __DIR__ . '/../controllers/CourseContentController.php';
+    if (file_exists($courseControllerPath)) {
+        require_once $courseControllerPath;
+        if (function_exists('ensureCourseContentTables')) {
+            ensureCourseContentTables($pdo);
+        }
     }
 
-    $name = trim((string)$courseName);
-    if ($name === '') return null;
+    try {
+        $cid = filter_var($explicitCourseId, FILTER_VALIDATE_INT, ["options" => ["min_range" => 1]]);
+        if ($cid !== false) {
+            $stmt = $pdo->prepare("SELECT id, name, code FROM courses WHERE id = ? LIMIT 1");
+            $stmt->execute([$cid]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC);
+            if ($row) return $row;
+        }
 
-    $stmt = $pdo->prepare("
-        SELECT id, name, code
-        FROM courses
-        WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))
-           OR LOWER(TRIM(code)) = LOWER(TRIM(?))
-        ORDER BY is_active DESC, id ASC
-        LIMIT 1
-    ");
-    $stmt->execute([$name, $name]);
-    $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if ($row) return $row;
+        $name = trim((string)$courseName);
+        if ($name === '') return null;
 
-    // Fallback: base name match without trailing duration suffix e.g. "(6 Months)"
-    $base = stripCourseDurationSuffix($name);
-    if ($base !== '') {
-        $all = $pdo->query("SELECT id, name, code FROM courses ORDER BY is_active DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($all as $c) {
-            if (stripCourseDurationSuffix($c['name'] ?? '') === $base) {
-                return $c;
+        $stmt = $pdo->prepare("
+            SELECT id, name, code
+            FROM courses
+            WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))
+               OR LOWER(TRIM(code)) = LOWER(TRIM(?))
+            ORDER BY is_active DESC, id ASC
+            LIMIT 1
+        ");
+        $stmt->execute([$name, $name]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($row) return $row;
+
+        // Fallback: base name match without trailing duration suffix e.g. "(6 Months)"
+        $base = stripCourseDurationSuffix($name);
+        if ($base !== '') {
+            $all = $pdo->query("SELECT id, name, code FROM courses ORDER BY is_active DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($all as $c) {
+                if (stripCourseDurationSuffix($c['name'] ?? '') === $base) {
+                    return $c;
+                }
             }
         }
+    } catch (Throwable $e) {
+        error_log('resolveCourseRecord failed: ' . $e->getMessage());
     }
     return null;
 }

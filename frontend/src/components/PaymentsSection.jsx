@@ -1854,7 +1854,7 @@ export default function PaymentsSection({
               </div>
             </div>
 
-            <div className="tbl-scroll">
+            <div className="table-responsive tbl-scroll">
               <table className="mobile-card-stack" style={{ width: '100%' }}>
                 <thead>
                   <tr>
@@ -2879,7 +2879,7 @@ export default function PaymentsSection({
               </div>
             </div>
 
-            <div className="tbl-scroll">
+            <div className="table-responsive tbl-scroll">
               <table className="mobile-card-stack">
                 <thead>
                   <tr>
@@ -2889,7 +2889,7 @@ export default function PaymentsSection({
                     <SortableTh colKey="paymentDate" label="Date" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="receivedBy" label="Received by" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
                     <SortableTh colKey="notes" label="Notes" sortKey={historySortKey} sortDirection={historySortDir} onSort={handleHistorySort} />
-                    <th scope="col" style={{ minWidth: '380px' }}>Action</th>
+                    <th scope="col">Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -3146,7 +3146,7 @@ export default function PaymentsSection({
 
             {/* Table */}
             <div style={{ overflowY: 'auto', flex: 1, minHeight: '180px' }}>
-              <div className="tbl-scroll">
+              <div className="table-responsive tbl-scroll">
                 <table className="mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <thead>
                     <tr style={{ background: '#f8fafc', borderBottom: '1px solid var(--line)' }}>

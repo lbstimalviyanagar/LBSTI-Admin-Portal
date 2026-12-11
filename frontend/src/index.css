@@ -1765,7 +1765,7 @@ tbody tr:last-child td {
   color: var(--muted);
 }
 
-.modal-body {
+#editOverlay .modal-body {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr);
   min-height: 0;
@@ -2302,7 +2302,7 @@ tbody tr:last-child td {
   overflow-y: auto;
 }
 
-.rp-list button {
+.rp-list button:not(.btn) {
   width: 100%;
   display: flex;
   align-items: center;
@@ -2314,8 +2314,22 @@ tbody tr:last-child td {
   text-align: left;
 }
 
-.rp-list button:hover {
+.rp-list button:not(.btn):hover {
   background: var(--card-2);
+}
+
+.rp-list .rp-action-btn {
+  width: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.rp-list .rp-icon-btn {
+  width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  flex-shrink: 0;
 }
 
 .rp-list .who {
@@ -2325,9 +2339,8 @@ tbody tr:last-child td {
 
 .rp-list .who b {
   display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .rp-list .who span {
@@ -2514,9 +2527,10 @@ td:has(.empty), td:has(.skel) {
   .rem-panel {
     position: fixed;
     top: 60px;
-    right: 16px;
-    left: 16px;
-    width: auto;
+    right: 12px;
+    left: auto;
+    width: min(420px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
   }
 }
 
@@ -6491,11 +6505,6 @@ td:has(.empty), td:has(.skel) {
   }
   .dash-charts-grid-v2 {
     grid-template-columns: 1fr;
-  }
-  .table {
-    display: block;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
   }
   .btn, .btn.sm {
     min-height: 36px;

@@ -152,7 +152,7 @@ export default function StaffMonthlyReportPanel({ onToast }) {
           {loading ? (
             <div style={{ padding: '16px', color: '#64748b' }}>Calculating monthly staff report...</div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
+            <div className="table-responsive" style={{ overflowX: 'auto' }}>
               <table className="table" style={{ width: '100%', fontSize: '0.85rem' }}>
                 <thead>
                   <tr>

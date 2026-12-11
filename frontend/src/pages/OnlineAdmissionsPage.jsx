@@ -350,7 +350,7 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
           </div>
         </div>
 
-        <div className="table-container tbl-scroll">
+        <div className="table-responsive table-container tbl-scroll">
           <table className="table">
             <thead>
               <tr>

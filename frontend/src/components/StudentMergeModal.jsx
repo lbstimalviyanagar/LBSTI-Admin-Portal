@@ -248,7 +248,7 @@ export default function StudentMergeModal({
           </button>
         </div>
 
-        <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gap: '16px', padding: '18px' }}>
+        <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
           {/* Filter / Group selector */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div className="search" style={{ flex: '1 1 260px', maxWidth: '420px' }}>

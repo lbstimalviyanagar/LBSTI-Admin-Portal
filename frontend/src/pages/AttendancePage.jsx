@@ -964,7 +964,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
             No leave requests yet.
           </div>
         ) : (
-          <div className="staff-attendance-leave-table-wrap" style={{ overflowX: 'auto' }}>
+          <div className="table-responsive staff-attendance-leave-table-wrap" style={{ overflowX: 'auto' }}>
               <table className="table mobile-card-stack staff-leave-table">
               <thead>
                 <tr>
@@ -1160,6 +1160,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
           </div>
         ) : (
           <>
+          <div className="table-responsive">
             <table className="table mobile-card-stack">
               <thead>
                 <tr>
@@ -1328,6 +1329,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 )}
               </tbody>
             </table>
+          </div>
 
             {/* Pagination Controls */}
             {filteredRecords.length > 0 && (

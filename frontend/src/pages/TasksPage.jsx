@@ -1192,21 +1192,21 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
 
                     return (
                       <div key={n.id} style={{ padding: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', background: ch.bg, color: ch.text }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                          <span style={{ fontSize: '0.74rem', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', background: ch.bg, color: ch.text, flexShrink: 0 }}>
                             {ch.label}
                           </span>
-                          <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>
+                          <span style={{ fontSize: '0.78rem', color: '#94a3b8', flexShrink: 0 }}>
                             {n.created_at || 'Just now'}
                           </span>
                         </div>
-                        <strong style={{ fontSize: '0.9rem', color: '#1e293b', display: 'block', margin: '4px 0 2px' }}>
+                        <strong style={{ fontSize: '0.9rem', color: '#1e293b', display: 'block', margin: '4px 0 2px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                           {n.title}
                         </strong>
-                        <p style={{ margin: '0 0 6px', fontSize: '0.84rem', color: '#475569' }}>
+                        <p style={{ margin: '0 0 6px', fontSize: '0.84rem', color: '#475569', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                           {n.message}
                         </p>
-                        <div style={{ fontSize: '0.76rem', color: '#64748b', display: 'flex', gap: '12px' }}>
+                        <div style={{ fontSize: '0.76rem', color: '#64748b', display: 'flex', gap: '6px 12px', flexWrap: 'wrap' }}>
                           <span><strong>Recipient:</strong> {n.recipient_name || 'Assignee'}</span>
                           {n.recipient_phone && <span><strong>Phone:</strong> {n.recipient_phone}</span>}
                           {n.recipient_email && <span><strong>Email:</strong> {n.recipient_email}</span>}

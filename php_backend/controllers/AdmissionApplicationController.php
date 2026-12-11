@@ -336,7 +336,7 @@ function approveAdminAdmission($pdo, $id, $user) {
                             VALUES (?, ?, ?)
                         ")->execute([$identityKey, $studentRecordId, $newStuId]);
                     }
-                } catch (Exception $e) {}
+                } catch (Throwable $e) {}
             }
 
             $resolvedCourseId = null;
@@ -350,7 +350,7 @@ function approveAdminAdmission($pdo, $id, $user) {
                             $resolvedCourseId = (int)$resolvedCourse['id'];
                         }
                     }
-                } catch (Exception $e) {}
+                } catch (Throwable $e) {}
             }
 
             $eStmt = $pdo->prepare("

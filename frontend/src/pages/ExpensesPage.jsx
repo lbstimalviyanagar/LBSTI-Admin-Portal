@@ -594,7 +594,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
             </div>
           )}
         </div>
-        <div className="expense-table-scroll">
+        <div className="table-responsive expense-table-scroll">
           <table className="expense-table mobile-card-stack">
             <thead>
               <tr>
@@ -747,7 +747,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
             </div>
             <div className="expense-monthly-table-wrap">
               <h4>Monthly totals</h4>
-              <div className="expense-table-scroll">
+              <div className="table-responsive expense-table-scroll">
                 <table className="expense-table expense-monthly-table mobile-card-stack">
                   <thead><tr><th>Month</th><th>Total expenses</th><th>Paid</th><th>Pending</th></tr></thead>
                   <tbody>{monthlyReport.map(row => (

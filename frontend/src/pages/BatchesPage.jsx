@@ -1303,11 +1303,11 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
           /* ============================================================ */
           /* VIEW 2: Master Routine Table (Desktop & Tablets)             */
           /* ============================================================ */
-          <div className="tbl-scroll" style={{ overflowX: 'auto' }}>
+          <div className="table-responsive tbl-scroll" style={{ overflowX: 'auto' }}>
             {loading ? (
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>Loading schedule...</div>
             ) : (
-              <table className="table mobile-card-stack" style={{ minWidth: '850px', width: '100%', borderCollapse: 'collapse' }}>
+              <table className="table mobile-card-stack" style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr>
                     <SortableTh colKey="batch_time" label="Time Slot" sortKey={batchSortKey} sortDirection={batchSortDir} onSort={handleBatchSort} style={{ width: '220px' }} />
@@ -1981,7 +1981,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                   </div>
 
                   {/* Course & Timing Grid */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="responsive-two-col">
                     <div className="fld">
                       <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                         Course Name *
@@ -2046,7 +2046,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                   )}
 
                   {/* Assigned Teacher & Status */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="responsive-two-col">
                     <div className="fld">
                       <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                         Assigned Teacher / Faculty
@@ -2086,7 +2086,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                   </div>
 
                   {/* Student Count & Date */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div className="responsive-two-col">
                     <div className="fld">
                       <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                         Student Count
@@ -2347,7 +2347,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                   No students are currently linked to this Batch ID.
                 </div>
               ) : (
-                <div style={{ overflowX: 'auto' }}>
+                <div className="table-responsive" style={{ overflowX: 'auto' }}>
                   <table className="table" style={{ width: '100%', fontSize: '0.86rem' }}>
                     <thead>
                       <tr>

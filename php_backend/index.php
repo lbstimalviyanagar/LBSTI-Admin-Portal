@@ -17,7 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-// Global exception handler — returns real error as JSON instead of blank 500
+// Global exception & fatal-shutdown handlers — return real error as structured JSON instead of blank 500
 set_exception_handler(function($e) {
     if (!headers_sent()) {
         http_response_code(500);
@@ -30,6 +30,22 @@ set_exception_handler(function($e) {
         "line"    => $e->getLine()
     ]);
     exit();
+});
+
+register_shutdown_function(function() {
+    $err = error_get_last();
+    if ($err && in_array($err['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
+        if (!headers_sent()) {
+            http_response_code(500);
+            header("Content-Type: application/json");
+        }
+        echo json_encode([
+            "error"   => true,
+            "message" => $err['message'],
+            "file"    => basename($err['file']),
+            "line"    => $err['line']
+        ]);
+    }
 });
 
 require 'config.php';

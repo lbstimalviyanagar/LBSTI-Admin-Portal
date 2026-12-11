@@ -58,6 +58,7 @@ p, li, td, th, label, span, div {
 }
 
 /* Scrollable wide data tables without page-level horizontal overflow */
+.table-responsive,
 .table-scroll,
 .tbl-scroll,
 .table-wrap {
@@ -65,6 +66,19 @@ p, li, td, th, label, span, div {
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+  min-width: 0;
+}
+
+.table-responsive > table,
+.tbl-scroll > table {
+  width: 100%;
+}
+
+.table-responsive th.col-nowrap,
+.table-responsive td.col-nowrap,
+.tbl-scroll th.col-nowrap,
+.tbl-scroll td.col-nowrap {
+  white-space: nowrap;
 }
 
 /* Wrap toolbars, tabs, action rows, and modal footers cleanly */
@@ -120,6 +134,76 @@ select {
 
 .rp-list > li {
   min-width: 0;
+  min-height: 52px;
+}
+
+.rp-item-main,
+.rp-item-main * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Force single-column on all non-editOverlay modals */
+.modal-backdrop .modal-body,
+.overlay:not(#editOverlay) .modal-body {
+  grid-template-columns: minmax(0, 1fr) !important;
+  min-width: 0;
+}
+
+.modal-backdrop .modal-body > *,
+.overlay:not(#editOverlay) .modal-body > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Ledger modal header: pin close button top-right while action buttons wrap cleanly on mobile */
+.ledger-modal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.ledger-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ledger-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.ledger-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ledger-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 6px 16px;
+}
+
+.ledger-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.responsive-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 /* Mobile breakpoint (<= 640px) */
@@ -299,11 +383,76 @@ select {
   }
 }
 
-/* ---------- Mobile Landscape & Small Tablets (<= 767px) ---------- */
-@media (max-width: 767px) {
+/* ---------- Mobile & Small Tablets (<= 768px) ---------- */
+@media (max-width: 768px) {
   .main,
   .content {
     padding-bottom: 76px !important;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .rem-panel {
+    position: fixed !important;
+    top: 60px !important;
+    right: 12px !important;
+    left: auto !important;
+    width: min(420px, calc(100vw - 24px)) !important;
+    max-width: calc(100vw - 24px) !important;
+  }
+
+  .stats,
+  .kpi-grid,
+  .dash-kpi-grid,
+  .filter-grid,
+  .fgrid,
+  .responsive-two-col,
+  .ledger-meta-grid,
+  .staff-attendance-form-grid,
+  .staff-attendance-time-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .ledger-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+
+  .payments-charts-row {
+    flex-direction: column !important;
+  }
+
+  .ledger-modal-head {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    padding: 14px 16px !important;
+  }
+
+  .ledger-head-right {
+    display: contents;
+  }
+
+  .ledger-head-close {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: start;
+  }
+
+  .ledger-head-actions {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ledger-head-actions > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 
   .topbar-search-btn .tsb-text,
@@ -322,12 +471,22 @@ select {
   a.btn,
   .input,
   .select {
-    min-height: 44px;
+    min-height: 40px;
   }
 
   .btn.sm,
   .btn.icon {
-    min-height: 38px;
+    min-height: 36px;
+  }
+
+  .rp-list .rp-action-btn {
+    min-height: 30px !important;
+  }
+
+  .rp-list .rp-icon-btn {
+    min-height: 30px !important;
+    height: 30px !important;
+    width: 30px !important;
   }
 
   .recharts-responsive-container {
@@ -335,7 +494,7 @@ select {
   }
 }
 
-@media (min-width: 481px) and (max-width: 767px) {
+@media (min-width: 481px) and (max-width: 768px) {
   .dash-kpi-grid-v2 {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 10px;
@@ -343,7 +502,8 @@ select {
 }
 
 @media (max-width: 480px) {
-  .dash-kpi-grid-v2 {
+  .dash-kpi-grid-v2,
+  .ledger-kpi-grid {
     grid-template-columns: 1fr !important;
     gap: 10px;
   }

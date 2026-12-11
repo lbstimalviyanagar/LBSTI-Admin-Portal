@@ -491,55 +491,52 @@ export default function StudentFeeLedgerModal({
         >
           {/* Sticky Header & Quick Actions */}
           <div
-            className="modal-head"
+            className="modal-head ledger-modal-head"
             style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: '10px',
               borderBottom: '1px solid var(--line)'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', minWidth: 0 }}>
+            <div className="ledger-head-left">
               <button type="button" className="btn sm" onClick={onClose} title="Back">
                 <span className="ic"><Icon name="chevL" size={16} /></span>
                 <span>Back</span>
               </button>
-              <div style={{ minWidth: 0 }}>
+              <div style={{ minWidth: 0, flex: '1 1 160px' }}>
                 <h3 style={{ margin: 0, fontSize: '1.08rem', overflowWrap: 'anywhere' }}>
                   {student.name || 'Student'} <span style={{ color: '#64748b', fontWeight: 600, fontSize: '0.88rem' }}>({student.studentId || studentId})</span>
                 </h3>
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {onRecordPayment && (
+            <div className="ledger-head-right">
+              <div className="ledger-head-actions">
+                {onRecordPayment && (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    onClick={() => onRecordPayment({ student, enrollments })}
+                  >
+                    <span className="ic"><Icon name="plus" size={15} /></span>
+                    <span>+ Record Payment</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="btn sm primary"
-                  onClick={() => onRecordPayment({ student, enrollments })}
+                  className="btn sm"
+                  onClick={handlePrintStatement}
+                  disabled={loading}
                 >
-                  <span className="ic"><Icon name="plus" size={15} /></span>
-                  <span>+ Record Payment</span>
+                  <span className="ic"><Icon name="download" size={15} /></span>
+                  <span>Print Fee Statement</span>
                 </button>
-              )}
-              <button
-                type="button"
-                className="btn sm"
-                onClick={handlePrintStatement}
-                disabled={loading}
-              >
-                <span className="ic"><Icon name="download" size={15} /></span>
-                <span>Print Fee Statement</span>
-              </button>
-              <button type="button" className="close-btn" onClick={onClose} aria-label="Close">
+              </div>
+              <button type="button" className="close-btn ledger-head-close" onClick={onClose} aria-label="Close">
                 <Icon name="x" size={18} />
               </button>
             </div>
           </div>
 
           {/* Scrollable Body */}
-          <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gap: '16px', padding: '18px' }}>
+          <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
             {loading && !ledger ? (
               <div style={{ padding: '32px', textAlign: 'center', color: 'var(--muted)' }}>
                 Loading complete fee ledger &amp; profile...
@@ -612,7 +609,7 @@ export default function StudentFeeLedgerModal({
                         )}
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '6px 16px', marginTop: '10px', fontSize: '0.85rem', color: '#334155' }}>
+                      <div className="ledger-meta-grid" style={{ marginTop: '10px', fontSize: '0.85rem', color: '#334155' }}>
                         <div><strong>Guardian:</strong> {student.guardianName || '–'}</div>
                         <div><strong>Phone:</strong> {student.phone || '–'}</div>
                         <div><strong>Alt Phone:</strong> {student.altPhone || '–'}</div>
@@ -676,7 +673,7 @@ export default function StudentFeeLedgerModal({
                 </div>
 
                 {/* 2) 4 Summary KPI Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+                <div className="ledger-kpi-grid">
                   <div className="card" style={{ padding: '12px 14px', borderTop: '3px solid #16a34a' }}>
                     <div style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Total Fee Paid</div>
                     <div style={{ fontSize: '1.3rem', fontWeight: 800, color: '#15803d', marginTop: '4px' }}>
@@ -712,13 +709,13 @@ export default function StudentFeeLedgerModal({
                       Enrolled Courses &amp; Fee Status ({enrollments.length})
                     </h4>
                   </div>
-                  <div className="tbl-scroll">
+                  <div className="table-responsive tbl-scroll">
                     <table className="table" style={{ width: '100%', fontSize: '0.84rem', margin: 0 }}>
                       <thead>
                         <tr>
-                          <th>REG ID</th>
+                          <th className="col-nowrap">REG ID</th>
                           <th>Course</th>
-                          <th>DOA</th>
+                          <th className="col-nowrap">DOA</th>
                           <th>Batch &amp; Faculty</th>
                           <th>Status</th>
                           <th>Fee Status</th>
@@ -738,12 +735,12 @@ export default function StudentFeeLedgerModal({
                             : '';
                           return (
                             <tr key={enr.id}>
-                              <td style={{ fontWeight: 700 }}>{enr.enrollmentId}</td>
+                              <td className="col-nowrap" style={{ fontWeight: 700 }}>{enr.enrollmentId}</td>
                               <td>
                                 <div>{enr.course || '–'}</div>
                                 {enr.courseCode && <small style={{ color: '#64748b' }}>{enr.courseCode}</small>}
                               </td>
-                              <td>{enr.doa ? fmtDate(enr.doa) : '–'}</td>
+                              <td className="col-nowrap">{enr.doa ? fmtDate(enr.doa) : '–'}</td>
                               <td>
                                 <div>{enr.batchTime || enr.batchCode || '–'}</div>
                                 {enr.facultyName && <small style={{ color: '#64748b' }}>{enr.facultyName}</small>}
@@ -833,12 +830,12 @@ export default function StudentFeeLedgerModal({
                       Date-Wise Fee Payment History ({payments.length})
                     </h4>
                   </div>
-                  <div className="tbl-scroll">
+                  <div className="table-responsive tbl-scroll">
                     <table className="table" style={{ width: '100%', fontSize: '0.84rem', margin: 0 }}>
                       <thead>
                         <tr>
-                          <th>Date</th>
-                          <th>Receipt No</th>
+                          <th className="col-nowrap">Date</th>
+                          <th className="col-nowrap">Receipt No</th>
                           <th>Course</th>
                           <th>Particulars / Fee Type</th>
                           <th>Mode</th>

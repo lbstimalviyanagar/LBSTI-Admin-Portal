@@ -365,29 +365,44 @@ function createEnrollment($pdo, $body) {
         die(json_encode(["message" => "Enrollment ID already exists."]));
     }
     
-    $now = date("Y-m-d H:i:s");
-    $doaVal = ($body["doa"] ?? "") !== "" ? $body["doa"] : null;
-    $courseVal = trim((string)($body["course"] ?? ""));
-    $resolvedCourse = resolveCourseRecord($pdo, $courseVal, $body['courseId'] ?? null);
-    $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
-    if ($courseVal === '' && $resolvedCourse) {
-        $courseVal = $resolvedCourse['name'];
+    try {
+        $now = date("Y-m-d H:i:s");
+        $doaVal = ($body["doa"] ?? "") !== "" ? $body["doa"] : null;
+        $courseVal = trim((string)($body["course"] ?? ""));
+        $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+        if (file_exists($resolverPath)) {
+            require_once $resolverPath;
+        }
+        $resolvedCourse = function_exists('resolveCourseRecord')
+            ? resolveCourseRecord($pdo, $courseVal, $body['courseId'] ?? null)
+            : null;
+        $resolvedCourseId = $resolvedCourse ? (int)$resolvedCourse['id'] : null;
+        if ($courseVal === '' && $resolvedCourse) {
+            $courseVal = $resolvedCourse['name'];
+        }
+        $stmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$enrollmentId, $studentId, $doaVal, $courseVal, $resolvedCourseId, $body["status"] ?? "Active", $now, $now]);
+
+        $id = (int)$pdo->lastInsertId();
+        if (function_exists('syncEnrollmentToBatch')) {
+            syncEnrollmentToBatch($pdo, [
+                'enrollmentRecordId' => $id,
+                'course' => $courseVal,
+                'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+                'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+                'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+                'batchStatus' => $body['batchStatus'] ?? '',
+                'batchStartDate' => $body['batchStartDate'] ?? ($doaVal ?: ''),
+                'doa' => $doaVal ?: '',
+                'forceUpdateBatchLink' => true
+            ]);
+        }
+    } catch (Throwable $e) {
+        error_log('createEnrollment failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(["error" => true, "message" => "Unable to create enrollment: " . $e->getMessage()]);
+        return;
     }
-    $stmt = $pdo->prepare("INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->execute([$enrollmentId, $studentId, $doaVal, $courseVal, $resolvedCourseId, $body["status"] ?? "Active", $now, $now]);
-    
-    $id = (int)$pdo->lastInsertId();
-    syncEnrollmentToBatch($pdo, [
-        'enrollmentRecordId' => $id,
-        'course' => $courseVal,
-        'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
-        'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
-        'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
-        'batchStatus' => $body['batchStatus'] ?? '',
-        'batchStartDate' => $body['batchStartDate'] ?? ($doaVal ?: ''),
-        'doa' => $doaVal ?: '',
-        'forceUpdateBatchLink' => true
-    ]);
 
     $stmt = $pdo->prepare("
         SELECT e.*, s.name as student_name,
@@ -447,59 +462,76 @@ function updateEnrollment($pdo, $id, $body) {
             $params[] = $jsonKey === "doa" && $body[$jsonKey] === "" ? null : $body[$jsonKey];
         }
     }
-    if (array_key_exists('courseId', $body) || array_key_exists('course', $body)) {
-        $rc = resolveCourseRecord($pdo, $body['course'] ?? '', $body['courseId'] ?? null);
-        if ($rc) {
-            $updates[] = "course_id = ?";
-            $params[] = (int)$rc['id'];
-            if (!array_key_exists('course', $body)) {
-                $updates[] = "course = ?";
-                $params[] = $rc['name'];
+    try {
+        if (array_key_exists('courseId', $body) || array_key_exists('course', $body)) {
+            $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+            if (file_exists($resolverPath)) {
+                require_once $resolverPath;
             }
-        } elseif (array_key_exists('courseId', $body) && ($body['courseId'] === null || $body['courseId'] === '')) {
-            $updates[] = "course_id = NULL";
+            $rc = function_exists('resolveCourseRecord')
+                ? resolveCourseRecord($pdo, $body['course'] ?? '', $body['courseId'] ?? null)
+                : null;
+            if ($rc) {
+                $updates[] = "course_id = ?";
+                $params[] = (int)$rc['id'];
+                if (!array_key_exists('course', $body)) {
+                    $updates[] = "course = ?";
+                    $params[] = $rc['name'];
+                }
+            } elseif (array_key_exists('courseId', $body) && ($body['courseId'] === null || $body['courseId'] === '')) {
+                $updates[] = "course_id = NULL";
+            }
         }
-    }
-    
-    if (count($updates) > 0) {
-        $updates[] = "updated_at = ?";
-        $params[] = $now;
-        $params[] = $id;
-        $sql = "UPDATE enrollments SET " . implode(", ", $updates) . " WHERE id = ?";
-        $stmt = $pdo->prepare($sql);
-        $stmt->execute($params);
-    }
 
-    $explicitNullBatch = (array_key_exists('batchId', $body) && ($body['batchId'] === null || $body['batchId'] === ''))
-        || (array_key_exists('batchRecordId', $body) && ($body['batchRecordId'] === null || $body['batchRecordId'] === ''));
-
-    if ($explicitNullBatch && empty($body['facultyId']) && empty($body['batchTime'])) {
-        $prevBidStmt = $pdo->prepare("SELECT batch_id FROM enrollments WHERE id = ? LIMIT 1");
-        $prevBidStmt->execute([(int)$id]);
-        $prevBid = $prevBidStmt->fetchColumn();
-        $pdo->prepare("UPDATE enrollments SET batch_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([(int)$id]);
-        if ($prevBid) {
-            require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
-            recalculateBatchRosterCount($pdo, (int)$prevBid);
+        if (count($updates) > 0) {
+            $updates[] = "updated_at = ?";
+            $params[] = $now;
+            $params[] = $id;
+            $sql = "UPDATE enrollments SET " . implode(", ", $updates) . " WHERE id = ?";
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($params);
         }
-    } elseif (
-        array_key_exists('batchId', $body) ||
-        array_key_exists('batchRecordId', $body) ||
-        array_key_exists('facultyId', $body) ||
-        array_key_exists('assignedFacultyId', $body) ||
-        array_key_exists('batchTime', $body) ||
-        array_key_exists('assignedBatchTime', $body)
-    ) {
-        syncEnrollmentToBatch($pdo, [
-            'enrollmentRecordId' => (int)$id,
-            'course' => $body['course'] ?? null,
-            'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
-            'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
-            'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
-            'batchStatus' => $body['batchStatus'] ?? '',
-            'batchStartDate' => $body['batchStartDate'] ?? '',
-            'forceUpdateBatchLink' => true
-        ]);
+
+        $explicitNullBatch = (array_key_exists('batchId', $body) && ($body['batchId'] === null || $body['batchId'] === ''))
+            || (array_key_exists('batchRecordId', $body) && ($body['batchRecordId'] === null || $body['batchRecordId'] === ''));
+
+        if ($explicitNullBatch && empty($body['facultyId']) && empty($body['batchTime'])) {
+            $prevBidStmt = $pdo->prepare("SELECT batch_id FROM enrollments WHERE id = ? LIMIT 1");
+            $prevBidStmt->execute([(int)$id]);
+            $prevBid = $prevBidStmt->fetchColumn();
+            $pdo->prepare("UPDATE enrollments SET batch_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([(int)$id]);
+            if ($prevBid) {
+                require_once __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+                if (function_exists('recalculateBatchRosterCount')) {
+                    recalculateBatchRosterCount($pdo, (int)$prevBid);
+                }
+            }
+        } elseif (
+            array_key_exists('batchId', $body) ||
+            array_key_exists('batchRecordId', $body) ||
+            array_key_exists('facultyId', $body) ||
+            array_key_exists('assignedFacultyId', $body) ||
+            array_key_exists('batchTime', $body) ||
+            array_key_exists('assignedBatchTime', $body)
+        ) {
+            if (function_exists('syncEnrollmentToBatch')) {
+                syncEnrollmentToBatch($pdo, [
+                    'enrollmentRecordId' => (int)$id,
+                    'course' => $body['course'] ?? null,
+                    'facultyId' => $body['facultyId'] ?? ($body['assignedFacultyId'] ?? null),
+                    'batchTime' => $body['batchTime'] ?? ($body['assignedBatchTime'] ?? ''),
+                    'batchId' => $body['batchId'] ?? ($body['batchRecordId'] ?? null),
+                    'batchStatus' => $body['batchStatus'] ?? '',
+                    'batchStartDate' => $body['batchStartDate'] ?? '',
+                    'forceUpdateBatchLink' => true
+                ]);
+            }
+        }
+    } catch (Throwable $e) {
+        error_log('updateEnrollment failed: ' . $e->getMessage());
+        http_response_code(500);
+        echo json_encode(["error" => true, "message" => "Unable to update enrollment: " . $e->getMessage()]);
+        return;
     }
     
     $stmt = $pdo->prepare("

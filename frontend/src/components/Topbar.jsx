@@ -357,8 +357,7 @@ export default function Topbar({
             <div
               className="rem-panel"
               style={{
-                width: 'min(420px, calc(100vw - 24px))',
-                maxHeight: '520px',
+                maxHeight: 'min(520px, calc(100vh - 84px))',
                 display: 'flex',
                 flexDirection: 'column',
                 overflow: 'hidden'
@@ -484,35 +483,38 @@ export default function Topbar({
                 {/* Fee Due Today alert item */}
                 {filterTab === 'urgent' && Number(dueTodayFeesCount) > 0 && (
                   <li
+                    className="rp-item"
                     style={{
                       borderBottom: '1px solid #f1f5f9',
                       borderLeft: '3px solid #16a34a',
                       background: '#f0fdf4',
-                      padding: '9px 12px',
+                      padding: '10px 12px',
                       display: 'flex',
-                      alignItems: 'center',
+                      alignItems: 'flex-start',
                       justifyContent: 'space-between',
-                      gap: '8px'
+                      gap: '10px',
+                      minHeight: '54px'
                     }}
                   >
                     <div
-                      style={{ flex: 1, minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
+                      className="rp-item-main"
+                      style={{ flex: '1 1 0%', minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
                       onClick={() => {
                         setBellOpen(false);
                         if (onNavigateTab) onNavigateTab('payments');
                       }}
                     >
-                      <b style={{ fontSize: '0.88rem', color: '#166534' }}>
+                      <b style={{ display: 'block', fontSize: '0.88rem', color: '#166534', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                         {dueTodayFeesCount} Fee Reminder{dueTodayFeesCount === 1 ? '' : 's'} Due Today
                       </b>
-                      <div style={{ fontSize: '0.77rem', color: '#15803d', marginTop: '2px' }}>
+                      <div style={{ fontSize: '0.77rem', color: '#15803d', marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                         Open Payments to send 1-click WhatsApp / Email fee alerts.
                       </div>
                     </div>
                     <button
                       type="button"
-                      className="btn sm"
-                      style={{ fontSize: '0.74rem', padding: '4px 8px', flexShrink: 0 }}
+                      className="btn sm rp-action-btn"
+                      style={{ fontSize: '0.74rem', padding: '5px 10px', flexShrink: 0, width: 'auto', minHeight: '30px', whiteSpace: 'nowrap' }}
                       onClick={() => {
                         setBellOpen(false);
                         if (onNavigateTab) onNavigateTab('payments');
@@ -528,50 +530,54 @@ export default function Topbar({
                   unreadAdmissions.slice(0, 15).map((adm) => (
                     <li
                       key={`adm-${adm.id}`}
+                      className="rp-item"
                       style={{
                         borderBottom: '1px solid #f1f5f9',
                         borderLeft: '3px solid #2563eb',
                         background: '#eff6ff',
-                        padding: '9px 12px',
+                        padding: '10px 12px',
                         display: 'flex',
-                        alignItems: 'center',
+                        alignItems: 'flex-start',
                         justifyContent: 'space-between',
-                        gap: '8px'
+                        gap: '10px',
+                        minHeight: '54px'
                       }}
                     >
                       <div
-                        style={{ flex: 1, minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
+                        className="rp-item-main"
+                        style={{ flex: '1 1 0%', minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
                         onClick={() => {
                           setBellOpen(false);
                           if (onNavigateTab) onNavigateTab('online-admissions');
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <b style={{ fontSize: '0.88rem', color: '#0f172a', wordBreak: 'break-word' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+                          <b style={{ fontSize: '0.88rem', color: '#0f172a', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0 }}>
                             {adm.student_name || adm.studentName || 'Online Applicant'}
                           </b>
                           <span
                             style={{
                               fontSize: '0.7rem',
-                              padding: '1px 6px',
+                              padding: '2px 7px',
                               borderRadius: '4px',
                               fontWeight: 700,
                               color: '#1d4ed8',
                               background: '#dbeafe',
-                              whiteSpace: 'nowrap'
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0
                             }}
                           >
                             Online Admission
                           </span>
                         </div>
-                        <div style={{ fontSize: '0.77rem', color: '#475569', marginTop: '2px', overflowWrap: 'anywhere' }}>
+                        <div style={{ fontSize: '0.77rem', color: '#475569', marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                           {adm.course || 'Course'} &middot; {adm.application_ref || adm.phone || ''}
                         </div>
                       </div>
                       <button
                         type="button"
-                        className="btn sm"
-                        style={{ fontSize: '0.74rem', padding: '4px 8px', flexShrink: 0 }}
+                        className="btn sm rp-action-btn"
+                        style={{ fontSize: '0.74rem', padding: '5px 10px', flexShrink: 0, width: 'auto', minHeight: '30px', whiteSpace: 'nowrap' }}
                         onClick={() => {
                           setBellOpen(false);
                           if (onNavigateTab) onNavigateTab('online-admissions');
@@ -601,36 +607,39 @@ export default function Topbar({
                     return (
                       <li
                         key={`enq-${x.e.id}`}
+                        className="rp-item"
                         style={{
                           borderBottom: '1px solid #f1f5f9',
                           borderLeft: rowBorder,
                           background: rowBg,
-                          padding: '9px 12px',
+                          padding: '10px 12px',
                           display: 'flex',
-                          alignItems: 'center',
+                          alignItems: 'flex-start',
                           justifyContent: 'space-between',
-                          gap: '8px'
+                          gap: '10px',
+                          minHeight: '54px'
                         }}
                       >
                         <div
-                          style={{ flex: 1, minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
+                          className="rp-item-main"
+                          style={{ flex: '1 1 0%', minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
                           onClick={() => {
                             setBellOpen(false);
                             onOpenEdit(x.e.id);
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            <b style={{ fontSize: '0.88rem', color: '#1e293b', wordBreak: 'break-word' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+                            <b style={{ fontSize: '0.88rem', color: '#1e293b', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0 }}>
                               {x.e.name}
                             </b>
                             <span
                               className={`when ${cls}`}
-                              style={{ fontSize: '0.72rem', padding: '1px 6px', borderRadius: '4px', whiteSpace: 'nowrap' }}
+                              style={{ fontSize: '0.72rem', padding: '2px 7px', borderRadius: '4px', whiteSpace: 'nowrap', flexShrink: 0 }}
                             >
                               {txt}
                             </span>
                           </div>
-                          <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px', overflowWrap: 'anywhere' }}>
+                          <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                             {x.e.course || 'Course not specified'} &middot; {x.e.phone}
                           </div>
                         </div>
@@ -639,9 +648,9 @@ export default function Topbar({
                           {getTelUrl(x.e.phone) && (
                             <a
                               href={getTelUrl(x.e.phone)}
-                              className="btn sm icon"
+                              className="btn sm icon rp-icon-btn"
                               title={`Call ${x.e.name}`}
-                              style={{ width: '28px', height: '28px', padding: 0, textDecoration: 'none' }}
+                              style={{ width: '30px', height: '30px', minHeight: '30px', padding: 0, textDecoration: 'none' }}
                             >
                               <Icon name="phone" size={13} />
                             </a>
@@ -654,8 +663,8 @@ export default function Topbar({
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="btn sm icon"
-                              style={{ width: '28px', height: '28px', padding: 0, color: '#16a34a', textDecoration: 'none' }}
+                              className="btn sm icon rp-icon-btn"
+                              style={{ width: '30px', height: '30px', minHeight: '30px', padding: 0, color: '#16a34a', textDecoration: 'none' }}
                               title={`WhatsApp ${x.e.name}`}
                             >
                               <Icon name="whatsapp" size={14} />
@@ -663,8 +672,8 @@ export default function Topbar({
                           )}
                           <button
                             type="button"
-                            className="btn sm icon"
-                            style={{ width: '28px', height: '28px', padding: 0 }}
+                            className="btn sm icon rp-icon-btn"
+                            style={{ width: '30px', height: '30px', minHeight: '30px', padding: 0 }}
                             title="Open lead details & reschedule"
                             onClick={() => {
                               setBellOpen(false);
@@ -732,7 +741,7 @@ export default function Topbar({
                 <Icon name="x" size={18} />
               </button>
             </div>
-            <div className="modal-body" style={{ display: 'grid', gap: '16px', padding: '18px' }}>
+            <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                 {userAvatar ? (
                   <img
