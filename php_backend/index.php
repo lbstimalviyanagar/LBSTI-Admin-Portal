@@ -287,7 +287,7 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     } elseif ($method === 'GET' && is_numeric($id) && ($act === null || $act === '')) {
         getAdminAdmissionById($pdo, $id);
     } elseif ($method === 'POST' && is_numeric($id) && $act === 'approve') {
-        approveAdminAdmission($pdo, $id, $user);
+        approveAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
     } elseif ($method === 'POST' && is_numeric($id) && $act === 'reject') {
         rejectAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
     } elseif (($method === 'PATCH' || $method === 'PUT') && is_numeric($id) && ($act === null || $act === '')) {
@@ -405,6 +405,13 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     if ($method === 'POST' && $id === 'mark-complete') {
         requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
         markFeeComplete($pdo, is_array($body) ? $body : [], $user);
+    } elseif ($id === 'installments') {
+        requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
+        $instId = isset($parts[2]) && is_numeric($parts[2]) ? (int)$parts[2] : null;
+        if ($method === 'GET') getStudentInstallments($pdo);
+        elseif ($method === 'POST') saveStudentInstallments($pdo, is_array($body) ? $body : [], $user);
+        elseif (($method === 'PUT' || $method === 'PATCH') && $instId) updateStudentInstallment($pdo, $instId, is_array($body) ? $body : [], $user);
+        elseif ($method === 'DELETE' && $instId) deleteStudentInstallment($pdo, $instId);
     } else {
         requireMenuPermission($user, 'payments', $pdo);
         if ($method === 'GET' && $id === 'due-reminders') getDailyDueFeeReminders($pdo);
@@ -413,6 +420,20 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
         elseif ($method === 'POST') createFee($pdo, $body, $user);
         elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
         elseif ($method === 'DELETE') deleteFee($pdo, $id);
+    }
+} elseif (strpos($route, 'installments') === 0) {
+    require 'controllers/FeeController.php';
+    $user = requireAuth($authSecret);
+    requireAnyMenuPermission($user, ['students', 'payments'], $pdo);
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $id = isset($parts[1]) && is_numeric($parts[1]) ? (int)$parts[1] : null;
+    if ($method === 'GET') getStudentInstallments($pdo);
+    elseif ($method === 'POST') saveStudentInstallments($pdo, is_array($body) ? $body : [], $user);
+    elseif (($method === 'PUT' || $method === 'PATCH') && $id) updateStudentInstallment($pdo, $id, is_array($body) ? $body : [], $user);
+    elseif ($method === 'DELETE' && $id) deleteStudentInstallment($pdo, $id);
+    else {
+        http_response_code(404);
+        echo json_encode(["message" => "Installment endpoint not found."]);
     }
 } elseif (strpos($route, 'receipts') === 0) {
     require 'controllers/ReceiptController.php';

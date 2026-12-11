@@ -18,7 +18,8 @@ import {
   MON,
   ORG,
   getTelUrl,
-  getWhatsAppUrl
+  getWhatsAppUrl,
+  buildFeeReceiptWhatsAppMessage
 } from '../utils/helpers';
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
@@ -391,6 +392,9 @@ export default function PaymentsSection({
   const [totalCourseFeesDue, setTotalCourseFeesDue] = useState('');
   const [netPaymentReceived, setNetPaymentReceived] = useState('');
   const [outstandingBalance, setOutstandingBalance] = useState('');
+  const [scheduleNextInstallment, setScheduleNextInstallment] = useState(false);
+  const [nextInstAmount, setNextInstAmount] = useState('');
+  const [nextInstDate, setNextInstDate] = useState('');
 
   const isBulkPayment = selectedCourse === 'ALL_COURSES' || selectedCourse === 'All Enrolled Courses (Bulk Payment)';
 
@@ -576,6 +580,9 @@ export default function PaymentsSection({
     setTotalCourseFeesDue('');
     setNetPaymentReceived('');
     setOutstandingBalance('');
+    setScheduleNextInstallment(false);
+    setNextInstAmount('');
+    setNextInstDate('');
   };
 
   const handleCollectStudentDue = (dueItem) => {
@@ -809,6 +816,22 @@ export default function PaymentsSection({
         }
       } else {
         await onSavePayment(payload);
+        if (scheduleNextInstallment && parsedOutstanding > 0 && selectedStudent?.studentId && nextInstDate && Number(nextInstAmount) > 0) {
+          try {
+            await api.saveInstallments({
+              studentId: selectedStudent.studentId,
+              enrollmentId: isBulk ? '' : (selectedEnrollmentId || ''),
+              course: finalCourseName,
+              installmentNo: 1,
+              dueAmount: Number(nextInstAmount),
+              dueDate: nextInstDate,
+              notes: notes.trim() || 'Scheduled during fee collection'
+            });
+            onToast && onToast(`Next installment due ${nextInstDate} scheduled in Notification alerts.`);
+          } catch (instErr) {
+            onToast && onToast(instErr?.message || 'Payment saved, but installment schedule could not be saved.', true);
+          }
+        }
       }
       handleClearForm();
       setFeeTab('dashboard');
@@ -1073,23 +1096,16 @@ export default function PaymentsSection({
     }
 
     if (type === 'receipt') {
-      const recNo = params.receiptNumber || 'REC-PAID';
-      const amtStr = Number(params.amount || 0).toLocaleString('en-IN');
-      const dateStr = params.date || fmtDate(new Date());
-      const mode = params.mode || 'Cash';
-      return `*OFFICIAL FEE RECEIPT - ${ORG.shortName || 'LBSTI'}*\n\n` +
-        `*Receipt No:* ${recNo}\n` +
-        `*Student Name:* ${sName}\n` +
-        `*Student ID:* ${params.studentId || '–'}\n` +
-        `*Course:* ${cName}\n` +
-        `*Amount Paid:* ₹${amtStr}\n` +
-        `*Payment Mode:* ${mode}\n` +
-        `*Date:* ${dateStr}\n` +
-        `*Transaction ID:* ${params.transactionId || '–'}\n` +
-        `*Status:* Confirmed / Received\n\n` +
-        `Thank you for your payment.\n` +
-        `*${orgName}*\n` +
-        `📞 ${orgPhone}`;
+      return buildFeeReceiptWhatsAppMessage({
+        studentName: sName,
+        studentId: params.studentId || '',
+        course: cName,
+        paidAmount: params.amount || 0,
+        remainingBalance: params.balance ?? 0,
+        receiptRef: params.receiptNumber || 'REC-PAID',
+        paymentMode: params.mode || 'Cash',
+        paymentDate: params.date || fmtDate(new Date())
+      });
     }
 
     return `Hello *${sName}*,\n\nGreetings from *${orgName}* regarding your course *${cName}*.`;
@@ -1167,32 +1183,38 @@ export default function PaymentsSection({
     setShowWhatsAppModal(true);
   };
 
-  // Direct 1-click Receipt WhatsApp dispatch from Recent Transactions table
+  // Direct 1-click Receipt WhatsApp dispatch from Recent Transactions & Payment History
   const handleSendDirectWhatsAppReceipt = (tx) => {
-    const fee = tx?.fee || {};
+    const fee = tx?.fee || tx || {};
     const matchedStudent = resolveStudentForFee(fee);
     const targetPhone = matchedStudent.phone || tx?.studentPhone || fee.studentPhone || '';
-    const receiptMessage = buildWhatsAppText('receipt', {
-      name: tx.studentName,
-      studentId: tx.studentId || matchedStudent.studentId || '',
-      course: tx.course,
-      receiptNumber: tx.receiptNo,
-      amount: String(tx.amount || '0'),
-      date: tx.date,
-      mode: tx.mode,
-      transactionId: fee.transactionId || fee.receiptDetails?.transactionId || ''
+    const remBal = fee.balance != null
+      ? Number(fee.balance)
+      : (fee.receiptDetails?.outstandingBalance != null
+        ? Number(fee.receiptDetails.outstandingBalance)
+        : Number(matchedStudent.balance ?? 0));
+    const receiptNo = tx.receiptNo || fee.receiptNumber || `LBSTI-${new Date(fee.paymentDate || Date.now()).getFullYear()}-${String(fee.id).padStart(6, '0')}`;
+    const receiptMessage = buildFeeReceiptWhatsAppMessage({
+      studentName: tx.studentName || fee.studentName || matchedStudent.name || 'Student',
+      studentId: tx.studentId || fee.studentId || matchedStudent.studentId || '',
+      course: tx.course || fee.course || matchedStudent.course || 'Course',
+      paidAmount: tx.amount ?? fee.amount ?? 0,
+      remainingBalance: remBal,
+      receiptRef: receiptNo,
+      paymentMode: tx.mode || fee.mode || 'Cash',
+      paymentDate: tx.date || (fee.paymentDate ? fmtDate(fee.paymentDate) : '')
     });
 
     const waUrl = getWhatsAppUrl(targetPhone, receiptMessage);
     if (!waUrl) {
-      onToast && onToast(`No valid registered phone found for ${tx.studentName}. Opening message dialog so you can select/enter a number.`, true);
+      onToast && onToast(`No valid registered phone found for ${tx.studentName || fee.studentName}. Opening message dialog so you can select/enter a number.`, true);
       handleOpenWhatsAppModal(fee);
       return;
     }
 
     // Ensure receipt number is persisted if not yet issued on server
-    if (!fee.receiptNumber && tx.id) {
-      api.issueReceipt(tx.id).catch(() => {});
+    if (!fee.receiptNumber && (tx.id || fee.id)) {
+      api.issueReceipt(tx.id || fee.id).catch(() => {});
     }
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
@@ -2805,12 +2827,70 @@ export default function PaymentsSection({
                     <input
                       className="input"
                       id="fee-notes"
-                      placeholder="e.g. First installment, admission fee"
+                      placeholder="Optional receipt notes"
                       value={notes}
                       onChange={(e) => setNotes(e.target.value)}
                     />
                   </div>
                 </div>
+
+                {!editingPayment && outstandingBalance !== '' && parseFloat(outstandingBalance) > 0 && selectedStudent?.studentId && (
+                  <div
+                    className="fld full"
+                    style={{
+                      background: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      borderRadius: '10px',
+                      padding: '12px 14px',
+                      marginTop: '6px'
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 700, color: '#1e3a8a', marginBottom: scheduleNextInstallment ? '10px' : 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={scheduleNextInstallment}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setScheduleNextInstallment(checked);
+                          if (checked) {
+                            if (!nextInstAmount) setNextInstAmount(String(outstandingBalance));
+                            if (!nextInstDate) {
+                              const d = new Date();
+                              d.setMonth(d.getMonth() + 1);
+                              setNextInstDate(isoDay(d));
+                            }
+                          }
+                        }}
+                      />
+                      <span>Schedule Next Structured Installment Due Alert (₹{Number(outstandingBalance || 0).toLocaleString('en-IN')})</span>
+                    </label>
+                    {scheduleNextInstallment && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                        <div className="fld" style={{ margin: 0 }}>
+                          <label htmlFor="next-inst-amount">Next Due Amount (₹)</label>
+                          <input
+                            id="next-inst-amount"
+                            type="number"
+                            min="1"
+                            className="input"
+                            value={nextInstAmount}
+                            onChange={(e) => setNextInstAmount(e.target.value)}
+                          />
+                        </div>
+                        <div className="fld" style={{ margin: 0 }}>
+                          <label htmlFor="next-inst-date">Next Due Date</label>
+                          <input
+                            id="next-inst-date"
+                            type="date"
+                            className="input"
+                            value={nextInstDate}
+                            onChange={(e) => setNextInstDate(e.target.value)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -3039,10 +3119,31 @@ export default function PaymentsSection({
                               <span>Issue Receipt</span>
                             </button>
                             <button
+                              className="btn sm"
+                              type="button"
+                              style={{ background: '#dcfce7', color: '#15803d', borderColor: '#86efac' }}
+                              title={f.studentPhone ? `Send Fee Receipt on WhatsApp (${f.studentPhone})` : "Send Fee Receipt / Reminder"}
+                              onClick={() => handleSendDirectWhatsAppReceipt({
+                                id: f.id,
+                                studentId: f.studentId || linkedStudent.studentId || '',
+                                studentName: f.studentName || linkedStudent.name || 'Student',
+                                studentPhone: f.studentPhone || linkedStudent.phone || '',
+                                course: f.course || linkedStudent.course || '',
+                                amount: f.amount,
+                                mode: f.mode,
+                                date: fmtDate(f.paymentDate),
+                                receiptNo: f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`,
+                                fee: f
+                              })}
+                            >
+                              <span className="ic"><Icon name="whatsapp" size={14} /></span>
+                              <span>Send Receipt</span>
+                            </button>
+                            <button
                               className="btn sm btn-whatsapp-send"
                               type="button"
-                              title={f.studentPhone ? `Send receipt to WhatsApp (${f.studentPhone})` : "Prepare receipt for WhatsApp or email"}
-                              aria-label="Send receipt to WhatsApp"
+                              title={f.studentPhone ? `Custom WhatsApp / Email options (${f.studentPhone})` : "Prepare receipt or fee reminder"}
+                              aria-label="Open WhatsApp receipt & reminder options"
                               onClick={() => handleOpenWhatsAppModal(f)}
                             >
                               <span className="ic-pair">

@@ -39,6 +39,7 @@ export default function Topbar({
   enquiries = [],
   pendingAdmissions = [],
   dueTodayFeesCount = 0,
+  dueFeeAlerts = [],
   onOpenEdit,
   onNavigateHome,
   onNavigateTab,
@@ -160,9 +161,12 @@ export default function Topbar({
     : [];
   const unreadAdmissions = admissionRecords.filter((adm) => !seenAdmissionIds.includes(adm.id));
 
-  // Strictly urgent actionable items: Pending Online Admissions + Today/Recent Overdue Follow-ups + Today's Fee Due
-  const actionableCount = unreadAdmissions.length + urgentFollowUps.length + (Number(dueTodayFeesCount) || 0);
-  const urgentCount = unreadAdmissions.length + urgentFollowUps.length + (Number(dueTodayFeesCount) || 0);
+  const feeAlertsList = Array.isArray(dueFeeAlerts) ? dueFeeAlerts.filter(Boolean) : [];
+  const feeAlertsBadgeCount = Math.max(Number(dueTodayFeesCount) || 0, feeAlertsList.length);
+
+  // Strictly urgent actionable items: Pending Online Admissions + Today/Recent Overdue Follow-ups + Today's/Overdue Fee Alerts
+  const actionableCount = unreadAdmissions.length + urgentFollowUps.length + feeAlertsBadgeCount;
+  const urgentCount = unreadAdmissions.length + urgentFollowUps.length + feeAlertsBadgeCount;
   const hasAnyDismissed = dismissedIds.length > 0 || seenAdmissionIds.length > 0;
 
   const markAllRead = () => {
@@ -480,8 +484,88 @@ export default function Topbar({
               </div>
 
               <ul className="rp-list" style={{ overflowY: 'auto', flex: 1, margin: 0, padding: 0 }}>
-                {/* Fee Due Today alert item */}
-                {filterTab === 'urgent' && Number(dueTodayFeesCount) > 0 && (
+                {/* Individual Due Fee & Scheduled Installment Alerts */}
+                {filterTab === 'urgent' && feeAlertsList.length > 0 ? (
+                  feeAlertsList.slice(0, 8).map((alert, idx) => {
+                    const isOverdue = alert.urgency === 'overdue' || Number(alert.daysLeft) < 0;
+                    const amt = Number(alert.amountDue ?? alert.balance ?? 0);
+                    const waHref = getWhatsAppUrl(alert.phone, alert.whatsappMessage);
+                    return (
+                      <li
+                        key={`fee-alert-${alert.sourceType || 'enr'}-${alert.installmentId || alert.enrollmentId || alert.studentId}-${idx}`}
+                        className="rp-item"
+                        style={{
+                          borderBottom: '1px solid #f1f5f9',
+                          borderLeft: `3px solid ${isOverdue ? '#dc2626' : '#16a34a'}`,
+                          background: isOverdue ? '#fef2f2' : '#f0fdf4',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: '10px',
+                          minHeight: '54px'
+                        }}
+                      >
+                        <div
+                          className="rp-item-main"
+                          style={{ flex: '1 1 0%', minWidth: 0, cursor: 'pointer', textAlign: 'left' }}
+                          onClick={() => {
+                            setBellOpen(false);
+                            if (onNavigateTab) onNavigateTab('payments');
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
+                            <b style={{ fontSize: '0.86rem', color: '#0f172a', overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0 }}>
+                              {alert.studentName || 'Student'}
+                            </b>
+                            <span
+                              style={{
+                                fontSize: '0.68rem',
+                                padding: '2px 7px',
+                                borderRadius: '4px',
+                                fontWeight: 700,
+                                color: isOverdue ? '#b91c1c' : '#15803d',
+                                background: isOverdue ? '#fee2e2' : '#dcfce7',
+                                whiteSpace: 'nowrap'
+                              }}
+                            >
+                              {alert.slotLabel || (isOverdue ? 'Overdue' : 'Due Today')}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.77rem', color: isOverdue ? '#991b1b' : '#166534', marginTop: '3px', overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                            {alert.course || 'Course'}{amt > 0 ? ` · Due ₹${amt.toLocaleString('en-IN')}` : ''}{alert.dueDate ? ` (${alert.dueDate})` : ''}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexShrink: 0 }}>
+                          {waHref && (
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn sm icon rp-icon-btn"
+                              title={`Send WhatsApp reminder to ${alert.studentName}`}
+                              aria-label={`Send WhatsApp reminder to ${alert.studentName}`}
+                              style={{ color: '#15803d', textDecoration: 'none', flexShrink: 0 }}
+                            >
+                              <Icon name="whatsapp" size={14} />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            className="btn sm rp-action-btn"
+                            style={{ fontSize: '0.72rem', padding: '4px 8px', flexShrink: 0, width: 'auto', minHeight: '28px', whiteSpace: 'nowrap' }}
+                            onClick={() => {
+                              setBellOpen(false);
+                              if (onNavigateTab) onNavigateTab('payments');
+                            }}
+                          >
+                            Collect
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })
+                ) : (filterTab === 'urgent' && Number(dueTodayFeesCount) > 0 && (
                   <li
                     className="rp-item"
                     style={{
@@ -523,7 +607,7 @@ export default function Topbar({
                       View Dues
                     </button>
                   </li>
-                )}
+                ))}
 
                 {/* Pending Online Admissions rows shown in Urgent (top) and Admissions tab */}
                 {(filterTab === 'urgent' || filterTab === 'admissions') &&

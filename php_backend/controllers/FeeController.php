@@ -65,6 +65,164 @@ function ensureFeesTable($pdo) {
     }
 }
 
+function ensureStudentInstallmentsTable($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS `student_installments` (
+            `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `student_id` VARCHAR(50) NOT NULL,
+            `enrollment_id` VARCHAR(50) DEFAULT NULL,
+            `course` VARCHAR(255) DEFAULT NULL,
+            `installment_no` INT NOT NULL DEFAULT 1,
+            `due_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `due_date` DATE NOT NULL,
+            `status` ENUM('Pending','Paid','Overdue') NOT NULL DEFAULT 'Pending',
+            `paid_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+            `paid_date` DATE DEFAULT NULL,
+            `receipt_ref` VARCHAR(100) DEFAULT NULL,
+            `notes` VARCHAR(255) DEFAULT NULL,
+            `created_by` VARCHAR(120) DEFAULT NULL,
+            `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_inst_student` (`student_id`),
+            KEY `idx_inst_due` (`due_date`, `status`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ");
+}
+
+function normalizeInstallment($row, $todayStr = null) {
+    if ($todayStr === null) {
+        date_default_timezone_set('Asia/Kolkata');
+        $todayStr = date('Y-m-d');
+    }
+    $rawStatus = trim((string)($row['status'] ?? 'Pending'));
+    $dueDate = trim((string)($row['due_date'] ?? ''));
+    $isPaid = strcasecmp($rawStatus, 'Paid') === 0;
+    $isOverdue = !$isPaid && $dueDate !== '' && $dueDate < $todayStr;
+    $isDueToday = !$isPaid && $dueDate !== '' && $dueDate === $todayStr;
+    $effectiveStatus = $isPaid ? 'Paid' : ($isOverdue ? 'Overdue' : 'Pending');
+
+    $daysLeft = null;
+    if ($dueDate !== '') {
+        try {
+            $d1 = new DateTime($todayStr, new DateTimeZone('Asia/Kolkata'));
+            $d2 = new DateTime($dueDate, new DateTimeZone('Asia/Kolkata'));
+            $daysLeft = (int)$d1->diff($d2)->format('%r%a');
+        } catch (Exception $e) {}
+    }
+
+    return [
+        "id" => (int)$row['id'],
+        "studentId" => $row['student_id'],
+        "enrollmentId" => $row['enrollment_id'] ?? null,
+        "course" => $row['course'] ?? '',
+        "installmentNo" => (int)($row['installment_no'] ?? 1),
+        "dueAmount" => round((float)($row['due_amount'] ?? 0), 2),
+        "dueDate" => $dueDate,
+        "status" => $effectiveStatus,
+        "isDueToday" => $isDueToday,
+        "isOverdue" => $isOverdue,
+        "daysLeft" => $daysLeft,
+        "paidAmount" => round((float)($row['paid_amount'] ?? 0), 2),
+        "paidDate" => $row['paid_date'] ?? null,
+        "receiptRef" => $row['receipt_ref'] ?? null,
+        "notes" => $row['notes'] ?? null,
+        "createdBy" => $row['created_by'] ?? null,
+        "createdAt" => $row['created_at'] ?? null,
+        "updatedAt" => $row['updated_at'] ?? null
+    ];
+}
+
+function syncEnrollmentFeeCompletionOnPayment($pdo, $studentIdStr, $selectedCourse, $enrollmentId, $isBulk, $outstandingBalance, $totalCourseFeesDue, $amount, $staffName) {
+    if (empty($studentIdStr)) return;
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
+
+    date_default_timezone_set('Asia/Kolkata');
+    $now = date('Y-m-d H:i:s');
+    $shouldComplete = ($outstandingBalance <= 0) && ($totalCourseFeesDue > 0 || $amount > 0);
+    $autoNote = 'Auto-completed (balance settled)';
+
+    try {
+        if ($isBulk) {
+            if ($shouldComplete) {
+                $pdo->prepare("
+                    UPDATE enrollments
+                    SET balance = 0,
+                        fee_completed = 1,
+                        fee_completed_at = COALESCE(fee_completed_at, ?),
+                        fee_completed_by = COALESCE(fee_completed_by, ?),
+                        fee_completed_note = COALESCE(NULLIF(fee_completed_note, 'Manually reopened'), ?),
+                        updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+                ")->execute([$now, $staffName, $autoNote, $now, $studentIdStr]);
+            }
+            return;
+        }
+
+        if ($shouldComplete) {
+            if (!empty($enrollmentId) && strtoupper(trim($enrollmentId)) !== 'BULK') {
+                $stmt = $pdo->prepare("
+                    UPDATE enrollments
+                    SET balance = 0,
+                        fee_completed = 1,
+                        fee_completed_at = COALESCE(fee_completed_at, ?),
+                        fee_completed_by = COALESCE(fee_completed_by, ?),
+                        fee_completed_note = COALESCE(NULLIF(fee_completed_note, 'Manually reopened'), ?),
+                        updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(enrollment_id)) = LOWER(TRIM(?))
+                ");
+                $stmt->execute([$now, $staffName, $autoNote, $now, $studentIdStr, $enrollmentId]);
+            } elseif (!empty($selectedCourse)) {
+                $stmt = $pdo->prepare("
+                    UPDATE enrollments
+                    SET balance = 0,
+                        fee_completed = 1,
+                        fee_completed_at = COALESCE(fee_completed_at, ?),
+                        fee_completed_by = COALESCE(fee_completed_by, ?),
+                        fee_completed_note = COALESCE(NULLIF(fee_completed_note, 'Manually reopened'), ?),
+                        updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(course)) = LOWER(TRIM(?))
+                ");
+                $stmt->execute([$now, $staffName, $autoNote, $now, $studentIdStr, $selectedCourse]);
+            }
+        } else {
+            if (!empty($enrollmentId) && strtoupper(trim($enrollmentId)) !== 'BULK') {
+                $pdo->prepare("
+                    UPDATE enrollments
+                    SET balance = ?, fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(enrollment_id)) = LOWER(TRIM(?))
+                ")->execute([$outstandingBalance, $now, $studentIdStr, $enrollmentId]);
+            } elseif (!empty($selectedCourse)) {
+                $pdo->prepare("
+                    UPDATE enrollments
+                    SET balance = ?, fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, updated_at = ?
+                    WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                      AND LOWER(TRIM(course)) = LOWER(TRIM(?))
+                ")->execute([$outstandingBalance, $now, $studentIdStr, $selectedCourse]);
+            }
+        }
+
+        if ($totalCourseFeesDue > 0 && !empty($selectedCourse)) {
+            $pdo->prepare("
+                UPDATE enrollments
+                SET fee_due = GREATEST(COALESCE(fee_due, 0), ?)
+                WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                  AND LOWER(TRIM(course)) = LOWER(TRIM(?))
+            ")->execute([$totalCourseFeesDue, $studentIdStr, $selectedCourse]);
+        }
+    } catch (Exception $e) {}
+}
+
 function getFees($pdo, $id) {
     ensureFeesTable($pdo);
     require_once __DIR__ . '/StudentController.php';
@@ -238,14 +396,39 @@ function createFee($pdo, $body, $user) {
     } catch (Exception $e) {}
 
     try {
-        if ($isBulk) {
-            if ($outstandingBalance <= 0 && !empty($studentIdStr)) {
-                $updEnr = $pdo->prepare("UPDATE enrollments SET balance = 0 WHERE student_id = ?");
-                $updEnr->execute([$studentIdStr]);
-            }
-        } elseif (!empty($studentIdStr) && !empty($selectedCourse)) {
-            $updEnr = $pdo->prepare("UPDATE enrollments SET balance = ? WHERE student_id = ? AND course = ?");
-            $updEnr->execute([$outstandingBalance, $studentIdStr, $selectedCourse]);
+        syncEnrollmentFeeCompletionOnPayment(
+            $pdo,
+            $studentIdStr,
+            $selectedCourse,
+            $enrollmentId,
+            $isBulk,
+            $outstandingBalance,
+            $totalCourseFeesDue,
+            $amount,
+            $receivedBy
+        );
+    } catch (Exception $e) {}
+
+    try {
+        ensureStudentInstallmentsTable($pdo);
+        $instId = isset($body['installmentId']) ? (int)$body['installmentId'] : 0;
+        $recRef = $receiptDetails['receiptNumber'] ?? ('FEE-' . $newId);
+        if ($instId > 0) {
+            $pdo->prepare("
+                UPDATE student_installments
+                SET status = 'Paid', paid_amount = ?, paid_date = ?, receipt_ref = COALESCE(receipt_ref, ?)
+                WHERE id = ?
+            ")->execute([$amount, $paymentDate, $recRef, $instId]);
+        } elseif ($outstandingBalance <= 0 && ($totalCourseFeesDue > 0 || $amount > 0) && !empty($studentIdStr)) {
+            $pdo->prepare("
+                UPDATE student_installments
+                SET status = 'Paid',
+                    paid_amount = CASE WHEN paid_amount > 0 THEN paid_amount ELSE due_amount END,
+                    paid_date = COALESCE(paid_date, ?),
+                    receipt_ref = COALESCE(receipt_ref, ?)
+                WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                  AND status <> 'Paid'
+            ")->execute([$paymentDate, $recRef, $studentIdStr]);
         }
     } catch (Exception $e) {}
 
@@ -331,6 +514,27 @@ function updateFee($pdo, $id, $body) {
         http_response_code(404);
         die(json_encode(["message" => "Fee record not found."]));
     }
+    try {
+        $rdNorm = !empty($row["receipt_details"]) ? json_decode($row["receipt_details"], true) : [];
+        $updBal = (float)($row["balance"] ?? ($rdNorm["outstandingBalance"] ?? 0));
+        $updDue = (float)($row["total_due"] ?? ($rdNorm["totalCourseFeesDue"] ?? 0));
+        $updAmt = (float)($row["amount"] ?? 0);
+        if (!empty($row["student_id"])) {
+            $pdo->prepare("UPDATE students SET balance = ?, total_fees = GREATEST(COALESCE(total_fees, 0), ?) WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))")
+                ->execute([$updBal, $updDue, $row["student_id"]]);
+            syncEnrollmentFeeCompletionOnPayment(
+                $pdo,
+                $row["student_id"],
+                $row["course"] ?? "",
+                $row["enrollment_id"] ?? null,
+                !empty($row["is_bulk"]),
+                $updBal,
+                $updDue,
+                $updAmt,
+                $row["received_by"] ?? "Admin"
+            );
+        }
+    } catch (Exception $e) {}
     echo json_encode(normalizeFee($row));
 }
 
@@ -478,8 +682,13 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             $recKey = 'REC_' . (string)$row['student_record_id'];
             $paidThisMonth = !empty($paidThisMonthByStudent[$sid]) || !empty($paidThisMonthByStudent[$recKey]);
             $balance = max((float)($row['enr_balance'] ?? 0), (float)($row['stu_balance'] ?? 0));
+            $totalFeesVal = (float)($row['total_fees'] ?? ($row['fee_due'] ?? 0));
+            $lastPayCheck = $lastPaymentByStudent[$sid] ?? ($lastPaymentByStudent[$recKey] ?? null);
+            $wasReopened = stripos((string)($row['fee_completed_note'] ?? ''), 'reopen') !== false;
 
-            // If already paid this month and no pending balance, skip
+            if (!$wasReopened && $balance <= 0 && ($totalFeesVal > 0 || $lastPayCheck !== null || $paidThisMonth)) {
+                return null;
+            }
             if ($paidThisMonth && $balance <= 0) return null;
 
             // Exact 4-tier Fee Reminder Cycle Rule (maximum collection by 20th):
@@ -635,6 +844,69 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
             else $upcoming[] = $item;
         }
 
+        $scheduledDueTodayCount = 0;
+        $scheduledOverdueCount = 0;
+        $installmentAlerts = [];
+        try {
+            ensureStudentInstallmentsTable($pdo);
+            $instStmt = $pdo->query("
+                SELECT i.*, s.id AS student_record_id, s.name AS student_name, s.phone, s.alt_phone, s.email, s.balance AS stu_balance, s.total_fees
+                FROM student_installments i
+                INNER JOIN students s ON LOWER(TRIM(s.student_id)) = LOWER(TRIM(i.student_id))
+                WHERE i.status <> 'Paid'
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                ORDER BY i.due_date ASC, i.installment_no ASC
+            ");
+            while ($irow = $instStmt->fetch(PDO::FETCH_ASSOC)) {
+                $normInst = normalizeInstallment($irow, $todayStr);
+                $dLeft = $normInst['daysLeft'];
+                if ($dLeft === null) continue;
+                $dueDateStr = $normInst['dueDate'];
+                $dueHuman = date('d M Y', strtotime($dueDateStr));
+                $amtNum = (float)$normInst['dueAmount'];
+                $amtStr = number_format($amtNum, 0);
+                $courseName = $normInst['course'] ?: 'Course';
+                $stuName = $irow['student_name'] ?: 'Student';
+                $instNo = (int)$normInst['installmentNo'];
+                $waInstMsg = "Hello {$stuName}, this is a fee reminder from LBSTI Malviya Nagar for {$courseName}. Installment #{$instNo} of Rs. {$amtStr} is due on {$dueHuman}. Kindly pay on time. Thank you!";
+
+                $alertItem = [
+                    "sourceType" => "installment",
+                    "installmentId" => (int)$normInst['id'],
+                    "installmentNo" => $instNo,
+                    "studentRecordId" => (int)$irow['student_record_id'],
+                    "studentId" => trim((string)$irow['student_id']),
+                    "enrollmentId" => $normInst['enrollmentId'] ?: ("INST-" . $normInst['id']),
+                    "studentName" => $stuName,
+                    "phone" => $irow['phone'] ?? '',
+                    "altPhone" => $irow['alt_phone'] ?? '',
+                    "email" => $irow['email'] ?? '',
+                    "course" => $courseName,
+                    "dueDate" => $dueDateStr,
+                    "daysLeft" => $dLeft,
+                    "slotLabel" => "Installment #{$instNo}",
+                    "urgency" => $dLeft === 0 ? "due_today" : ($dLeft < 0 ? "overdue" : ($dLeft <= 3 ? "due_soon" : "upcoming")),
+                    "balance" => $amtNum,
+                    "amountDue" => $amtNum,
+                    "totalFees" => (float)($irow['total_fees'] ?? 0),
+                    "feeCompleted" => false,
+                    "whatsappMessage" => $waInstMsg
+                ];
+
+                if ($dLeft === 0) {
+                    $scheduledDueTodayCount++;
+                    array_unshift($dueToday, $alertItem);
+                    $installmentAlerts[] = $alertItem;
+                } elseif ($dLeft < 0) {
+                    $scheduledOverdueCount++;
+                    array_unshift($overdue, $alertItem);
+                    $installmentAlerts[] = $alertItem;
+                } elseif ($dLeft <= 3) {
+                    $dueSoon[] = $alertItem;
+                }
+            }
+        } catch (Exception $e) {}
+
         $result = [
             "date" => $todayStr,
             "month" => $curYm,
@@ -644,13 +916,16 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
                 "dueSoonCount" => count($dueSoon),
                 "upcomingCount" => count($upcoming),
                 "feeCompletedCount" => count($feeCompleted),
+                "scheduledDueTodayCount" => $scheduledDueTodayCount,
+                "scheduledOverdueCount" => $scheduledOverdueCount,
                 "totalActionable" => count($dueToday) + count($overdue) + count($dueSoon)
             ],
             "dueToday" => $dueToday,
             "overdue" => $overdue,
             "dueSoon" => $dueSoon,
             "upcoming" => $upcoming,
-            "feeCompleted" => $feeCompleted
+            "feeCompleted" => $feeCompleted,
+            "installmentAlerts" => $installmentAlerts
         ];
         if ($returnArray) return $result;
         echo json_encode($result);
@@ -735,6 +1010,9 @@ function markFeeComplete($pdo, $body, $user) {
         || strtolower(trim((string)($body['action'] ?? ''))) === 'reopen';
     $completed = !$isReopen;
     $note = trim((string)($body['note'] ?? ($body['feeCompletedNote'] ?? '')));
+    if (!$completed && $note === '') {
+        $note = 'Manually reopened';
+    }
 
     if ($rawEnrId === '' && $rawStuId === '') {
         http_response_code(400);
@@ -875,4 +1153,222 @@ function markFeeComplete($pdo, $body, $user) {
             ? "Fee marked as completed for {$targetStudentId}."
             : "Fee status reopened for {$targetStudentId}."
     ]);
+}
+
+function getStudentInstallments($pdo) {
+    ensureStudentInstallmentsTable($pdo);
+    date_default_timezone_set('Asia/Kolkata');
+    $todayStr = date('Y-m-d');
+
+    $studentId = trim((string)($_GET['student_id'] ?? ($_GET['studentId'] ?? '')));
+    $enrollmentId = trim((string)($_GET['enrollment_id'] ?? ($_GET['enrollmentId'] ?? '')));
+    $statusFilter = trim((string)($_GET['status'] ?? ''));
+
+    $conds = [];
+    $params = [];
+    if ($studentId !== '') {
+        $conds[] = "LOWER(TRIM(student_id)) = LOWER(TRIM(?))";
+        $params[] = $studentId;
+    }
+    if ($enrollmentId !== '') {
+        $conds[] = "LOWER(TRIM(COALESCE(enrollment_id, ''))) = LOWER(TRIM(?))";
+        $params[] = $enrollmentId;
+    }
+    $where = !empty($conds) ? ("WHERE " . implode(" AND ", $conds)) : "";
+    $stmt = $pdo->prepare("SELECT * FROM student_installments {$where} ORDER BY due_date ASC, installment_no ASC, id ASC");
+    $stmt->execute($params);
+
+    $items = [];
+    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $norm = normalizeInstallment($row, $todayStr);
+        if ($statusFilter !== '' && strcasecmp($statusFilter, 'all') !== 0 && strcasecmp($norm['status'], $statusFilter) !== 0) {
+            continue;
+        }
+        $items[] = $norm;
+    }
+    echo json_encode($items);
+}
+
+function saveStudentInstallments($pdo, $body, $user) {
+    ensureStudentInstallmentsTable($pdo);
+    date_default_timezone_set('Asia/Kolkata');
+    $todayStr = date('Y-m-d');
+    $staffName = trim((string)($user['name'] ?? ($user['full_name'] ?? ($user['username'] ?? 'Admin')))) ?: 'Admin';
+
+    $studentId = trim((string)($body['studentId'] ?? ($body['student_id'] ?? '')));
+    $defaultEnrollmentId = trim((string)($body['enrollmentId'] ?? ($body['enrollment_id'] ?? '')));
+    $defaultCourse = trim((string)($body['course'] ?? ''));
+    $rows = $body['installments'] ?? null;
+
+    if (!is_array($rows)) {
+        // Single installment creation
+        $dueDate = trim((string)($body['dueDate'] ?? ($body['due_date'] ?? '')));
+        $dueAmount = (float)($body['dueAmount'] ?? ($body['due_amount'] ?? ($body['amount'] ?? 0)));
+        if ($studentId === '' || $dueDate === '' || $dueAmount <= 0) {
+            http_response_code(400);
+            echo json_encode(["message" => "studentId, dueDate, and positive dueAmount are required."]);
+            return;
+        }
+        $instNo = max(1, (int)($body['installmentNo'] ?? ($body['installment_no'] ?? 1)));
+        $statusVal = trim((string)($body['status'] ?? 'Pending'));
+        if (!in_array($statusVal, ['Pending', 'Paid', 'Overdue'], true)) $statusVal = 'Pending';
+        $notesVal = trim((string)($body['notes'] ?? ''));
+
+        $stmt = $pdo->prepare("
+            INSERT INTO student_installments
+                (student_id, enrollment_id, course, installment_no, due_amount, due_date, status, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $stmt->execute([
+            $studentId,
+            $defaultEnrollmentId !== '' ? $defaultEnrollmentId : null,
+            $defaultCourse !== '' ? $defaultCourse : null,
+            $instNo,
+            $dueAmount,
+            $dueDate,
+            $statusVal,
+            $notesVal !== '' ? $notesVal : null,
+            $staffName
+        ]);
+        $newId = (int)$pdo->lastInsertId();
+        $fetch = $pdo->prepare("SELECT * FROM student_installments WHERE id = ?");
+        $fetch->execute([$newId]);
+        http_response_code(201);
+        echo json_encode(normalizeInstallment($fetch->fetch(PDO::FETCH_ASSOC), $todayStr));
+        return;
+    }
+
+    if ($studentId === '') {
+        http_response_code(400);
+        echo json_encode(["message" => "studentId is required for installment schedule."]);
+        return;
+    }
+
+    $replaceMode = !empty($body['replace']);
+    $pdo->beginTransaction();
+    try {
+        if ($replaceMode) {
+            if ($defaultCourse !== '') {
+                $pdo->prepare("DELETE FROM student_installments WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?)) AND LOWER(TRIM(COALESCE(course, ''))) = LOWER(TRIM(?)) AND status <> 'Paid'")
+                    ->execute([$studentId, $defaultCourse]);
+            } else {
+                $pdo->prepare("DELETE FROM student_installments WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?)) AND status <> 'Paid'")
+                    ->execute([$studentId]);
+            }
+        }
+
+        $insStmt = $pdo->prepare("
+            INSERT INTO student_installments
+                (student_id, enrollment_id, course, installment_no, due_amount, due_date, status, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $updStmt = $pdo->prepare("
+            UPDATE student_installments
+            SET installment_no = ?, due_amount = ?, due_date = ?, course = ?, enrollment_id = ?, notes = ?, status = ?
+            WHERE id = ? AND LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+        ");
+
+        $seq = 1;
+        foreach ($rows as $row) {
+            if (!is_array($row)) continue;
+            $dueDate = trim((string)($row['dueDate'] ?? ($row['due_date'] ?? '')));
+            $dueAmount = (float)($row['dueAmount'] ?? ($row['due_amount'] ?? ($row['amount'] ?? 0)));
+            if ($dueDate === '' || $dueAmount <= 0) continue;
+
+            $instNo = max(1, (int)($row['installmentNo'] ?? ($row['installment_no'] ?? $seq)));
+            $courseVal = trim((string)($row['course'] ?? $defaultCourse));
+            $enrVal = trim((string)($row['enrollmentId'] ?? ($row['enrollment_id'] ?? $defaultEnrollmentId)));
+            $statusVal = trim((string)($row['status'] ?? 'Pending'));
+            if (!in_array($statusVal, ['Pending', 'Paid', 'Overdue'], true)) $statusVal = 'Pending';
+            $notesVal = trim((string)($row['notes'] ?? ''));
+            $existingId = !empty($row['id']) ? (int)$row['id'] : 0;
+
+            if ($existingId > 0 && !$replaceMode) {
+                $updStmt->execute([
+                    $instNo,
+                    $dueAmount,
+                    $dueDate,
+                    $courseVal !== '' ? $courseVal : null,
+                    $enrVal !== '' ? $enrVal : null,
+                    $notesVal !== '' ? $notesVal : null,
+                    $statusVal,
+                    $existingId,
+                    $studentId
+                ]);
+            } else {
+                $insStmt->execute([
+                    $studentId,
+                    $enrVal !== '' ? $enrVal : null,
+                    $courseVal !== '' ? $courseVal : null,
+                    $instNo,
+                    $dueAmount,
+                    $dueDate,
+                    $statusVal,
+                    $notesVal !== '' ? $notesVal : null,
+                    $staffName
+                ]);
+            }
+            $seq++;
+        }
+        $pdo->commit();
+    } catch (Exception $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Failed to save installment schedule: " . $e->getMessage()]);
+        return;
+    }
+
+    $listStmt = $pdo->prepare("SELECT * FROM student_installments WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?)) ORDER BY due_date ASC, installment_no ASC, id ASC");
+    $listStmt->execute([$studentId]);
+    $out = [];
+    while ($r = $listStmt->fetch(PDO::FETCH_ASSOC)) {
+        $out[] = normalizeInstallment($r, $todayStr);
+    }
+    echo json_encode(["ok" => true, "installments" => $out]);
+}
+
+function updateStudentInstallment($pdo, $id, $body, $user) {
+    ensureStudentInstallmentsTable($pdo);
+    date_default_timezone_set('Asia/Kolkata');
+    $todayStr = date('Y-m-d');
+    $instId = (int)$id;
+    $existingStmt = $pdo->prepare("SELECT * FROM student_installments WHERE id = ?");
+    $existingStmt->execute([$instId]);
+    $existing = $existingStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$existing) {
+        http_response_code(404);
+        echo json_encode(["message" => "Installment record not found."]);
+        return;
+    }
+
+    $instNo = array_key_exists('installmentNo', $body) ? max(1, (int)$body['installmentNo']) : (int)$existing['installment_no'];
+    $dueAmount = array_key_exists('dueAmount', $body) ? (float)$body['dueAmount'] : (float)$existing['due_amount'];
+    $dueDate = array_key_exists('dueDate', $body) ? trim((string)$body['dueDate']) : $existing['due_date'];
+    $status = array_key_exists('status', $body) ? trim((string)$body['status']) : $existing['status'];
+    if (!in_array($status, ['Pending', 'Paid', 'Overdue'], true)) $status = 'Pending';
+
+    $paidAmount = array_key_exists('paidAmount', $body)
+        ? (float)$body['paidAmount']
+        : ($status === 'Paid' && (float)$existing['paid_amount'] <= 0 ? $dueAmount : (float)$existing['paid_amount']);
+    $paidDate = array_key_exists('paidDate', $body)
+        ? ($body['paidDate'] ?: null)
+        : ($status === 'Paid' ? ($existing['paid_date'] ?: $todayStr) : null);
+    $receiptRef = array_key_exists('receiptRef', $body) ? ($body['receiptRef'] ?: null) : $existing['receipt_ref'];
+    $notes = array_key_exists('notes', $body) ? ($body['notes'] ?: null) : $existing['notes'];
+
+    $pdo->prepare("
+        UPDATE student_installments
+        SET installment_no = ?, due_amount = ?, due_date = ?, status = ?, paid_amount = ?, paid_date = ?, receipt_ref = ?, notes = ?
+        WHERE id = ?
+    ")->execute([$instNo, $dueAmount, $dueDate, $status, $paidAmount, $paidDate, $receiptRef, $notes, $instId]);
+
+    $fetch = $pdo->prepare("SELECT * FROM student_installments WHERE id = ?");
+    $fetch->execute([$instId]);
+    echo json_encode(normalizeInstallment($fetch->fetch(PDO::FETCH_ASSOC), $todayStr));
+}
+
+function deleteStudentInstallment($pdo, $id) {
+    ensureStudentInstallmentsTable($pdo);
+    $pdo->prepare("DELETE FROM student_installments WHERE id = ?")->execute([(int)$id]);
+    echo json_encode(["ok" => true, "message" => "Installment deleted."]);
 }

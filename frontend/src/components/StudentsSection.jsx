@@ -252,6 +252,46 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [editingStudent, setEditingStudent] = useState(null);
   const [editingEnrollment, setEditingEnrollment] = useState(null);
 
+  // Duplicate enrollment guard: detect matched existing student and active courses
+  const matchedExistingStudent = useMemo(() => {
+    const sid = String(newStudent.studentId || "").trim().toLowerCase();
+    if (sid && sid !== "autofilled") {
+      const byId = students.find(st => String(st.studentId || "").trim().toLowerCase() === sid);
+      if (byId) return byId;
+    }
+    const cleanName = String(newStudent.name || "").trim().toLowerCase();
+    const cleanPhone = String(newStudent.phone || "").replace(/\D/g, "");
+    const cleanEmail = String(newStudent.email || "").trim().toLowerCase();
+    if (!cleanName && !cleanPhone) return null;
+    return students.find(st => {
+      const stName = String(st.name || "").trim().toLowerCase();
+      const stPhone = String(st.phone || "").replace(/\D/g, "");
+      const stEmail = String(st.email || "").trim().toLowerCase();
+      const nameMatches = cleanName !== "" && stName === cleanName;
+      const phoneMatches = cleanPhone !== "" && stPhone !== "" && (cleanPhone === stPhone || cleanPhone.endsWith(stPhone) || stPhone.endsWith(cleanPhone));
+      const emailMatches = cleanEmail !== "" && stEmail !== "" && cleanEmail === stEmail;
+      return (nameMatches && (phoneMatches || (cleanPhone === "" && stPhone === "") || emailMatches)) || (phoneMatches && cleanName === "");
+    }) || null;
+  }, [students, newStudent.studentId, newStudent.name, newStudent.phone, newStudent.email]);
+
+  const matchedExistingActiveEnrollments = useMemo(() => {
+    if (!matchedExistingStudent?.studentId) return [];
+    const targetSid = String(matchedExistingStudent.studentId).trim().toLowerCase();
+    return enrollments.filter(en =>
+      String(en.studentId || "").trim().toLowerCase() === targetSid &&
+      !["dropped", "archived"].includes(String(en.status || "Active").trim().toLowerCase())
+    );
+  }, [enrollments, matchedExistingStudent]);
+
+  const quickEnrollActiveCourses = useMemo(() => {
+    const sid = String(newEnrollment.studentId || "").trim().toLowerCase();
+    if (!sid) return [];
+    return enrollments.filter(en =>
+      String(en.studentId || "").trim().toLowerCase() === sid &&
+      !["dropped", "archived"].includes(String(en.status || "Active").trim().toLowerCase())
+    );
+  }, [enrollments, newEnrollment.studentId]);
+
   // Fast student lookup map
   const studentMap = useMemo(() => {
     const map = new Map();
@@ -614,14 +654,23 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     });
 
     if (existingMatch) {
+      const activeEnrs = enrollments.filter(en =>
+        String(en.studentId || "").toLowerCase() === String(existingMatch.studentId || "").toLowerCase() &&
+        !["dropped", "archived"].includes(String(en.status || "Active").trim().toLowerCase())
+      );
       // Check if student already enrolled in this exact course
-      const isDuplicateEnrollment = enrollments.some(en => 
-        String(en.studentId).toLowerCase() === String(existingMatch.studentId).toLowerCase() &&
+      const isDuplicateEnrollment = activeEnrs.some(en =>
         String(en.course || "").trim().toLowerCase() === courseSel
       );
+      const selBatchId = newStudent.batchId ? String(newStudent.batchId) : "";
+      const isDuplicateBatch = selBatchId !== "" && activeEnrs.some(en =>
+        String(en.batchRecordId || "") === selBatchId
+      );
 
-      if (isDuplicateEnrollment) {
-        const errMsg = `Duplicate entry: Student '${existingMatch.name}' (${existingMatch.studentId}) is already enrolled in ${newStudent.course}.`;
+      if (isDuplicateEnrollment || isDuplicateBatch) {
+        const errMsg = isDuplicateEnrollment
+          ? `Duplicate entry blocked: Student '${existingMatch.name}' (${existingMatch.studentId}) is already enrolled in ${newStudent.course}.`
+          : `Duplicate batch blocked: Student '${existingMatch.name}' (${existingMatch.studentId}) is already enrolled in the selected batch.`;
         setDuplicateError(errMsg);
         addToast(errMsg, true);
         return;
@@ -805,6 +854,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     e.preventDefault();
     if (!newEnrollment.enrollmentId || !newEnrollment.studentId) {
       return addToast("Enrollment ID and Student ID are required.", true);
+    }
+    const courseSel = String(newEnrollment.course || "").trim().toLowerCase();
+    const dupCourse = courseSel && quickEnrollActiveCourses.some(en => String(en.course || "").trim().toLowerCase() === courseSel);
+    const dupBatch = newEnrollment.batchId && quickEnrollActiveCourses.some(en => String(en.batchRecordId || "") === String(newEnrollment.batchId));
+    if (dupCourse || dupBatch) {
+      return addToast(
+        dupCourse
+          ? `Duplicate blocked: Student ${newEnrollment.studentId} already has an active enrollment in ${newEnrollment.course}.`
+          : `Duplicate blocked: Student ${newEnrollment.studentId} is already in that active batch.`,
+        true
+      );
     }
     try {
       await api.createEnrollment(newEnrollment);
@@ -1469,6 +1529,110 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         <form className="card form-card" onSubmit={handleCreateStudent}>
           <div className="form-body">
             <h3>New Enrollment</h3>
+            <div style={{
+              marginBottom: "14px",
+              padding: "12px 14px",
+              background: "#f8fafc",
+              border: "1px solid #e2e8f0",
+              borderRadius: "10px",
+              display: "grid",
+              gap: "10px"
+            }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px" }}>
+                <label htmlFor="st-existing-picker" style={{ fontWeight: 700, fontSize: "0.84rem", color: "#1e293b", margin: 0 }}>
+                  Enrolling an Existing Student? (Optional — loads active courses &amp; guards duplicates)
+                </label>
+                <select
+                  id="st-existing-picker"
+                  className="select"
+                  style={{ maxWidth: "340px", fontSize: "0.84rem" }}
+                  value={matchedExistingStudent?.studentId || ""}
+                  onChange={e => {
+                    const pickedSid = e.target.value;
+                    if (!pickedSid) {
+                      setNewStudent(prev => ({
+                        ...prev,
+                        studentId: "",
+                        name: "",
+                        guardianName: "",
+                        phone: "",
+                        altPhone: "",
+                        email: "",
+                        dob: "",
+                        gender: "",
+                        qualification: "",
+                        address: ""
+                      }));
+                      setDuplicateError("");
+                      return;
+                    }
+                    const stu = students.find(s => String(s.studentId) === String(pickedSid));
+                    if (stu) {
+                      setNewStudent(prev => ({
+                        ...prev,
+                        studentId: stu.studentId || "",
+                        name: stu.name || "",
+                        guardianName: stu.guardianName || "",
+                        phone: stu.phone || "",
+                        altPhone: stu.altPhone || "",
+                        email: stu.email || "",
+                        dob: stu.dob || "",
+                        gender: stu.gender || "",
+                        qualification: stu.qualification || "",
+                        address: stu.address || ""
+                      }));
+                      setDuplicateError("");
+                    }
+                  }}
+                >
+                  <option value="">-- Register as Brand New Student --</option>
+                  {students.filter(s => String(s.status || "Active").toLowerCase() === "active").map(s => (
+                    <option key={s.studentId || s.id} value={s.studentId}>
+                      {s.studentId} — {s.name}{s.phone ? ` (${s.phone})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {matchedExistingStudent && (
+                <div style={{
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "8px",
+                  padding: "9px 12px",
+                  fontSize: "0.82rem",
+                  color: "#1e3a8a"
+                }}>
+                  <div style={{ fontWeight: 700, marginBottom: "5px" }}>
+                    Matched Existing Student: {matchedExistingStudent.name} ({matchedExistingStudent.studentId}) — Active Enrolled Courses ({matchedExistingActiveEnrollments.length}):
+                  </div>
+                  {matchedExistingActiveEnrollments.length === 0 ? (
+                    <span style={{ color: "#475569" }}>No active enrollments yet. Safe to enroll in any course.</span>
+                  ) : (
+                    <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                      {matchedExistingActiveEnrollments.map(en => (
+                        <span
+                          key={en.id || en.enrollmentId}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            background: "#ffffff",
+                            border: "1px solid #93c5fd",
+                            color: "#1d4ed8",
+                            borderRadius: "999px",
+                            padding: "2px 10px",
+                            fontWeight: 700,
+                            fontSize: "0.76rem"
+                          }}
+                        >
+                          {en.course}{en.batchCode ? ` · ${en.batchCode}` : ""}{en.assignedBatchTime ? ` (${en.assignedBatchTime})` : ""}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             {duplicateError && (
               <div style={{
                 marginBottom: "16px",
@@ -1626,9 +1790,16 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   required
                 >
                   <option value="">Select a Course...</option>
-                  {COURSES.map(c => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
+                  {COURSES.map(c => {
+                    const alreadyActive = matchedExistingActiveEnrollments.some(
+                      en => String(en.course || "").trim().toLowerCase() === String(c).trim().toLowerCase()
+                    );
+                    return (
+                      <option key={c} value={c} disabled={alreadyActive}>
+                        {c}{alreadyActive ? " (Already Enrolled — Blocked)" : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="fld">
@@ -2382,6 +2553,16 @@ export default function StudentsSection({ students = [], enrollments = [], user,
               </select>
               <button type="submit" className="btn primary">Add</button>
             </div>
+            {newEnrollment.studentId && quickEnrollActiveCourses.length > 0 && (
+              <div style={{ marginTop: "10px", padding: "8px 10px", borderRadius: "8px", background: "#eff6ff", border: "1px solid #bfdbfe", fontSize: "0.8rem", color: "#1e3a8a", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px" }}>
+                <strong>Active Courses for {newEnrollment.studentId}:</strong>
+                {quickEnrollActiveCourses.map(en => (
+                  <span key={en.id || en.enrollmentId} style={{ background: "#fff", border: "1px solid #93c5fd", borderRadius: "999px", padding: "1px 8px", fontWeight: 700 }}>
+                    {en.course}{en.batchCode ? ` (${en.batchCode})` : ""}
+                  </span>
+                ))}
+              </div>
+            )}
           </form>
 
           <div className="table-responsive tbl-scroll">

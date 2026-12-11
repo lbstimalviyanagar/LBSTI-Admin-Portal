@@ -8,7 +8,8 @@ import {
   fmtDate,
   ORG,
   getTelUrl,
-  getWhatsAppUrl
+  getWhatsAppUrl,
+  buildFeeReceiptWhatsAppMessage
 } from '../utils/helpers';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -147,6 +148,18 @@ export default function StudentFeeLedgerModal({
   const [confirmState, setConfirmState] = useState({ open: false, enrollment: null, isReopen: false });
   const [savingStatus, setSavingStatus] = useState(false);
 
+  // Structured Installment Scheduler state
+  const [instRows, setInstRows] = useState([]);
+  const [instForm, setInstForm] = useState({
+    installmentNo: 1,
+    dueAmount: '',
+    dueDate: new Date().toISOString().slice(0, 10),
+    course: '',
+    notes: ''
+  });
+  const [savingInstallment, setSavingInstallment] = useState(false);
+  const [splitCount, setSplitCount] = useState(2);
+
   const toast = useCallback((msg, isErr = false) => {
     if (onToast) onToast(msg, isErr);
   }, [onToast]);
@@ -158,6 +171,13 @@ export default function StudentFeeLedgerModal({
     try {
       const res = await api.getStudentFeeLedger(studentId);
       setLedger(res);
+      const loadedInst = Array.isArray(res?.installments) ? res.installments : [];
+      setInstRows(loadedInst);
+      setInstForm(prev => ({
+        ...prev,
+        installmentNo: loadedInst.length + 1,
+        course: res?.enrollments?.[0]?.course || prev.course || ''
+      }));
     } catch (err) {
       setError(err?.message || 'Unable to load student fee ledger.');
     } finally {
@@ -202,11 +222,141 @@ export default function StudentFeeLedgerModal({
   };
 
   const completedEnrollmentMeta = enrollments.find(e => e.feeCompleted && (e.feeCompletedAt || e.feeCompletedBy));
-  const telUrl = getTelUrl(student.phone);
-  const waUrl = getWhatsAppUrl(
-    student.phone,
-    `Hello ${student.name || 'Student'}, this is a message from ${ORG.fullName} regarding your student profile (${student.studentId || studentId}).`
+  const rawRemainingBal = Number(summary.remainingBalance ?? 0);
+  const effectiveAllCompleted = Boolean(
+    summary.allFeesCompleted ||
+    (!summary.manuallyReopened && rawRemainingBal <= 0 && (Number(summary.totalPaid || 0) > 0 || Number(summary.totalCourseFees || 0) > 0))
   );
+  const effectiveSummary = {
+    ...summary,
+    allFeesCompleted: effectiveAllCompleted,
+    remainingBalance: effectiveAllCompleted ? 0 : rawRemainingBal
+  };
+  const latestPayment = payments[0] || null;
+  const primaryCourse = enrollments[0]?.course || student.course || 'Course';
+  const telUrl = getTelUrl(student.phone);
+  const waSummaryMessage = buildFeeReceiptWhatsAppMessage({
+    studentName: student.name || 'Student',
+    studentId: student.studentId || studentId,
+    course: primaryCourse,
+    paidAmount: Number(effectiveSummary.totalPaid || 0),
+    remainingBalance: effectiveSummary.remainingBalance,
+    receiptRef: latestPayment?.receiptNo || latestPayment?.receiptNumber || student.studentId || studentId,
+    paymentDate: latestPayment?.paymentDate ? fmtDate(latestPayment.paymentDate) : '',
+    isReminderOnly: effectiveSummary.remainingBalance > 0 && Number(effectiveSummary.totalPaid || 0) <= 0
+  });
+  const waUrl = getWhatsAppUrl(student.phone, waSummaryMessage);
+
+  const handleAddInstallment = async (ev) => {
+    ev.preventDefault();
+    const amt = Number(instForm.dueAmount);
+    if (!instForm.dueDate || !(amt > 0)) {
+      toast('Enter a valid due amount and due date.', true);
+      return;
+    }
+    setSavingInstallment(true);
+    try {
+      await api.saveInstallments({
+        studentId: student.studentId || studentId,
+        enrollmentId: enrollments[0]?.enrollmentId || '',
+        course: instForm.course || primaryCourse,
+        installmentNo: Number(instForm.installmentNo) || instRows.length + 1,
+        dueAmount: amt,
+        dueDate: instForm.dueDate,
+        notes: instForm.notes.trim()
+      });
+      toast('Installment added to schedule.');
+      setInstForm({
+        installmentNo: instRows.length + 2,
+        dueAmount: '',
+        dueDate: new Date().toISOString().slice(0, 10),
+        course: primaryCourse,
+        notes: ''
+      });
+      await loadLedger();
+      if (onFeeStatusChanged) await onFeeStatusChanged();
+    } catch (err) {
+      toast(err?.message || 'Unable to save installment.', true);
+    } finally {
+      setSavingInstallment(false);
+    }
+  };
+
+  const handleAutoSplitInstallments = async () => {
+    const count = Math.max(2, Math.min(12, Number(splitCount) || 2));
+    const totalToSplit = effectiveSummary.remainingBalance > 0
+      ? effectiveSummary.remainingBalance
+      : Math.max(0, Number(effectiveSummary.totalCourseFees || 0) - Number(effectiveSummary.totalPaid || 0));
+    if (!(totalToSplit > 0)) {
+      toast('Remaining balance is ₹0. Nothing left to split.', true);
+      return;
+    }
+    const perPart = Math.floor(totalToSplit / count);
+    const remainder = Math.round(totalToSplit - perPart * count);
+    const startDate = new Date(instForm.dueDate || new Date().toISOString().slice(0, 10));
+    const generated = Array.from({ length: count }, (_, idx) => {
+      const d = new Date(startDate.getFullYear(), startDate.getMonth() + idx, startDate.getDate());
+      const iso = d.toISOString().slice(0, 10);
+      return {
+        installmentNo: idx + 1,
+        dueAmount: idx === count - 1 ? perPart + remainder : perPart,
+        dueDate: iso,
+        course: instForm.course || primaryCourse,
+        enrollmentId: enrollments[0]?.enrollmentId || '',
+        status: 'Pending'
+      };
+    });
+    setSavingInstallment(true);
+    try {
+      await api.saveInstallments({
+        studentId: student.studentId || studentId,
+        enrollmentId: enrollments[0]?.enrollmentId || '',
+        course: instForm.course || primaryCourse,
+        replace: true,
+        installments: generated
+      });
+      toast(`Created ${count} structured monthly installments.`);
+      await loadLedger();
+      if (onFeeStatusChanged) await onFeeStatusChanged();
+    } catch (err) {
+      toast(err?.message || 'Unable to generate installment plan.', true);
+    } finally {
+      setSavingInstallment(false);
+    }
+  };
+
+  const handleToggleInstallmentPaid = async (inst) => {
+    const nextStatus = inst.status === 'Paid' ? 'Pending' : 'Paid';
+    setSavingInstallment(true);
+    try {
+      await api.updateInstallment(inst.id, {
+        status: nextStatus,
+        paidAmount: nextStatus === 'Paid' ? inst.dueAmount : 0,
+        paidDate: nextStatus === 'Paid' ? new Date().toISOString().slice(0, 10) : null
+      });
+      toast(nextStatus === 'Paid' ? `Installment #${inst.installmentNo} marked Paid.` : `Installment #${inst.installmentNo} reopened.`);
+      await loadLedger();
+      if (onFeeStatusChanged) await onFeeStatusChanged();
+    } catch (err) {
+      toast(err?.message || 'Failed to update installment.', true);
+    } finally {
+      setSavingInstallment(false);
+    }
+  };
+
+  const handleDeleteInstallment = async (instId) => {
+    setSavingInstallment(true);
+    try {
+      await api.deleteInstallment(instId);
+      toast('Installment removed.');
+      await loadLedger();
+      if (onFeeStatusChanged) await onFeeStatusChanged();
+    } catch (err) {
+      toast(err?.message || 'Failed to delete installment.', true);
+    } finally {
+      setSavingInstallment(false);
+    }
+  };
 
   const handleConfirmStatusChange = async (note) => {
     setSavingStatus(true);
@@ -555,8 +705,8 @@ export default function StudentFeeLedgerModal({
                 <div
                   style={{
                     borderRadius: '12px',
-                    border: `1px solid ${summary.allFeesCompleted ? '#86efac' : '#cbd5e1'}`,
-                    background: summary.allFeesCompleted ? '#f0fdf4' : '#f8fafc',
+                    border: `1px solid ${effectiveSummary.allFeesCompleted ? '#86efac' : '#cbd5e1'}`,
+                    background: effectiveSummary.allFeesCompleted ? '#f0fdf4' : '#f8fafc',
                     padding: '14px 16px',
                     display: 'grid',
                     gap: '12px'
@@ -578,7 +728,7 @@ export default function StudentFeeLedgerModal({
                         >
                           {student.status || 'Active'}
                         </span>
-                        {summary.allFeesCompleted ? (
+                        {effectiveSummary.allFeesCompleted ? (
                           <span style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -621,7 +771,7 @@ export default function StudentFeeLedgerModal({
                         {student.remarks ? <div style={{ gridColumn: '1 / -1' }}><strong>Remarks:</strong> {student.remarks}</div> : null}
                       </div>
 
-                      {summary.allFeesCompleted && completedEnrollmentMeta && (
+                      {effectiveSummary.allFeesCompleted && completedEnrollmentMeta && (
                         <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#166534' }}>
                           Marked Fee Completed{completedEnrollmentMeta.feeCompletedBy ? ` by ${completedEnrollmentMeta.feeCompletedBy}` : ''}
                           {completedEnrollmentMeta.feeCompletedAt ? ` on ${formatIstDateTime(completedEnrollmentMeta.feeCompletedAt)}` : ''}
@@ -649,7 +799,7 @@ export default function StudentFeeLedgerModal({
                           <span>WhatsApp</span>
                         </a>
                       )}
-                      {canMarkFeeComplete && (summary.allFeesCompleted ? (
+                      {canMarkFeeComplete && (effectiveSummary.allFeesCompleted ? (
                         <button
                           type="button"
                           className="btn sm"
@@ -686,12 +836,12 @@ export default function StudentFeeLedgerModal({
                       {Number(summary.paymentCount || 0)}
                     </div>
                   </div>
-                  <div className="card" style={{ padding: '12px 14px', borderTop: `3px solid ${summary.allFeesCompleted ? '#16a34a' : '#dc2626'}` }}>
+                  <div className="card" style={{ padding: '12px 14px', borderTop: `3px solid ${effectiveSummary.allFeesCompleted ? '#16a34a' : '#dc2626'}` }}>
                     <div style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Remaining Balance</div>
-                    <div style={{ fontSize: '1.2rem', fontWeight: 800, color: summary.allFeesCompleted ? '#15803d' : (summary.remainingBalance > 0 ? '#b91c1c' : '#0f172a'), marginTop: '4px' }}>
-                      {summary.allFeesCompleted
+                    <div style={{ fontSize: '1.2rem', fontWeight: 800, color: effectiveSummary.allFeesCompleted ? '#15803d' : (effectiveSummary.remainingBalance > 0 ? '#b91c1c' : '#0f172a'), marginTop: '4px' }}>
+                      {effectiveSummary.allFeesCompleted
                         ? '₹0 — Completed'
-                        : `₹${Number(summary.remainingBalance || 0).toLocaleString('en-IN')}`}
+                        : `₹${Number(effectiveSummary.remainingBalance || 0).toLocaleString('en-IN')}`}
                     </div>
                   </div>
                   <div className="card" style={{ padding: '12px 14px', borderTop: '3px solid #7c3aed' }}>
@@ -754,7 +904,7 @@ export default function StudentFeeLedgerModal({
                                 </span>
                               </td>
                               <td>
-                                {enr.feeCompleted ? (
+                                {(enr.feeCompleted || effectiveAllCompleted) ? (
                                   <div>
                                     <span
                                       title={completedTooltip}
@@ -795,7 +945,7 @@ export default function StudentFeeLedgerModal({
                                 )}
                               </td>
                               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                {canMarkFeeComplete ? (enr.feeCompleted ? (
+                                {canMarkFeeComplete ? ((enr.feeCompleted || effectiveAllCompleted) ? (
                                   <button
                                     type="button"
                                     className="btn sm"
@@ -814,6 +964,198 @@ export default function StudentFeeLedgerModal({
                                     ✓ Mark Complete
                                   </button>
                                 )) : '–'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* 3.5) Structured Installment Scheduler */}
+                <div className="card" style={{ padding: '14px 16px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+                    <div>
+                      <h4 style={{ margin: 0, fontSize: '0.96rem', color: '#0f172a' }}>
+                        Structured Installment Schedule ({instRows.length})
+                      </h4>
+                      <small style={{ color: '#64748b', fontSize: '0.78rem' }}>
+                        Scheduled due dates automatically trigger Due Fee Alerts in the Bell notification panel.
+                      </small>
+                    </div>
+                    {!effectiveSummary.allFeesCompleted && effectiveSummary.remainingBalance > 0 && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <select
+                          className="select"
+                          value={splitCount}
+                          onChange={(e) => setSplitCount(Number(e.target.value))}
+                          style={{ width: 'auto', minHeight: '30px', padding: '3px 8px', fontSize: '0.8rem' }}
+                          aria-label="Number of monthly installments to generate"
+                        >
+                          <option value={2}>Split into 2 installments</option>
+                          <option value={3}>Split into 3 installments</option>
+                          <option value={4}>Split into 4 installments</option>
+                          <option value={6}>Split into 6 installments</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={savingInstallment}
+                          onClick={handleAutoSplitInstallments}
+                        >
+                          Auto-Schedule ₹{effectiveSummary.remainingBalance.toLocaleString('en-IN')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={handleAddInstallment}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+                      gap: '8px',
+                      marginBottom: '12px',
+                      alignItems: 'end'
+                    }}
+                  >
+                    <label style={{ display: 'grid', gap: '3px', fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                      Installment #
+                      <input
+                        type="number"
+                        min={1}
+                        className="input"
+                        value={instForm.installmentNo}
+                        onChange={(e) => setInstForm({ ...instForm, installmentNo: e.target.value })}
+                      />
+                    </label>
+                    <label style={{ display: 'grid', gap: '3px', fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                      Due Amount (₹)
+                      <input
+                        type="number"
+                        min={1}
+                        step="1"
+                        className="input"
+                        placeholder="e.g. 2500"
+                        value={instForm.dueAmount}
+                        onChange={(e) => setInstForm({ ...instForm, dueAmount: e.target.value })}
+                      />
+                    </label>
+                    <label style={{ display: 'grid', gap: '3px', fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                      Due Date
+                      <input
+                        type="date"
+                        className="input"
+                        value={instForm.dueDate}
+                        onChange={(e) => setInstForm({ ...instForm, dueDate: e.target.value })}
+                      />
+                    </label>
+                    <label style={{ display: 'grid', gap: '3px', fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                      Note (Optional)
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder="Installment note"
+                        value={instForm.notes}
+                        onChange={(e) => setInstForm({ ...instForm, notes: e.target.value })}
+                      />
+                    </label>
+                    <button type="submit" className="btn primary sm" disabled={savingInstallment} style={{ height: '36px' }}>
+                      {savingInstallment ? 'Saving...' : '+ Add Installment'}
+                    </button>
+                  </form>
+
+                  <div className="table-responsive tbl-scroll">
+                    <table className="table" style={{ width: '100%', fontSize: '0.84rem', margin: 0 }}>
+                      <thead>
+                        <tr>
+                          <th className="col-nowrap">#</th>
+                          <th>Course</th>
+                          <th className="col-nowrap">Due Date</th>
+                          <th style={{ textAlign: 'right' }}>Due Amount</th>
+                          <th>Status</th>
+                          <th style={{ textAlign: 'right' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {instRows.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: 'center', padding: '14px', color: '#64748b' }}>
+                              No structured installments scheduled yet. Add one above or use Auto-Schedule.
+                            </td>
+                          </tr>
+                        ) : instRows.map((inst) => {
+                          const isPaid = inst.status === 'Paid';
+                          const isOverdue = inst.status === 'Overdue' || inst.isOverdue;
+                          const isDueToday = !isPaid && inst.isDueToday;
+                          const instWaMsg = buildFeeReceiptWhatsAppMessage({
+                            studentName: student.name || 'Student',
+                            studentId: student.studentId || studentId,
+                            course: inst.course || primaryCourse,
+                            paidAmount: isPaid ? (inst.paidAmount || inst.dueAmount) : 0,
+                            remainingBalance: isPaid ? 0 : inst.dueAmount,
+                            receiptRef: `INST-#${inst.installmentNo} (${fmtDate(inst.dueDate)})`,
+                            isReminderOnly: !isPaid
+                          });
+                          const instWaUrl = getWhatsAppUrl(student.phone, instWaMsg);
+                          return (
+                            <tr key={inst.id}>
+                              <td className="col-nowrap" style={{ fontWeight: 700 }}>#{inst.installmentNo}</td>
+                              <td>
+                                <div>{inst.course || primaryCourse}</div>
+                                {inst.notes ? <small style={{ color: '#64748b' }}>{inst.notes}</small> : null}
+                              </td>
+                              <td className="col-nowrap">{fmtDate(inst.dueDate)}</td>
+                              <td style={{ textAlign: 'right', fontWeight: 700 }}>
+                                ₹{Number(inst.dueAmount || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td>
+                                <span
+                                  className="pill"
+                                  style={{
+                                    background: isPaid ? '#dcfce7' : isOverdue ? '#fee2e2' : isDueToday ? '#fef3c7' : '#e0f2fe',
+                                    color: isPaid ? '#15803d' : isOverdue ? '#b91c1c' : isDueToday ? '#92400e' : '#0369a1',
+                                    fontWeight: 700,
+                                    fontSize: '0.75rem'
+                                  }}
+                                >
+                                  {isPaid ? '✓ Paid' : isOverdue ? 'Overdue' : isDueToday ? 'Due Today' : 'Pending'}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                  {instWaUrl && (
+                                    <a
+                                      href={instWaUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="btn sm"
+                                      style={{ color: '#15803d', borderColor: '#86efac', background: '#f0fdf4', textDecoration: 'none' }}
+                                      title="Send installment WhatsApp reminder / receipt"
+                                    >
+                                      <Icon name="whatsapp" size={14} />
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn sm"
+                                    disabled={savingInstallment}
+                                    onClick={() => handleToggleInstallmentPaid(inst)}
+                                  >
+                                    {isPaid ? 'Mark Pending' : '✓ Mark Paid'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn sm danger"
+                                    disabled={savingInstallment}
+                                    onClick={() => handleDeleteInstallment(inst.id)}
+                                    title="Remove installment"
+                                    aria-label="Remove installment"
+                                  >
+                                    <Icon name="trash" size={13} />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -875,15 +1217,54 @@ export default function StudentFeeLedgerModal({
                             </td>
                             <td>{pay.collectedBy || 'Admin'}</td>
                             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                              <button
-                                type="button"
-                                className="btn sm"
-                                onClick={() => handlePrintReceipt(pay)}
-                                title="Issue & Print Receipt"
-                              >
-                                <span className="ic"><Icon name="download" size={14} /></span>
-                                <span>Print Receipt</span>
-                              </button>
+                              <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                                {getWhatsAppUrl(
+                                  student.phone,
+                                  buildFeeReceiptWhatsAppMessage({
+                                    studentName: student.name || 'Student',
+                                    studentId: student.studentId || studentId,
+                                    course: pay.course || primaryCourse,
+                                    paidAmount: pay.amount,
+                                    remainingBalance: effectiveSummary.remainingBalance,
+                                    receiptRef: pay.receiptNo || pay.receiptNumber,
+                                    paymentMode: pay.paymentMode || pay.mode || 'Cash',
+                                    paymentDate: fmtDate(pay.paymentDate)
+                                  })
+                                ) && (
+                                  <a
+                                    href={getWhatsAppUrl(
+                                      student.phone,
+                                      buildFeeReceiptWhatsAppMessage({
+                                        studentName: student.name || 'Student',
+                                        studentId: student.studentId || studentId,
+                                        course: pay.course || primaryCourse,
+                                        paidAmount: pay.amount,
+                                        remainingBalance: effectiveSummary.remainingBalance,
+                                        receiptRef: pay.receiptNo || pay.receiptNumber,
+                                        paymentMode: pay.paymentMode || pay.mode || 'Cash',
+                                        paymentDate: fmtDate(pay.paymentDate)
+                                      })
+                                    )}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn sm"
+                                    style={{ background: '#dcfce7', color: '#15803d', borderColor: '#86efac', textDecoration: 'none' }}
+                                    title={`Send WhatsApp receipt ${pay.receiptNo}`}
+                                  >
+                                    <span className="ic"><Icon name="whatsapp" size={14} /></span>
+                                    <span>WhatsApp</span>
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  onClick={() => handlePrintReceipt(pay)}
+                                  title="Issue & Print Receipt"
+                                >
+                                  <span className="ic"><Icon name="download" size={14} /></span>
+                                  <span>Print Receipt</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))}

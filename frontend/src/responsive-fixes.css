@@ -509,3 +509,140 @@ select {
   }
 }
 
+/* ============================================================
+   Modern UI Polish, Motions & Micro-Animations
+   ============================================================ */
+@keyframes lbstiRouteEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes lbstiBackdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lbstiModalPop {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes lbstiPopoverDrop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lbstiToastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.lbsti-page-enter,
+.fees-tabs + section,
+.oadm-tabs + .card {
+  animation: lbstiRouteEnter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.overlay,
+.modal-backdrop {
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: lbstiBackdropFade 160ms ease-out both;
+}
+
+.overlay > .modal,
+.modal-backdrop > .modal,
+.dialog {
+  animation: lbstiModalPop 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.rem-panel,
+.profile-pop {
+  transform-origin: top right;
+  animation: lbstiPopoverDrop 170ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.toasts .toast {
+  animation: lbstiToastSlideIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.card.stat,
+.kpi-interactive,
+.dash-kpi-card-v2 {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.card.stat:hover,
+.kpi-interactive:hover,
+.dash-kpi-card-v2:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -12px rgba(15, 23, 42, 0.22);
+}
+
+.btn,
+button.btn,
+a.btn {
+  transition: transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.btn:not(:disabled):active,
+button.btn:not(:disabled):active,
+a.btn:active {
+  transform: scale(0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lbsti-page-enter,
+  .fees-tabs + section,
+  .oadm-tabs + .card,
+  .overlay,
+  .modal-backdrop,
+  .overlay > .modal,
+  .modal-backdrop > .modal,
+  .dialog,
+  .rem-panel,
+  .profile-pop,
+  .toasts .toast,
+  .skel {
+    animation: none !important;
+  }
+
+  .card.stat,
+  .kpi-interactive,
+  .dash-kpi-card-v2,
+  .btn,
+  button.btn,
+  a.btn {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+

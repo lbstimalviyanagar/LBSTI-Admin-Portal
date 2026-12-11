@@ -68,6 +68,7 @@ function getStudents($pdo) {
     ensureBatchesTable($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
+    ensureStudentInstallmentsTable($pdo);
 
     $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
     $batches = $pdo->query("
@@ -101,6 +102,8 @@ function getStudents($pdo) {
             SELECT LOWER(TRIM(student_id)) AS sid,
                    COALESCE(NULLIF(TRIM(status), ''), 'Active') AS status,
                    COALESCE(fee_completed, 0) AS fee_completed,
+                   COALESCE(balance, 0) AS balance,
+                   COALESCE(fee_due, 0) AS fee_due,
                    fee_completed_at,
                    fee_completed_by,
                    fee_completed_note
@@ -116,6 +119,8 @@ function getStudents($pdo) {
                     "activeCompletedCount" => 0,
                     "totalCount" => 0,
                     "allCompletedCount" => 0,
+                    "uncompletedBalanceSum" => 0.0,
+                    "hasReopenedNote" => false,
                     "feeCompletedAt" => null,
                     "feeCompletedBy" => null,
                     "feeCompletedNote" => null,
@@ -123,6 +128,10 @@ function getStudents($pdo) {
             }
             $isActiveEnr = strtolower(trim((string)($erow["status"] ?? "Active"))) === "active";
             $isDone = (int)($erow["fee_completed"] ?? 0) === 1;
+            $erowNote = (string)($erow["fee_completed_note"] ?? "");
+            if (stripos($erowNote, "reopen") !== false) {
+                $enrFeeStats[$sidKey]["hasReopenedNote"] = true;
+            }
             $enrFeeStats[$sidKey]["totalCount"]++;
             if ($isDone) {
                 $enrFeeStats[$sidKey]["allCompletedCount"]++;
@@ -139,6 +148,8 @@ function getStudents($pdo) {
                 $enrFeeStats[$sidKey]["activeCount"]++;
                 if ($isDone) {
                     $enrFeeStats[$sidKey]["activeCompletedCount"]++;
+                } else {
+                    $enrFeeStats[$sidKey]["uncompletedBalanceSum"] += max(0.0, (float)($erow["balance"] ?? 0));
                 }
             }
         }
@@ -218,17 +229,25 @@ function getStudents($pdo) {
         $activeFeeDoneCount = (int)$stats["activeCompletedCount"];
         $totalEnrCount = (int)$stats["totalCount"];
         $allFeeDoneCount = (int)$stats["allCompletedCount"];
+        $paidTotalVal = (float)($paidTotalsBySid[$sidKey] ?? 0.0);
+        $stuBalVal = (float)($student["balance"] ?? 0.0);
+        $stuTotalFeesVal = (float)($student["total_fees"] ?? 0.0);
+        $hasSettledZeroBalance = ($stuBalVal <= 0.0)
+            && ((float)($stats["uncompletedBalanceSum"] ?? 0.0) <= 0.0)
+            && ($paidTotalVal > 0.0 || $stuTotalFeesVal > 0.0)
+            && empty($stats["hasReopenedNote"]);
+
         $isFeeCompleted = $activeEnrCount > 0
-            ? ($activeFeeDoneCount >= $activeEnrCount)
-            : ($totalEnrCount > 0 && $allFeeDoneCount >= $totalEnrCount);
+            ? ($activeFeeDoneCount >= $activeEnrCount || $hasSettledZeroBalance)
+            : ($totalEnrCount > 0 && ($allFeeDoneCount >= $totalEnrCount || $hasSettledZeroBalance));
 
         $normalized = normalizeStudent($student);
         $normalized["feeCompleted"] = $isFeeCompleted;
         $normalized["activeEnrollmentsCount"] = $activeEnrCount;
-        $normalized["feeCompletedCount"] = $activeEnrCount > 0 ? $activeFeeDoneCount : $allFeeDoneCount;
+        $normalized["feeCompletedCount"] = $isFeeCompleted && $activeEnrCount > 0 ? $activeEnrCount : ($activeEnrCount > 0 ? $activeFeeDoneCount : $allFeeDoneCount);
         $normalized["feeCompletedAt"] = $isFeeCompleted ? $stats["feeCompletedAt"] : null;
         $normalized["feeCompletedBy"] = $isFeeCompleted ? $stats["feeCompletedBy"] : null;
-        $normalized["feeCompletedNote"] = $isFeeCompleted ? $stats["feeCompletedNote"] : null;
+        $normalized["feeCompletedNote"] = $isFeeCompleted ? ($stats["feeCompletedNote"] ?: ($hasSettledZeroBalance ? "Auto-completed (balance settled)" : null)) : null;
         $normalized["totalPaid"] = round((float)($paidTotalsBySid[$sidKey] ?? 0.0), 2);
         $normalized["paymentCount"] = (int)($paymentCountBySid[$sidKey] ?? 0);
         $normalized["assignedBatch"] = count($matches) === 1 ? normalizeStudentBatch($matches[0]) : null;
@@ -632,10 +651,28 @@ function createStudent($pdo, $body) {
         }
 
         if (!empty($course)) {
-            // Check if student already enrolled in this exact course
-            $chkEnr = $pdo->prepare("SELECT * FROM enrollments WHERE student_id = ? AND LOWER(TRIM(course)) = ?");
+            $reqBatchId = !empty($body['batchId']) ? (int)$body['batchId'] : (!empty($body['batchRecordId']) ? (int)$body['batchRecordId'] : 0);
+            // Check if student already has an active enrollment in this exact course or same course+batch
+            $chkEnr = $pdo->prepare("
+                SELECT * FROM enrollments
+                WHERE student_id = ?
+                  AND LOWER(TRIM(course)) = ?
+                  AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+                LIMIT 1
+            ");
             $chkEnr->execute([$existingStudentId, strtolower($course)]);
             $existingEnrollment = $chkEnr->fetch();
+            if (!$existingEnrollment && $reqBatchId > 0) {
+                $chkBatch = $pdo->prepare("
+                    SELECT * FROM enrollments
+                    WHERE student_id = ?
+                      AND batch_id = ?
+                      AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+                    LIMIT 1
+                ");
+                $chkBatch->execute([$existingStudentId, $reqBatchId]);
+                $existingEnrollment = $chkBatch->fetch();
+            }
 
             if ($existingEnrollment) {
                 // If all personal identifiers (Name, Phone, Email) AND the Course Selection match -> BLOCK duplicate entry
@@ -1223,6 +1260,7 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
     ensureCourseContentTables($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
+    ensureStudentInstallmentsTable($pdo);
 
     $identifier = urldecode(trim((string)$studentIdentifier));
     if ($identifier === "") {
@@ -1274,52 +1312,6 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
     ");
     $enrStmt->execute([$studentIdStr]);
     $rawEnrollments = $enrStmt->fetchAll(PDO::FETCH_ASSOC);
-
-    $enrTotalCount = count($rawEnrollments);
-    $enrollmentsOut = [];
-    $activeCount = 0;
-    $activeCompletedCount = 0;
-    $allCompletedCount = 0;
-    $sumEnrFees = 0.0;
-    $sumActiveBalance = 0.0;
-
-    foreach ($rawEnrollments as $erow) {
-        $statusVal = trim((string)($erow["status"] ?? "")) ?: "Active";
-        $isActiveEnr = strtolower($statusVal) === "active";
-        $feeDone = (int)($erow["fee_completed"] ?? 0) === 1;
-        $enrFeeDue = (float)($erow["fee_due"] ?? 0);
-        if ($enrFeeDue <= 0 && $enrTotalCount === 1 && (float)($studentRow["total_fees"] ?? 0) > 0) {
-            $enrFeeDue = (float)$studentRow["total_fees"];
-        }
-        $enrBalance = $feeDone ? 0.0 : (float)($erow["balance"] ?? 0);
-
-        if ($isActiveEnr) {
-            $activeCount++;
-            if ($feeDone) $activeCompletedCount++;
-            $sumActiveBalance += $enrBalance;
-        }
-        if ($feeDone) $allCompletedCount++;
-        $sumEnrFees += $enrFeeDue;
-
-        $enrollmentsOut[] = [
-            "id" => (int)$erow["id"],
-            "enrollmentId" => $erow["enrollment_id"],
-            "studentId" => $erow["student_id"],
-            "course" => $erow["course"] ?? "",
-            "courseCode" => $erow["resolved_course_code"] ?? null,
-            "doa" => $erow["doa"] ?? null,
-            "batchTime" => $erow["assigned_batch_time"] ?? null,
-            "batchCode" => $erow["batch_code"] ?? null,
-            "facultyName" => $erow["assigned_faculty_name"] ?? null,
-            "status" => ucfirst(strtolower($statusVal)),
-            "totalFees" => round($enrFeeDue, 2),
-            "balance" => round($enrBalance, 2),
-            "feeCompleted" => $feeDone,
-            "feeCompletedAt" => $erow["fee_completed_at"] ?? null,
-            "feeCompletedBy" => $erow["fee_completed_by"] ?? null,
-            "feeCompletedNote" => $erow["fee_completed_note"] ?? null
-        ];
-    }
 
     $feeStmt = $pdo->prepare("
         SELECT *
@@ -1381,16 +1373,102 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
         ];
     }
 
+    $enrTotalCount = count($rawEnrollments);
+    $enrollmentsOut = [];
+    $activeCount = 0;
+    $activeCompletedCount = 0;
+    $allCompletedCount = 0;
+    $sumEnrFees = 0.0;
+    $sumActiveBalance = 0.0;
+    $studentBalanceVal = (float)($studentRow["balance"] ?? 0);
+    $studentTotalFeesVal = (float)($studentRow["total_fees"] ?? 0);
+    $nowIst = date("Y-m-d H:i:s");
+
+    foreach ($rawEnrollments as $erow) {
+        $statusVal = trim((string)($erow["status"] ?? "")) ?: "Active";
+        $isActiveEnr = strtolower($statusVal) === "active";
+        $explicitDone = (int)($erow["fee_completed"] ?? 0) === 1;
+        $wasReopened = stripos((string)($erow["fee_completed_note"] ?? ""), "reopen") !== false;
+        $enrFeeDue = (float)($erow["fee_due"] ?? 0);
+        if ($enrFeeDue <= 0 && $enrTotalCount === 1 && $studentTotalFeesVal > 0) {
+            $enrFeeDue = $studentTotalFeesVal;
+        }
+        $rawEnrBalance = (float)($erow["balance"] ?? 0);
+
+        $autoSettled = !$explicitDone && !$wasReopened && (
+            ($enrFeeDue > 0 && $rawEnrBalance <= 0) ||
+            (($totalPaid > 0 || $studentTotalFeesVal > 0) && $studentBalanceVal <= 0 && $rawEnrBalance <= 0 && ($enrTotalCount === 1 || $studentTotalFeesVal <= $totalPaid))
+        );
+        $feeDone = $explicitDone || $autoSettled;
+        if ($autoSettled) {
+            try {
+                $pdo->prepare("
+                    UPDATE enrollments
+                    SET fee_completed = 1,
+                        balance = 0,
+                        fee_completed_at = COALESCE(fee_completed_at, ?),
+                        fee_completed_by = COALESCE(fee_completed_by, 'System Auto-Sync'),
+                        fee_completed_note = COALESCE(NULLIF(fee_completed_note, ''), 'Auto-completed (balance settled)'),
+                        updated_at = ?
+                    WHERE id = ?
+                ")->execute([$nowIst, $nowIst, (int)$erow["id"]]);
+            } catch (Exception $e) {}
+        }
+
+        $enrBalance = $feeDone ? 0.0 : $rawEnrBalance;
+
+        if ($isActiveEnr) {
+            $activeCount++;
+            if ($feeDone) $activeCompletedCount++;
+            $sumActiveBalance += $enrBalance;
+        }
+        if ($feeDone) $allCompletedCount++;
+        $sumEnrFees += $enrFeeDue;
+
+        $enrollmentsOut[] = [
+            "id" => (int)$erow["id"],
+            "enrollmentId" => $erow["enrollment_id"],
+            "studentId" => $erow["student_id"],
+            "course" => $erow["course"] ?? "",
+            "courseCode" => $erow["resolved_course_code"] ?? null,
+            "doa" => $erow["doa"] ?? null,
+            "batchTime" => $erow["assigned_batch_time"] ?? null,
+            "batchCode" => $erow["batch_code"] ?? null,
+            "facultyName" => $erow["assigned_faculty_name"] ?? null,
+            "status" => ucfirst(strtolower($statusVal)),
+            "totalFees" => round($enrFeeDue, 2),
+            "balance" => round($enrBalance, 2),
+            "feeCompleted" => $feeDone,
+            "feeCompletedAt" => $erow["fee_completed_at"] ?? ($autoSettled ? $nowIst : null),
+            "feeCompletedBy" => $erow["fee_completed_by"] ?? ($autoSettled ? "System Auto-Sync" : null),
+            "feeCompletedNote" => $erow["fee_completed_note"] ?? ($autoSettled ? "Auto-completed (balance settled)" : null)
+        ];
+    }
+
     $allFeesCompleted = $activeCount > 0
         ? ($activeCompletedCount >= $activeCount)
         : ($enrTotalCount > 0 && $allCompletedCount >= $enrTotalCount);
 
-    $studentBalanceVal = (float)($studentRow["balance"] ?? 0);
     $remainingBalance = $allFeesCompleted ? 0.0 : max($studentBalanceVal, $sumActiveBalance);
-    $totalCourseFees = (float)($studentRow["total_fees"] ?? 0);
+    $totalCourseFees = $studentTotalFeesVal;
     if ($totalCourseFees <= 0 && $sumEnrFees > 0) {
         $totalCourseFees = $sumEnrFees;
     }
+
+    $installmentsOut = [];
+    try {
+        date_default_timezone_set("Asia/Kolkata");
+        $todayStr = date("Y-m-d");
+        $instStmt = $pdo->prepare("
+            SELECT * FROM student_installments
+            WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+            ORDER BY due_date ASC, installment_no ASC, id ASC
+        ");
+        $instStmt->execute([$studentIdStr]);
+        while ($irow = $instStmt->fetch(PDO::FETCH_ASSOC)) {
+            $installmentsOut[] = normalizeInstallment($irow, $todayStr);
+        }
+    } catch (Exception $e) {}
 
     $studentNormalized = normalizeStudent($studentRow);
     $studentNormalized["feeCompleted"] = $allFeesCompleted;
@@ -1404,13 +1482,15 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
         "student" => $studentNormalized,
         "enrollments" => $enrollmentsOut,
         "payments" => $paymentsOut,
+        "installments" => $installmentsOut,
         "summary" => [
             "totalPaid" => round($totalPaid, 2),
             "totalCourseFees" => round($totalCourseFees, 2),
             "remainingBalance" => round($remainingBalance, 2),
             "paymentCount" => count($paymentsOut),
             "lastPaymentDate" => $lastPaymentDate,
-            "allFeesCompleted" => $allFeesCompleted
+            "allFeesCompleted" => $allFeesCompleted,
+            "manuallyReopened" => !$allFeesCompleted && !empty(array_filter($rawEnrollments, function($r) { return stripos((string)($r["fee_completed_note"] ?? ""), "reopen") !== false; }))
         ]
     ]);
 }
@@ -1419,6 +1499,7 @@ function findPossibleDuplicateStudents($pdo) {
     ensureStudentsAndEnrollmentsTables($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
+    ensureStudentInstallmentsTable($pdo);
 
     $students = $pdo->query("SELECT * FROM students ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -1515,6 +1596,7 @@ function mergeDuplicateStudent($pdo, $body, $user) {
     ensureStudentsAndEnrollmentsTables($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
+    ensureStudentInstallmentsTable($pdo);
 
     date_default_timezone_set('Asia/Kolkata');
     $now = date('Y-m-d H:i:s');

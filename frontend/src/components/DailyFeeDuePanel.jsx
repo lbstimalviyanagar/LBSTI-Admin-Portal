@@ -203,8 +203,8 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
                       No students in this category.
                     </td>
                   </tr>
-                ) : list.slice(0, 80).map((item) => {
-                  const key = `${item.studentId}-${item.enrollmentId}`;
+                ) : list.slice(0, 80).map((item, idx) => {
+                  const key = `${item.sourceType || 'enr'}-${item.installmentId || item.enrollmentId || item.studentId}-${idx}`;
                   const waUrl = getWhatsAppUrl(item.phone, item.whatsappMessage);
                   const telUrl = getTelUrl(item.phone);
                   return (

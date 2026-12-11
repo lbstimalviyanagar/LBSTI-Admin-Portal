@@ -364,6 +364,37 @@ function createEnrollment($pdo, $body) {
         http_response_code(409);
         die(json_encode(["message" => "Enrollment ID already exists."]));
     }
+
+    $courseCheckVal = trim((string)($body["course"] ?? ""));
+    $reqBatchCheck = !empty($body["batchId"]) ? (int)$body["batchId"] : (!empty($body["batchRecordId"]) ? (int)$body["batchRecordId"] : 0);
+    if ($courseCheckVal !== "") {
+        $dupCourseStmt = $pdo->prepare("
+            SELECT enrollment_id FROM enrollments
+            WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+              AND LOWER(TRIM(course)) = LOWER(TRIM(?))
+              AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+            LIMIT 1
+        ");
+        $dupCourseStmt->execute([$studentId, $courseCheckVal]);
+        if ($dupCourseStmt->fetchColumn()) {
+            http_response_code(409);
+            die(json_encode(["message" => "Student {$studentId} already has an active enrollment in {$courseCheckVal}."]));
+        }
+    }
+    if ($reqBatchCheck > 0) {
+        $dupBatchStmt = $pdo->prepare("
+            SELECT enrollment_id FROM enrollments
+            WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+              AND batch_id = ?
+              AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+            LIMIT 1
+        ");
+        $dupBatchStmt->execute([$studentId, $reqBatchCheck]);
+        if ($dupBatchStmt->fetchColumn()) {
+            http_response_code(409);
+            die(json_encode(["message" => "Student {$studentId} is already enrolled in this active batch."]));
+        }
+    }
     
     try {
         $now = date("Y-m-d H:i:s");

@@ -293,6 +293,34 @@ export const api = {
     });
   },
 
+  // Structured Student Installment Scheduler
+  async getInstallments(filters = {}) {
+    const params = new URLSearchParams();
+    if (filters.studentId) params.append("student_id", filters.studentId);
+    if (filters.enrollmentId) params.append("enrollment_id", filters.enrollmentId);
+    if (filters.status && filters.status !== "All") params.append("status", filters.status);
+    const qs = params.toString();
+    const data = await request(`/installments${qs ? `?${qs}` : ""}`, { method: "GET" });
+    return Array.isArray(data) ? data : (data?.installments || []);
+  },
+  async saveInstallments(payload) {
+    return request("/installments", {
+      method: "POST",
+      body: payload
+    });
+  },
+  async updateInstallment(id, patch) {
+    return request(`/installments/${id}`, {
+      method: "PATCH",
+      body: patch
+    });
+  },
+  async deleteInstallment(id) {
+    return request(`/installments/${id}`, {
+      method: "DELETE"
+    });
+  },
+
   // Expenses
   async getExpenses() {
     const data = await request("/expenses", { method: "GET" });
@@ -866,8 +894,11 @@ export const api = {
   async getAdmissionDetail(id) {
     return request(`/admissions/${id}`, { method: "GET" });
   },
-  async approveAdmission(id) {
-    return request(`/admissions/${id}/approve`, { method: "POST" });
+  async approveAdmission(id, payload = {}) {
+    return request(`/admissions/${id}/approve`, {
+      method: "POST",
+      body: payload
+    });
   },
   async rejectAdmission(id, reason = "") {
     return request(`/admissions/${id}/reject`, {
@@ -893,8 +924,8 @@ export const api = {
     const res = await this.getAdmissionDetail(id);
     return res?.application || res;
   },
-  async approveOnlineAdmission(id) {
-    return this.approveAdmission(id);
+  async approveOnlineAdmission(id, payload = {}) {
+    return this.approveAdmission(id, payload);
   },
   async rejectOnlineAdmission(id, notes = "") {
     return this.rejectAdmission(id, notes);

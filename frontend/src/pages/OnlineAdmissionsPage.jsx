@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
 import ConfirmDialog from '../components/ConfirmDialog';
-import { getTelUrl, getWhatsAppUrl } from '../utils/helpers';
+import { getTelUrl, getWhatsAppUrl, buildFeeReceiptWhatsAppMessage } from '../utils/helpers';
 
 const STATUS_TABS = [
   { key: 'Pending Approval', label: 'Pending Approval' },
@@ -114,6 +114,16 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
   const [reviewNotes, setReviewNotes] = useState('');
   const [acting, setActing] = useState('');
   const [confirmDeleteApp, setConfirmDeleteApp] = useState(null);
+  const [batches, setBatches] = useState([]);
+  const [approveBatchId, setApproveBatchId] = useState('');
+  const [approveTotalFee, setApproveTotalFee] = useState('');
+  const [approveInitialPaid, setApproveInitialPaid] = useState('');
+
+  useEffect(() => {
+    api.getBatches().then((list) => {
+      if (Array.isArray(list)) setBatches(list);
+    }).catch(() => {});
+  }, []);
 
   const fetchAllApplications = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -171,6 +181,17 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     setSelectedApp(row);
     setDetailError('');
     setReviewNotes(row.review_notes || '');
+    const matchingBatch = batches.find(b =>
+      String(b.status || '').toLowerCase() !== 'completed' &&
+      String(b.course_name || '').trim().toLowerCase() === String(row.course || '').trim().toLowerCase() &&
+      (!row.preferred_batch_time || String(b.batch_time || '').toLowerCase().includes(String(row.preferred_batch_time).toLowerCase()))
+    ) || batches.find(b =>
+      String(b.status || '').toLowerCase() !== 'completed' &&
+      String(b.course_name || '').trim().toLowerCase() === String(row.course || '').trim().toLowerCase()
+    );
+    setApproveBatchId(matchingBatch ? String(matchingBatch.id) : '');
+    setApproveTotalFee('');
+    setApproveInitialPaid('');
     setDetailLoading(true);
     try {
       const res = await api.getAdmissionDetail(row.id);
@@ -195,10 +216,20 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     if (!targetApp || acting) return;
     setActing('approve');
     try {
-      const res = await api.approveAdmission(targetApp.id);
+      const payload = selectedApp?.id === targetApp.id ? {
+        batchId: approveBatchId ? Number(approveBatchId) : undefined,
+        totalCourseFees: approveTotalFee !== '' ? Number(approveTotalFee) : 0,
+        initialPaidAmount: approveInitialPaid !== '' ? Number(approveInitialPaid) : 0,
+        review_notes: reviewNotes.trim()
+      } : {};
+      const res = await api.approveAdmission(targetApp.id, payload);
       if (onToast) {
+        const extras = [
+          res.batchAssigned ? 'Batch Assigned' : null,
+          res.initialPaymentRecorded ? 'Initial Payment Recorded' : null
+        ].filter(Boolean).join(' · ');
         onToast(
-          `Approved! Student ID: ${res.studentId || res?.application?.approved_student_id || 'Created'} | Enrollment ID: ${res.enrollmentId || res?.application?.approved_enrollment_id || 'Created'}`
+          `Approved! Student ID: ${res.studentId || res?.application?.approved_student_id || 'Created'} | Enrollment ID: ${res.enrollmentId || res?.application?.approved_enrollment_id || 'Created'}${extras ? ` (${extras})` : ''}`
         );
       }
       await fetchAllApplications(true);
@@ -381,10 +412,17 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
               )}
               {!loading && filteredRows.map((app) => {
                 const telUrl = getTelUrl(app.phone);
-                const waUrl = getWhatsAppUrl(
-                  app.phone,
-                  `Hello ${app.student_name}, regarding your LBSTI admission application (${app.application_ref}) for ${app.course}...`
-                );
+                const feeMsg = buildFeeReceiptWhatsAppMessage({
+                  studentName: app.student_name,
+                  studentId: app.approved_student_id || '',
+                  course: app.course,
+                  paidAmount: app.utr_number ? Number(approveInitialPaid || 0) : 0,
+                  remainingBalance: 0,
+                  receiptRef: [app.application_ref, app.utr_number ? `UTR: ${app.utr_number}` : ''].filter(Boolean).join(' / '),
+                  paymentMode: app.payment_mode || 'Pay at Campus',
+                  isReminderOnly: !app.utr_number
+                });
+                const waUrl = getWhatsAppUrl(app.phone, feeMsg);
                 const hasProof = !!(app.has_proof || app.has_screenshot);
                 return (
                   <tr key={app.id}>
@@ -574,15 +612,40 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                         <Icon name="phone" size={13} /> Call
                       </a>
                     )}
-                    {getWhatsAppUrl(selectedApp.phone, `Hello ${selectedApp.student_name}, regarding your LBSTI admission (${selectedApp.application_ref})...`) && (
+                    {getWhatsAppUrl(
+                      selectedApp.phone,
+                      buildFeeReceiptWhatsAppMessage({
+                        studentName: selectedApp.student_name,
+                        studentId: selectedApp.approved_student_id || '',
+                        course: selectedApp.course,
+                        paidAmount: Number(approveInitialPaid || 0),
+                        remainingBalance: Math.max(0, Number(approveTotalFee || 0) - Number(approveInitialPaid || 0)),
+                        receiptRef: [selectedApp.application_ref, selectedApp.utr_number ? `UTR: ${selectedApp.utr_number}` : ''].filter(Boolean).join(' / '),
+                        paymentMode: selectedApp.payment_mode || '',
+                        isReminderOnly: !(Number(approveInitialPaid || 0) > 0) && !selectedApp.utr_number
+                      })
+                    ) && (
                       <a
-                        href={getWhatsAppUrl(selectedApp.phone, `Hello ${selectedApp.student_name}, regarding your LBSTI admission (${selectedApp.application_ref})...`)}
+                        href={getWhatsAppUrl(
+                          selectedApp.phone,
+                          buildFeeReceiptWhatsAppMessage({
+                            studentName: selectedApp.student_name,
+                            studentId: selectedApp.approved_student_id || '',
+                            course: selectedApp.course,
+                            paidAmount: Number(approveInitialPaid || 0),
+                            remainingBalance: Math.max(0, Number(approveTotalFee || 0) - Number(approveInitialPaid || 0)),
+                            receiptRef: [selectedApp.application_ref, selectedApp.utr_number ? `UTR: ${selectedApp.utr_number}` : ''].filter(Boolean).join(' / '),
+                            paymentMode: selectedApp.payment_mode || '',
+                            isReminderOnly: !(Number(approveInitialPaid || 0) > 0) && !selectedApp.utr_number
+                          })
+                        )}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="btn sm"
-                        style={{ padding: '4px 9px', fontSize: '0.78rem', color: '#047857' }}
+                        style={{ padding: '4px 9px', fontSize: '0.78rem', color: '#047857', background: '#dcfce7', borderColor: '#86efac', textDecoration: 'none' }}
+                        title="Send WhatsApp Fee Receipt / Reminder"
                       >
-                        <Icon name="whatsapp" size={14} /> WhatsApp
+                        <Icon name="whatsapp" size={14} /> Send Fee Receipt / Reminder
                       </a>
                     )}
                   </div>
@@ -672,6 +735,84 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                   </div>
                 )}
               </div>
+
+              {selectedApp.status !== 'Approved' && (
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '12px',
+                    padding: '12px 14px',
+                    display: 'grid',
+                    gap: '10px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <strong style={{ fontSize: '0.88rem', color: '#0f172a' }}>
+                      Atomic Approval Setup (Student + Enrollment + Batch + Initial Payment)
+                    </strong>
+                    {getWhatsAppUrl(
+                      selectedApp.phone,
+                      `Hello *${selectedApp.student_name}*,\n\nTo complete your LBSTI Malviya Nagar admission (${selectedApp.application_ref}) for *${selectedApp.course}*, you may pay the admission fee via UPI to *9990352721@okbizaxis* (LBSTI Malviya Nagar) or UPI Link:\nupi://pay?pa=9990352721@okbizaxis&pn=LBSTI%20Malviya%20Nagar&tn=${encodeURIComponent(selectedApp.application_ref || 'LBSTI')}${Number(approveTotalFee || 0) > 0 ? `&am=${Number(approveTotalFee)}` : ''}\n\nShare screenshot once paid. Thank you!`
+                    ) && (
+                      <a
+                        href={getWhatsAppUrl(
+                          selectedApp.phone,
+                          `Hello *${selectedApp.student_name}*,\n\nTo complete your LBSTI Malviya Nagar admission (${selectedApp.application_ref}) for *${selectedApp.course}*, you may pay the admission fee via UPI to *9990352721@okbizaxis* (LBSTI Malviya Nagar) or UPI Link:\nupi://pay?pa=9990352721@okbizaxis&pn=LBSTI%20Malviya%20Nagar&tn=${encodeURIComponent(selectedApp.application_ref || 'LBSTI')}${Number(approveTotalFee || 0) > 0 ? `&am=${Number(approveTotalFee)}` : ''}\n\nShare screenshot once paid. Thank you!`
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn sm"
+                        style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', textDecoration: 'none' }}
+                      >
+                        <Icon name="send" size={13} /> Share UPI Payment Link
+                      </a>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Assign Batch (Optional)
+                      <select
+                        className="select"
+                        value={approveBatchId}
+                        onChange={(e) => setApproveBatchId(e.target.value)}
+                        disabled={!!acting}
+                      >
+                        <option value="">Auto / Preferred ({selectedApp.preferred_batch_time || 'Flexible'})</option>
+                        {batches.filter(b => String(b.status || '').toLowerCase() !== 'completed').map(b => (
+                          <option key={b.id} value={String(b.id)}>
+                            {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Total Course Fee (₹, Optional)
+                      <input
+                        type="number"
+                        min="0"
+                        className="input"
+                        placeholder="e.g. 15000"
+                        value={approveTotalFee}
+                        onChange={(e) => setApproveTotalFee(e.target.value)}
+                        disabled={!!acting}
+                      />
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Initial Fee Received Now (₹, Optional)
+                      <input
+                        type="number"
+                        min="0"
+                        className="input"
+                        placeholder="e.g. 3000 (creates fee receipt)"
+                        value={approveInitialPaid}
+                        onChange={(e) => setApproveInitialPaid(e.target.value)}
+                        disabled={!!acting}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
 
               <div className="fld">
                 <label htmlFor="oadm-review-notes">Review Notes / Rejection Reason</label>

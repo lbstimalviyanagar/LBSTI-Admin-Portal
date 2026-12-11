@@ -77,6 +77,7 @@ export default function App() {
   const [pendingAdmissionsList, setPendingAdmissionsList] = useState([]);
   const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState(0);
   const [dueTodayFeesCount, setDueTodayFeesCount] = useState(0);
+  const [dueFeeAlerts, setDueFeeAlerts] = useState([]);
   const [dueTasksCount, setDueTasksCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -327,6 +328,15 @@ export default function App() {
       const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
       setPendingAdmissionsList(admList);
       setPendingAdmissionsCount(admList.length);
+      const dueTodayList = Array.isArray(feeDueResult?.data?.dueToday) ? feeDueResult.data.dueToday : [];
+      const overdueList = Array.isArray(feeDueResult?.data?.overdue) ? feeDueResult.data.overdue : [];
+      const instAlertList = Array.isArray(feeDueResult?.data?.installmentAlerts) ? feeDueResult.data.installmentAlerts : [];
+      const combinedDueAlerts = [...instAlertList, ...dueTodayList, ...overdueList].filter((item, idx, arr) => {
+        if (!item) return false;
+        const k = `${item.sourceType || 'enr'}-${item.installmentId || item.enrollmentId || item.studentId}-${item.dueDate || ''}`;
+        return arr.findIndex(x => `${x?.sourceType || 'enr'}-${x?.installmentId || x?.enrollmentId || x?.studentId}-${x?.dueDate || ''}` === k) === idx;
+      });
+      setDueFeeAlerts(combinedDueAlerts);
       setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
 
       const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
@@ -479,28 +489,46 @@ export default function App() {
         setFees(freshFees || []);
       }
 
-      // Update student balance in local state
+      // Update student balance & auto-sync fee completion status in local state
       if (payload.outstandingBalance !== undefined) {
+        const nextBal = Number(payload.outstandingBalance);
+        const totalDueNum = Number(payload.totalCourseFeesDue || 0);
+        const paidNum = Number(payload.amount || 0);
+        const autoDone = nextBal <= 0 && (totalDueNum > 0 || paidNum > 0);
+
         setStudents(prev => prev.map(s => {
           if (String(s.id) === String(payload.enquiryId) || String(s.studentId) === String(payload.studentId)) {
             return {
               ...s,
-              balance: Number(payload.outstandingBalance),
-              totalFees: Number(payload.totalCourseFeesDue || s.totalFees || 0)
+              balance: nextBal,
+              totalFees: Number(payload.totalCourseFeesDue || s.totalFees || 0),
+              feeCompleted: autoDone ? true : s.feeCompleted
             };
           }
           return s;
         }));
+        if (payload.studentId && autoDone) {
+          setEnrollments(prev => prev.map(en => {
+            if (String(en.studentId || '').toLowerCase() === String(payload.studentId || '').toLowerCase() &&
+                (!payload.course || String(en.course || '').toLowerCase() === String(payload.course || '').toLowerCase() || payload.isBulkPayment)) {
+              return { ...en, balance: 0, feeCompleted: true };
+            }
+            return en;
+          }));
+        }
         setEnquiries(prev => prev.map(e => {
           if (String(e.id) === String(payload.enquiryId)) {
-            return { ...e, balance: Number(payload.outstandingBalance) };
+            return { ...e, balance: nextBal };
           }
           return e;
         }));
       }
 
+      // Silently refresh students, enrollments & due fee alerts to reflect backend auto-sync
+      loadData(true);
+
       if (payload.outstandingBalance <= 0) {
-        addToast("Fee payment recorded successfully. Balance Settled / Nil.");
+        addToast("Fee payment recorded successfully. Balance Settled / Fee Completed ✓");
       } else {
         addToast(`Fee payment recorded. Outstanding balance: ₹${Number(payload.outstandingBalance).toLocaleString("en-IN")}`);
       }
@@ -521,6 +549,7 @@ export default function App() {
         setFees(freshFees || []);
       }
       addToast("Fee payment updated successfully.");
+      loadData(true);
       return updated;
     } catch (err) {
       addToast(err.message || "Failed to update payment.", true);
@@ -694,6 +723,7 @@ export default function App() {
           enquiries={enquiries}
           pendingAdmissions={pendingAdmissionsList}
           dueTodayFeesCount={dueTodayFeesCount}
+          dueFeeAlerts={dueFeeAlerts}
           onOpenEdit={(id) => setEditLeadId(id)}
           onOpenQuickSearch={() => setQuickSearchOpen(true)}
           onUpdateUser={(nextOrUpdater) => {
@@ -812,6 +842,7 @@ export default function App() {
             key={tab}
             onRetry={refreshDashboard}
           >
+          <div key={tab} className="lbsti-page-enter">
           {tab === 'dashboard' && (userRole === 'student' ? (
             <StudentPortalPage />
           ) : (
@@ -992,6 +1023,7 @@ export default function App() {
               }}
             />
           )}
+          </div>
           </SectionErrorBoundary>
         </div>
 

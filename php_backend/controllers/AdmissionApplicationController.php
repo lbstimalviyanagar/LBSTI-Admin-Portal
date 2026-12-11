@@ -248,7 +248,7 @@ function getAdminAdmissionDetail($pdo, $id) {
     getAdminAdmissionById($pdo, $id);
 }
 
-function approveAdminAdmission($pdo, $id, $user) {
+function approveAdminAdmission($pdo, $id, $user, $body = []) {
     date_default_timezone_set('Asia/Kolkata');
     ensureAdmissionApplicationsTable($pdo);
     require_once __DIR__ . '/../helpers/StudentIdentity.php';
@@ -258,6 +258,7 @@ function approveAdminAdmission($pdo, $id, $user) {
 
     $nowIst = date('Y-m-d H:i:s');
     $todayIst = date('Y-m-d');
+    $reviewer = $user['name'] ?? ($user['username'] ?? 'Admin');
 
     $pdo->beginTransaction();
     try {
@@ -282,85 +283,195 @@ function approveAdminAdmission($pdo, $id, $user) {
             return;
         }
 
+        $batchAssigned = false;
+        $initialPaymentRecorded = false;
+        $initialFeeAmount = isset($body['initialPaidAmount']) ? (float)$body['initialPaidAmount'] : 0.0;
+        $totalCourseFeesDue = isset($body['totalCourseFees']) ? (float)$body['totalCourseFees'] : 0.0;
+        $batchId = !empty($body['batchId']) ? (int)$body['batchId'] : null;
+        $facultyId = !empty($body['facultyId']) ? (int)$body['facultyId'] : null;
+        $batchTime = trim((string)($body['batchTime'] ?? ($app['preferred_batch_time'] ?? '')));
+        $newEnrRecordId = null;
+
         if (!empty($app['approved_student_id']) && !empty($app['approved_enrollment_id'])) {
             $newStuId = $app['approved_student_id'];
             $enrId = $app['approved_enrollment_id'];
         } else {
-            $newStuId = generateNextStudentId($pdo);
-            $enrId = generateNextEnrollmentId($pdo);
+            // Match existing student identity so repeat online applications do not duplicate student records
+            $identityMatches = findStudentIdentityMatches($pdo, $app['student_name'], $app['phone']);
+            $existingStudent = count($identityMatches) === 1 ? $identityMatches[0] : null;
+            $remarks = trim((string)($app['review_notes'] ?? ($body['review_notes'] ?? '')));
 
-            // Keep remarks strictly for staff review notes; store profile fields in dedicated columns
-            $remarks = trim((string)($app['review_notes'] ?? ''));
-            $altPhoneVal = trim((string)($app['alt_phone'] ?? ''));
-            $dobVal = trim((string)($app['dob'] ?? ''));
-            $genderVal = trim((string)($app['gender'] ?? ''));
-            $qualVal = trim((string)($app['qualification'] ?? ''));
-            $addressVal = trim((string)($app['address'] ?? ''));
-            $refVal = trim((string)($app['application_ref'] ?? ''));
+            if ($existingStudent) {
+                $newStuId = $existingStudent['student_id'];
+                $studentRecordId = (int)$existingStudent['id'];
+            } else {
+                $newStuId = generateNextStudentId($pdo);
+                $altPhoneVal = trim((string)($app['alt_phone'] ?? ''));
+                $dobVal = trim((string)($app['dob'] ?? ''));
+                $genderVal = trim((string)($app['gender'] ?? ''));
+                $qualVal = trim((string)($app['qualification'] ?? ''));
+                $addressVal = trim((string)($app['address'] ?? ''));
+                $refVal = trim((string)($app['application_ref'] ?? ''));
 
-            $sStmt = $pdo->prepare("
-                INSERT INTO students (
-                    student_id, name, guardian_name, phone, alt_phone, email,
-                    dob, gender, qualification, address, admission_ref,
-                    remarks, status, created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)
-            ");
-            $sStmt->execute([
-                $newStuId,
-                strtoupper(trim((string)$app['student_name'])),
-                strtoupper(trim((string)$app['guardian_name'])),
-                $app['phone'],
-                $altPhoneVal !== '' ? $altPhoneVal : null,
-                $app['email'] ?? '',
-                $dobVal !== '' ? $dobVal : null,
-                $genderVal !== '' ? $genderVal : null,
-                $qualVal !== '' ? $qualVal : null,
-                $addressVal !== '' ? $addressVal : null,
-                $refVal !== '' ? $refVal : null,
-                $remarks,
-                $nowIst,
-                $nowIst
-            ]);
-            $studentRecordId = (int)$pdo->lastInsertId();
+                $sStmt = $pdo->prepare("
+                    INSERT INTO students (
+                        student_id, name, guardian_name, phone, alt_phone, email,
+                        dob, gender, qualification, address, admission_ref,
+                        remarks, status, total_fees, balance, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?, ?)
+                ");
+                $initBal = max(0.0, $totalCourseFeesDue - max(0.0, $initialFeeAmount));
+                $sStmt->execute([
+                    $newStuId,
+                    strtoupper(trim((string)$app['student_name'])),
+                    strtoupper(trim((string)$app['guardian_name'])),
+                    $app['phone'],
+                    $altPhoneVal !== '' ? $altPhoneVal : null,
+                    $app['email'] ?? '',
+                    $dobVal !== '' ? $dobVal : null,
+                    $genderVal !== '' ? $genderVal : null,
+                    $qualVal !== '' ? $qualVal : null,
+                    $addressVal !== '' ? $addressVal : null,
+                    $refVal !== '' ? $refVal : null,
+                    $remarks,
+                    $totalCourseFeesDue,
+                    $initBal,
+                    $nowIst,
+                    $nowIst
+                ]);
+                $studentRecordId = (int)$pdo->lastInsertId();
 
-            // Register canonical identity key if helper is loaded
-            if (function_exists('normalizeStudentIdentityName') && function_exists('normalizeStudentIdentityPhone')) {
-                try {
-                    $cleanName = normalizeStudentIdentityName($app['student_name']);
-                    $cleanPhone = normalizeStudentIdentityPhone($app['phone']);
-                    if ($cleanName !== '' && $cleanPhone !== '') {
-                        $identityKey = hash('sha256', $cleanName . '||' . $cleanPhone);
-                        $pdo->prepare("
-                            INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
-                            VALUES (?, ?, ?)
-                        ")->execute([$identityKey, $studentRecordId, $newStuId]);
-                    }
-                } catch (Throwable $e) {}
-            }
-
-            $resolvedCourseId = null;
-            $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
-            if (file_exists($resolverPath)) {
-                try {
-                    require_once $resolverPath;
-                    if (function_exists('resolveCourseRecord')) {
-                        $resolvedCourse = resolveCourseRecord($pdo, $app['course'], null);
-                        if ($resolvedCourse && !empty($resolvedCourse['id'])) {
-                            $resolvedCourseId = (int)$resolvedCourse['id'];
+                if (function_exists('normalizeStudentIdentityName') && function_exists('normalizeStudentIdentityPhone')) {
+                    try {
+                        $cleanName = normalizeStudentIdentityName($app['student_name']);
+                        $cleanPhone = normalizeStudentIdentityPhone($app['phone']);
+                        if ($cleanName !== '' && $cleanPhone !== '') {
+                            $identityKey = hash('sha256', $cleanName . '||' . $cleanPhone);
+                            $pdo->prepare("
+                                INSERT IGNORE INTO student_identity_keys (identity_key, student_record_id, student_id)
+                                VALUES (?, ?, ?)
+                            ")->execute([$identityKey, $studentRecordId, $newStuId]);
                         }
-                    }
-                } catch (Throwable $e) {}
+                    } catch (Throwable $e) {}
+                }
             }
 
-            $eStmt = $pdo->prepare("
-                INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'Active', ?, ?)
+            // Check if this student already has an active enrollment in the same course
+            $dupEnrStmt = $pdo->prepare("
+                SELECT id, enrollment_id FROM enrollments
+                WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+                  AND LOWER(TRIM(course)) = LOWER(TRIM(?))
+                  AND LOWER(TRIM(COALESCE(status, 'Active'))) NOT IN ('dropped', 'archived')
+                LIMIT 1
             ");
-            $eStmt->execute([$enrId, $newStuId, $todayIst, $app['course'], $resolvedCourseId, $nowIst, $nowIst]);
+            $dupEnrStmt->execute([$newStuId, $app['course']]);
+            $existingCourseEnr = $dupEnrStmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($existingCourseEnr) {
+                $enrId = $existingCourseEnr['enrollment_id'];
+                $newEnrRecordId = (int)$existingCourseEnr['id'];
+            } else {
+                $enrId = generateNextEnrollmentId($pdo);
+                $resolvedCourseId = null;
+                $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+                if (file_exists($resolverPath)) {
+                    try {
+                        require_once $resolverPath;
+                        if (function_exists('resolveCourseRecord')) {
+                            $resolvedCourse = resolveCourseRecord($pdo, $app['course'], null);
+                            if ($resolvedCourse && !empty($resolvedCourse['id'])) {
+                                $resolvedCourseId = (int)$resolvedCourse['id'];
+                            }
+                        }
+                    } catch (Throwable $e) {}
+                }
+
+                $enrBal = max(0.0, $totalCourseFeesDue - max(0.0, $initialFeeAmount));
+                $eStmt = $pdo->prepare("
+                    INSERT INTO enrollments (enrollment_id, student_id, doa, course, course_id, status, fee_due, balance, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, 'Active', ?, ?, ?, ?)
+                ");
+                $eStmt->execute([$enrId, $newStuId, $todayIst, $app['course'], $resolvedCourseId, $totalCourseFeesDue, $enrBal, $nowIst, $nowIst]);
+                $newEnrRecordId = (int)$pdo->lastInsertId();
+            }
+
+            // Assign batch & schedule atomically inside approval if batchId, facultyId, or preferred batchTime was chosen
+            if ($newEnrRecordId && ($batchId || $facultyId || $batchTime !== '')) {
+                $resolverPath = __DIR__ . '/../helpers/EnrollmentBatchResolver.php';
+                if (file_exists($resolverPath)) {
+                    require_once $resolverPath;
+                    if (function_exists('syncEnrollmentToBatch')) {
+                        try {
+                            syncEnrollmentToBatch($pdo, [
+                                'enrollmentRecordId' => $newEnrRecordId,
+                                'course' => $app['course'],
+                                'facultyId' => $facultyId,
+                                'batchTime' => $batchTime,
+                                'batchId' => $batchId,
+                                'doa' => $todayIst,
+                                'forceUpdateBatchLink' => true
+                            ]);
+                            $batchAssigned = true;
+                        } catch (Throwable $e) {}
+                    }
+                }
+            }
+
+            // Optional initial fee payment recorded atomically
+            if ($initialFeeAmount > 0) {
+                require_once __DIR__ . '/FeeController.php';
+                ensureFeesTable($pdo);
+                $payMode = trim((string)($body['paymentMode'] ?? ($app['payment_mode'] ?? 'UPI')));
+                if (stripos($payMode, 'pay at campus') !== false || $payMode === '') $payMode = 'Cash';
+                $utrRef = trim((string)($body['utrNumber'] ?? ($app['utr_number'] ?? '')));
+                $outBal = max(0.0, $totalCourseFeesDue - $initialFeeAmount);
+                $rd = [
+                    "batch" => $app['course'],
+                    "course" => $app['course'],
+                    "isBulkPayment" => false,
+                    "studentId" => $newStuId,
+                    "enrollmentId" => $enrId,
+                    "transactionId" => $utrRef,
+                    "totalCourseFeesDue" => $totalCourseFeesDue,
+                    "netPaymentReceived" => $initialFeeAmount,
+                    "outstandingBalance" => $outBal,
+                    "isSettled" => $outBal <= 0,
+                    "items" => [
+                        "enrollmentFee" => [
+                            "cash" => strcasecmp($payMode, 'Cash') === 0 ? $initialFeeAmount : 0,
+                            "cheque" => strcasecmp($payMode, 'Cheque') === 0 ? $initialFeeAmount : 0,
+                            "online" => (strcasecmp($payMode, 'Cash') !== 0 && strcasecmp($payMode, 'Cheque') !== 0) ? $initialFeeAmount : 0
+                        ]
+                    ]
+                ];
+                $feeIns = $pdo->prepare("
+                    INSERT INTO fees
+                        (enquiry_id, student_id, student_name, course, enrollment_id, amount, balance, total_due, is_bulk, payment_date, mode, transaction_id, received_by, notes, receipt_details)
+                    VALUES
+                        (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+                ");
+                $feeIns->execute([
+                    $studentRecordId,
+                    $newStuId,
+                    strtoupper(trim((string)$app['student_name'])),
+                    $app['course'],
+                    $enrId,
+                    $initialFeeAmount,
+                    $outBal,
+                    $totalCourseFeesDue,
+                    $todayIst,
+                    $payMode,
+                    $utrRef !== '' ? $utrRef : null,
+                    $reviewer,
+                    "Initial fee via Online Admission (" . $app['application_ref'] . ")",
+                    json_encode($rd)
+                ]);
+                $initialPaymentRecorded = true;
+                syncEnrollmentFeeCompletionOnPayment($pdo, $newStuId, $app['course'], $enrId, false, $outBal, $totalCourseFeesDue, $initialFeeAmount, $reviewer);
+            }
         }
 
-        $reviewer = $user['name'] ?? ($user['username'] ?? 'Admin');
         $uStmt = $pdo->prepare("
             UPDATE admission_applications
             SET status = 'Approved',
@@ -388,6 +499,8 @@ function approveAdminAdmission($pdo, $id, $user) {
             "ok" => true,
             "studentId" => $newStuId,
             "enrollmentId" => $enrId,
+            "batchAssigned" => $batchAssigned,
+            "initialPaymentRecorded" => $initialPaymentRecorded,
             "application" => $updatedApp,
             "message" => "Approved and added to Students & Enrollments."
         ]);

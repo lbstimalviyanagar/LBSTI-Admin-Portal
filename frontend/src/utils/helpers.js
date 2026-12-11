@@ -567,3 +567,41 @@ export function getWhatsAppUrl(phone, text = "") {
   const query = text ? `?text=${encodeURIComponent(text)}` : "";
   return `https://wa.me/${normalized}${query}`;
 }
+
+export function buildFeeReceiptWhatsAppMessage({
+  studentName = "Student",
+  studentId = "",
+  course = "Course",
+  paidAmount = 0,
+  remainingBalance = 0,
+  receiptRef = "",
+  paymentMode = "",
+  paymentDate = "",
+  isReminderOnly = false
+} = {}) {
+  const cleanName = String(studentName || "Student").trim();
+  const cleanCourse = String(course || "Course").trim();
+  const paidNum = Number(paidAmount || 0);
+  const remNum = Math.max(0, Number(remainingBalance || 0));
+  const refLine = receiptRef ? `*Receipt / Ref:* ${receiptRef}\n` : "";
+  const idLine = studentId ? ` (${studentId})` : "";
+
+  if (isReminderOnly || (paidNum <= 0 && remNum > 0)) {
+    return `Hello *${cleanName}*${idLine},\n\n` +
+      `This is a polite fee reminder from *${ORG.fullName}, Malviya Nagar*.\n` +
+      `*Course:* ${cleanCourse}\n` +
+      `${refLine}` +
+      `*Pending Balance:* ₹${remNum.toLocaleString("en-IN")}\n\n` +
+      `Kindly submit the due fee at your convenience or share the UPI confirmation screenshot.\nThank you!`;
+  }
+
+  return `*FEE RECEIPT SUMMARY - ${ORG.name}*\n\n` +
+    `*Student Name:* ${cleanName}${idLine}\n` +
+    `*Course:* ${cleanCourse}\n` +
+    `*Paid Amount:* ₹${paidNum.toLocaleString("en-IN")}${paymentMode ? ` (${paymentMode})` : ""}\n` +
+    `*Remaining Balance:* ${remNum <= 0 ? "₹0 (Fee Completed ✓)" : `₹${remNum.toLocaleString("en-IN")}`}\n` +
+    `${paymentDate ? `*Payment Date:* ${paymentDate}\n` : ""}` +
+    `${refLine}\n` +
+    `Thank you for your payment!\n` +
+    `*${ORG.fullName}, Malviya Nagar*`;
+}
