@@ -39,18 +39,76 @@ jobs:
           mkdir -p deployment-bundle/api
           cp -a php_backend/. deployment-bundle/api/
 
+      - name: Resolve Reachable FTP Origin Host
+        id: ftp_host
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+        run: |
+          python3 - <<'PY'
+          import os, socket, ipaddress
+
+          raw = os.environ.get("FTP_SERVER", "").strip()
+          candidates = []
+          if raw:
+              candidates.append(raw)
+              try:
+                  ipaddress.ip_address(raw)
+              except ValueError:
+                  if not raw.startswith("ftp."):
+                      candidates.append(f"ftp.{raw}")
+                      parts = raw.split(".")
+                      if len(parts) > 2:
+                          candidates.append("ftp." + ".".join(parts[-2:]))
+          if "ftp.lbstimn.com" not in candidates:
+              candidates.append("ftp.lbstimn.com")
+
+          def probe_host_port21(host):
+              try:
+                  infos = socket.getaddrinfo(host, 21, socket.AF_INET, socket.SOCK_STREAM)
+              except Exception:
+                  return False, []
+              ips = sorted({info[4][0] for info in infos})
+              if not ips:
+                  return False, []
+              # Every resolved IPv4 must accept port 21 so Node/FTP doesn't hit a CDN proxy IP
+              for ip in ips:
+                  s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                  s.settimeout(4.0)
+                  try:
+                      s.connect((ip, 21))
+                  except Exception:
+                      s.close()
+                      return False, ips
+                  s.close()
+              return True, ips
+
+          chosen = raw or "ftp.lbstimn.com"
+          chosen_ip = ""
+          for idx, cand in enumerate(candidates, 1):
+              ok, ips = probe_host_port21(cand)
+              print(f"Probe candidate #{idx}: port 21 reachable={ok} (ipv4 count={len(ips)})")
+              if ok:
+                  chosen = cand
+                  chosen_ip = ips[0] if ips else ""
+                  break
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"server={chosen}\n")
+              fh.write(f"ipv4={chosen_ip or chosen}\n")
+          PY
+
       - name: Sync files via FTP to Hostinger
         id: ftp_deploy
         continue-on-error: true
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
-          server: ${{ secrets.FTP_SERVER }}
+          server: ${{ steps.ftp_host.outputs.server }}
           username: ${{ secrets.FTP_USERNAME }}
           password: ${{ secrets.FTP_PASSWORD }}
           local-dir: ./deployment-bundle/
           # Hostinger's FTP root is already public_html for this specific user, so we upload to the root of the FTP account:
           server-dir: ./
-          timeout: 180000
+          timeout: 60000
           exclude: |
             **/.git*
             **/.git*/**
@@ -63,7 +121,7 @@ jobs:
       - name: Fallback Sync via lftp (if FTP-Deploy-Action times out)
         if: steps.ftp_deploy.outcome != 'success'
         env:
-          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_HOST: ${{ steps.ftp_host.outputs.ipv4 }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
@@ -71,37 +129,42 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq lftp
 
+          SCRIPT_FILE="$(mktemp)"
+          chmod 600 "$SCRIPT_FILE"
           cleanup() {
-            rm -f ~/.netrc
+            rm -f "$SCRIPT_FILE"
           }
           trap cleanup EXIT
 
-          python3 - <<'PY'
-          import os, pathlib
-          netrc = pathlib.Path.home() / ".netrc"
-          host = os.environ["FTP_SERVER"].strip()
+          python3 - <<'PY' "$SCRIPT_FILE"
+          import os, sys
+
+          def q(val):
+              return '"' + str(val).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+          script_path = sys.argv[1]
+          host = os.environ["FTP_HOST"].strip()
           user = os.environ["FTP_USERNAME"]
           pw = os.environ["FTP_PASSWORD"]
-          netrc.write_text(f"machine {host}\nlogin {user}\npassword {pw}\n", encoding="utf-8")
-          netrc.chmod(0o600)
+
+          lines = [
+              "set cmd:fail-exit yes;",
+              'set dns:order "inet";',
+              "set ftp:passive-mode yes;",
+              "set ftp:ssl-allow yes;",
+              "set ftp:ssl-force no;",
+              "set ssl:verify-certificate no;",
+              "set net:timeout 30;",
+              "set net:max-retries 4;",
+              "set net:reconnect-interval-base 4;",
+              "set net:persist-retries 3;",
+              f"open {q(host)};",
+              f"user {q(user)} {q(pw)};",
+              "mirror -R --verbose --parallel=1 --no-perms --exclude '^\\.git' --exclude '^api/config\\.php$' --exclude '^api/uploads/' --exclude '^uploads/' --exclude '^\\.well-known/' ./deployment-bundle/ ./;",
+              "bye",
+          ]
+          with open(script_path, "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
           PY
 
-          lftp -e "
-            set cmd:fail-exit yes;
-            set ftp:passive-mode yes;
-            set ftp:ssl-allow yes;
-            set ssl:verify-certificate no;
-            set net:timeout 45;
-            set net:max-retries 4;
-            set net:reconnect-interval-base 5;
-            set net:persist-retries 3;
-            open \"$FTP_SERVER\";
-            mirror -R --verbose --parallel=2 --no-perms \
-              --exclude ^\.git \
-              --exclude ^api/config\.php$ \
-              --exclude ^api/uploads/ \
-              --exclude ^uploads/ \
-              --exclude ^\.well-known/ \
-              ./deployment-bundle/ ./;
-            bye
-          "
+          lftp -f "$SCRIPT_FILE"
