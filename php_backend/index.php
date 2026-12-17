@@ -263,7 +263,11 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     }
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
     $id = $parts[1] ?? null;
-    if ($method === 'GET' && ($id === null || $id === '')) {
+    if ($method === 'POST' && $id === 'upload-image') {
+        define('LBSTI_BLOG_UPLOAD_INCLUDED', true);
+        require_once __DIR__ . '/upload_blog_image.php';
+        processBlogImageUpload();
+    } elseif ($method === 'GET' && ($id === null || $id === '')) {
         getAdminBlogs($pdo);
     } elseif ($method === 'POST' && ($id === null || $id === '')) {
         createBlogPost($pdo, is_array($body) ? $body : [], $user);

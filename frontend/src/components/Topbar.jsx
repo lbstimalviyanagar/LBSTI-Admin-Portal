@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Icon from './Icons';
+import Modal from './Modal';
 import api from '../services/api';
 import { ORG, parseDate, dayDiff, sod, isPendingFU, getTelUrl, getWhatsAppUrl, initials, avColor } from '../utils/helpers';
 import { getTabBreadcrumb } from '../utils/navigation';
@@ -46,15 +47,18 @@ export default function Topbar({
   onToggleSidebar,
   onOpenQuickSearch,
   onUpdateUser,
+  onQuickAction,
   onToast,
   collapsed
 }) {
   const [bellOpen, setBellOpen] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [canNotify, setCanNotify] = useState(false);
   const [filterTab, setFilterTab] = useState('urgent'); // 'urgent' | 'admissions' | 'followups'
   const fileInputRef = useRef(null);
+  const quickMenuRef = useRef(null);
 
   const [dismissedIds, setDismissedIds] = useState(() => {
     try {
@@ -103,10 +107,14 @@ export default function Topbar({
       if (bellRef.current && !bellRef.current.contains(ev.target)) {
         setBellOpen(false);
       }
+      if (quickMenuRef.current && !quickMenuRef.current.contains(ev.target)) {
+        setQuickMenuOpen(false);
+      }
     }
     function handleKeyDown(ev) {
       if (ev.key === 'Escape') {
         setBellOpen(false);
+        setQuickMenuOpen(false);
         setProfileOpen(false);
       }
     }
@@ -315,6 +323,74 @@ export default function Topbar({
       </div>
 
       <div className="r">
+        {onQuickAction && String(user?.role || '').toLowerCase() !== 'student' && (
+          <div className="topbar-quick-add-wrap" ref={quickMenuRef}>
+            <button
+              type="button"
+              className="topbar-quick-add-btn"
+              aria-label="Quick create menu"
+              aria-expanded={quickMenuOpen}
+              title="Quick Create (Student, Batch, Payment, Blog)"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setBellOpen(false);
+                setQuickMenuOpen((prev) => !prev);
+              }}
+            >
+              <Icon name="plus" size={16} />
+              <span className="qa-label">Quick</span>
+            </button>
+
+            {quickMenuOpen && (
+              <div className="topbar-quick-add-menu" role="menu" aria-label="Quick create actions" onClick={(e) => e.stopPropagation()}>
+                {(isAdmin || hasMenuAccess(user, 'students')) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-quick-add-item"
+                    onClick={() => { setQuickMenuOpen(false); onQuickAction('student'); }}
+                  >
+                    <Icon name="userPlus" size={15} />
+                    <span>Add Student</span>
+                  </button>
+                )}
+                {(isAdmin || hasMenuAccess(user, 'batches')) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-quick-add-item"
+                    onClick={() => { setQuickMenuOpen(false); onQuickAction('batch'); }}
+                  >
+                    <Icon name="layers" size={15} />
+                    <span>New Batch</span>
+                  </button>
+                )}
+                {(isAdmin || hasMenuAccess(user, 'payments')) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-quick-add-item"
+                    onClick={() => { setQuickMenuOpen(false); onQuickAction('payment'); }}
+                  >
+                    <Icon name="receipt" size={15} />
+                    <span>Add Payment</span>
+                  </button>
+                )}
+                {(isAdmin || hasMenuAccess(user, 'blog-manager')) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-quick-add-item"
+                    onClick={() => { setQuickMenuOpen(false); onQuickAction('blog'); }}
+                  >
+                    <Icon name="document" size={15} />
+                    <span>New Blog</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {onOpenQuickSearch && (
           <button
             type="button"
@@ -804,28 +880,20 @@ export default function Topbar({
         </button>
       </div>
 
-      {profileOpen && (
-        <div
-          className="modal-backdrop"
-          style={{ zIndex: 1350 }}
-          onMouseDown={(e) => {
-            if (e.target.classList.contains('modal-backdrop')) setProfileOpen(false);
-          }}
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="My Profile"
-            style={{ maxWidth: '480px', width: 'calc(100vw - 24px)' }}
-          >
-            <div className="modal-head">
-              <h3>My Profile &amp; Account</h3>
-              <button type="button" className="close-btn" onClick={() => setProfileOpen(false)} aria-label="Close">
-                <Icon name="x" size={18} />
-              </button>
-            </div>
-            <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
+      <Modal
+        isOpen={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        maxWidth="480px"
+        zIndex={10010}
+        ariaLabel="My Profile"
+      >
+        <div className="modal-head">
+          <h3>My Profile &amp; Account</h3>
+          <button type="button" className="close-btn" onClick={() => setProfileOpen(false)} aria-label="Close">
+            <Icon name="x" size={18} />
+          </button>
+        </div>
+        <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                 {userAvatar ? (
                   <img
@@ -911,12 +979,10 @@ export default function Topbar({
                 </div>
               </div>
             </div>
-            <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn" onClick={() => setProfileOpen(false)}>Close</button>
-            </div>
-          </div>
+        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button type="button" className="btn" onClick={() => setProfileOpen(false)}>Close</button>
         </div>
-      )}
+      </Modal>
     </header>
   );
 }

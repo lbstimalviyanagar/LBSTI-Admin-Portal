@@ -1,0 +1,31 @@
+{
+  "name": "LBSTI Admin Portal",
+  "short_name": "LBSTI Admin",
+  "description": "Lal Bahadur Shastri Training Institute operations, students, batches, fees, attendance, and website blog portal.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a1a3a",
+  "theme_color": "#0a1a3a",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

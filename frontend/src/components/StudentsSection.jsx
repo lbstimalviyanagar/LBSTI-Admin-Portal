@@ -8,6 +8,7 @@ import { useResponsive } from "../hooks/useResponsive";
 import { SortableTh } from "./SortableHeader";
 import StudentFeeLedgerModal, { FeeCompleteConfirmDialog } from "./StudentFeeLedgerModal";
 import StudentMergeModal from "./StudentMergeModal";
+import Modal from "./Modal";
 import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 
@@ -65,8 +66,15 @@ function parseCsvRows(text) {
   return rows;
 }
 
-export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast, onRecordPayment }) {
+export default function StudentsSection({ students = [], enrollments = [], user, loading, onRefresh, onToast, onRecordPayment, quickAction = null, onConsumeQuickAction = null }) {
   const [tab, setTab] = useState("dashboard");
+
+  useEffect(() => {
+    if (quickAction?.type === "student") {
+      setTab("new_enrollment");
+      if (onConsumeQuickAction) onConsumeQuickAction();
+    }
+  }, [quickAction, onConsumeQuickAction]);
   const [studentCategoryFilter, setStudentCategoryFilter] = useState("all");
   const [summaryDateRange, setSummaryDateRange] = useState("month");
   const [summaryCustomFrom, setSummaryCustomFrom] = useState("");
@@ -1169,72 +1177,72 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       </div>
 
       {tab === "dashboard" && (
-        <div style={{display: "flex", flexDirection: "column", gap: "20px"}}>
-          <div className="stats">
+        <div style={{display: "flex", flexDirection: "column", gap: "14px"}}>
+          <div className="compact-kpi-strip" role="region" aria-label="Student KPI summary">
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => openStudentCategory("all")}
               title="Show all students in Students List"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="users" size={20} /></span>
-                <span className="stat-label">Total Students</span>
+              <div className="ck-meta">
+                <div className="ck-label">Total Students</div>
+                <div className="ck-val">{students.length}</div>
+                <div className="ck-sub">Student records</div>
               </div>
-              <div className="stat-val">{students.length}</div>
-              <div className="stat-sub">Student dimension records</div>
+              <span className="ck-ico"><Icon name="users" size={16} /></span>
             </button>
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => openEnrollmentsFiltered({ status: "All", dateFilter: summaryDateRange })}
               title="Show new enrollments in this date range"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="plus" size={20} /></span>
-                <span className="stat-label">New Enrollments</span>
+              <div className="ck-meta">
+                <div className="ck-label">New Enrollments</div>
+                <div className="ck-val">{summaryEnrollments.length}</div>
+                <div className="ck-sub">Selected period</div>
               </div>
-              <div className="stat-val">{summaryEnrollments.length}</div>
-              <div className="stat-sub">Admitted in selected period</div>
+              <span className="ck-ico" style={{ background: '#eff6ff', color: '#1d4ed8' }}><Icon name="plus" size={16} /></span>
             </button>
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => openStudentCategory("active")}
               title="Show all active students"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="userCheck" size={20} /></span>
-                <span className="stat-label">Active Enrollments</span>
+              <div className="ck-meta">
+                <div className="ck-label">Active</div>
+                <div className="ck-val" style={{ color: '#0f766e' }}>{activeStudentsCount}</div>
+                <div className="ck-sub">{allStatusCounts.active} active seats</div>
               </div>
-              <div className="stat-val">{activeStudentsCount}</div>
-              <div className="stat-sub">Active students ({allStatusCounts.active} active course seats)</div>
+              <span className="ck-ico" style={{ background: '#f0fdfa', color: '#0f766e' }}><Icon name="userCheck" size={16} /></span>
             </button>
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => openEnrollmentsFiltered({ status: "Dropped", dateFilter: "month" })}
               title="Show dropped enrollments for current month"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="userX" size={20} /></span>
-                <span className="stat-label">Dropped Enrollments</span>
+              <div className="ck-meta">
+                <div className="ck-label">Dropped (Mo)</div>
+                <div className="ck-val" style={{ color: '#c2410c' }}>{currentMonthStatusCounts.dropped}</div>
+                <div className="ck-sub">This month</div>
               </div>
-              <div className="stat-val">{currentMonthStatusCounts.dropped}</div>
-              <div className="stat-sub">Current month only</div>
+              <span className="ck-ico" style={{ background: '#fff7ed', color: '#c2410c' }}><Icon name="userX" size={16} /></span>
             </button>
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => openEnrollmentsFiltered({ status: "Completed", dateFilter: "month" })}
               title="Show completed course enrollments for current month"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="award" size={20} /></span>
-                <span className="stat-label">Completed Enrollments</span>
+              <div className="ck-meta">
+                <div className="ck-label">Completed (Mo)</div>
+                <div className="ck-val" style={{ color: '#15803d' }}>{currentMonthStatusCounts.completed}</div>
+                <div className="ck-sub">This month</div>
               </div>
-              <div className="stat-val">{currentMonthStatusCounts.completed}</div>
-              <div className="stat-sub">Current month only</div>
+              <span className="ck-ico" style={{ background: '#f0fdf4', color: '#15803d' }}><Icon name="award" size={16} /></span>
             </button>
           </div>
           
@@ -2951,24 +2959,24 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       )}
 
       {/* Smart CSV & Batch Import Validation Modal */}
-      {csvImportModal.open && (
-        <div
-          className="modal-backdrop"
-          style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px" }}
-          onClick={() => !csvImportModal.committing && setCsvImportModal(prev => ({ ...prev, open: false }))}
-        >
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: "820px", width: "100%", maxHeight: "88vh", display: "flex", flexDirection: "column", background: "#fff", borderRadius: "14px", overflow: "hidden" }}>
-            <div className="modal-head" style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)" }}>
-              <div>
-                <h3 style={{ margin: 0 }}>Batch &amp; Student CSV Import (Zero Duplication)</h3>
-                <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--muted)" }}>
-                  Matches existing students by REG (primary) &amp; Phone+Name (secondary), assigns permanent BATCH-XXX IDs, and validates before saving.
-                </p>
-              </div>
-              <button className="btn close-btn" type="button" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>×</button>
-            </div>
+      <Modal
+        isOpen={csvImportModal.open}
+        onClose={() => { if (!csvImportModal.committing) setCsvImportModal(prev => ({ ...prev, open: false })); }}
+        disableClose={csvImportModal.committing}
+        maxWidth="820px"
+        zIndex={10000}
+      >
+        <div className="modal-head" style={{ padding: "16px 20px", borderBottom: "1px solid var(--line)" }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Batch &amp; Student CSV Import (Zero Duplication)</h3>
+            <p style={{ margin: "4px 0 0", fontSize: "0.82rem", color: "var(--muted)" }}>
+              Matches existing students by REG (primary) &amp; Phone+Name (secondary), assigns permanent BATCH-XXX IDs, and validates before saving.
+            </p>
+          </div>
+          <button className="btn close-btn" type="button" disabled={csvImportModal.committing} onClick={() => setCsvImportModal(prev => ({ ...prev, open: false }))}>×</button>
+        </div>
 
-            <div className="modal-body" style={{ padding: "16px 20px", overflowY: "auto", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px" }}>
+        <div className="modal-body" style={{ padding: "16px 20px", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "14px" }}>
               <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
                 <input
                   type="file"
@@ -3134,9 +3142,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 {csvImportModal.committing ? "Importing Safely..." : "Confirm & Save Import"}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       <FeeCompleteConfirmDialog
         isOpen={feeConfirmTarget.open}

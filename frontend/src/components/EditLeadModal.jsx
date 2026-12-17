@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import Icon from './Icons';
+import Modal from './Modal';
 import {
   COURSES,
   BATCHES,
@@ -406,21 +407,16 @@ export default function EditLeadModal({
   };
 
   return (
-    <div
-      className="overlay"
-      id="editOverlay"
-      onMouseDown={(e) => {
-        if (e.target.id === "editOverlay") onClose();
-      }}
+    <Modal
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      backdropId="editOverlay"
+      maxWidth="1060px"
+      zIndex={9999}
+      ariaLabelledBy="mTitle"
     >
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mTitle"
-      >
-        {/* Header */}
-        <header>
+      {/* Header */}
+      <header>
           <div className="t">
             <h3 id="mTitle">{formData.name || "Edit lead"}</h3>
             <small>
@@ -1009,7 +1005,6 @@ export default function EditLeadModal({
             <span className="lbl">Delete lead</span>
           </button>
         </footer>
-      </div>
-    </div>
+    </Modal>
   );
 }

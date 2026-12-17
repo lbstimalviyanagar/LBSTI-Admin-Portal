@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import { getTimeLeft, formatDeadline } from '../utils/helpers';
 
 export default function TasksPage({ user, users = [], students = [], onToast }) {
@@ -26,6 +27,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
   const [searchQuery, setSearchQuery] = useState('');
   const [facultyFilter, setFacultyFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   
   // Role checks: Teachers, Faculty, and Admins have full access to assign tasks and view the modal
   const rawRole = String(user?.role || '');
@@ -738,80 +740,44 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
         </div>
       </div>
 
-      {/* Automated In-App Alert Banners */}
-      {overdueTasks.length > 0 && (
-        <div style={{
-          marginBottom: '1rem',
-          padding: '12px 16px',
-          background: '#fef2f2',
-          border: '1px solid #fecaca',
-          borderRadius: '8px',
-          color: '#991b1b',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ color: '#dc2626' }}><Icon name="alert" size={20} /></span>
-            <div>
-              <strong style={{ fontSize: '0.92rem' }}>Overdue Task Alert ({overdueTasks.length})</strong>
-              <div style={{ fontSize: '0.84rem', marginTop: '2px' }}>
-                {overdueTasks.slice(0, 3).map((o, idx) => (
-                  <span key={o.task.id}>
-                    {idx > 0 && ' | '}
-                    <strong>{o.task.title}</strong> ({o.timeLeft.text})
-                  </span>
-                ))}
-                {overdueTasks.length > 3 && ` and ${overdueTasks.length - 3} more`}
+      {/* Compact Deadline Alert Summary Strip */}
+      {(overdueTasks.length > 0 || approachingTasks.length > 0) && (
+        <div className="compact-kpi-strip" style={{ marginBottom: '12px' }}>
+          {overdueTasks.length > 0 && (
+            <button
+              type="button"
+              className="compact-kpi-chip"
+              onClick={() => setStatusFilter('Pending')}
+              style={{ borderColor: '#fecaca', background: '#fef2f2' }}
+            >
+              <div className="ck-meta">
+                <div className="ck-label" style={{ color: '#991b1b' }}>Overdue Tasks ({overdueTasks.length})</div>
+                <div className="ck-sub" style={{ color: '#b91c1c', fontWeight: 600 }}>
+                  {overdueTasks[0]?.task?.title} ({overdueTasks[0]?.timeLeft?.text})
+                  {overdueTasks.length > 1 ? ` +${overdueTasks.length - 1} more` : ''}
+                </div>
               </div>
+              <span className="ck-ico" style={{ background: '#fee2e2', color: '#dc2626' }}><Icon name="alert" size={16} /></span>
+            </button>
+          )}
+          {approachingTasks.length > 0 && (
+            <div className="compact-kpi-chip" style={{ borderColor: '#fde68a', background: '#fffbeb', cursor: 'default' }}>
+              <div className="ck-meta">
+                <div className="ck-label" style={{ color: '#92400e' }}>Due Soon ({approachingTasks.length})</div>
+                <div className="ck-sub" style={{ color: '#b45309', fontWeight: 600 }}>
+                  {approachingTasks[0]?.task?.title} ({approachingTasks[0]?.timeLeft?.text})
+                  {approachingTasks.length > 1 ? ` +${approachingTasks.length - 1} more` : ''}
+                </div>
+              </div>
+              <span className="ck-ico" style={{ background: '#fef3c7', color: '#d97706' }}><Icon name="calendar" size={16} /></span>
             </div>
-          </div>
-          <button className="btn sm danger" onClick={() => setStatusFilter('Pending')}>
-            View Overdue Tasks
-          </button>
+          )}
         </div>
       )}
 
-      {approachingTasks.length > 0 && (
-        <div style={{
-          marginBottom: '1rem',
-          padding: '12px 16px',
-          background: '#fffbeb',
-          border: '1px solid #fde68a',
-          borderRadius: '8px',
-          color: '#92400e',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '12px',
-          flexWrap: 'wrap'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ color: '#d97706' }}><Icon name="calendar" size={20} /></span>
-            <div>
-              <strong style={{ fontSize: '0.92rem' }}>Approaching Submission Deadlines ({approachingTasks.length})</strong>
-              <div style={{ fontSize: '0.84rem', marginTop: '2px' }}>
-                {approachingTasks.slice(0, 3).map((a, idx) => (
-                  <span key={a.task.id}>
-                    {idx > 0 && ' | '}
-                    <strong>{a.task.title}</strong> ({a.timeLeft.text})
-                  </span>
-                ))}
-                {approachingTasks.length > 3 && ` and ${approachingTasks.length - 3} more`}
-              </div>
-            </div>
-          </div>
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#b45309' }}>
-            Automated alerts active (In-App, Email, WhatsApp)
-          </span>
-        </div>
-      )}
-
-      {/* Dynamic Search & Filtering Toolbar */}
-      <div className="card" style={{ marginBottom: '1.5rem', padding: '14px 18px' }}>
-        <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+      {/* Dynamic Search & Collapsible Filter Toolbar */}
+      <div className="card" style={{ marginBottom: '12px', padding: '12px 14px' }}>
+        <div className="unified-toolbar" style={{ marginBottom: filtersOpen ? '10px' : 0 }}>
           {/* View Tab Toggle: All Tasks vs My Tasks */}
           <div style={{ display: 'flex', gap: '4px', background: '#f1f5f9', padding: '3px', borderRadius: '6px' }}>
             <button
@@ -828,17 +794,16 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
               onClick={() => setActiveTab('my_tasks')}
               style={{ padding: '4px 10px', fontSize: '0.82rem' }}
             >
-              My Assigned Tasks
+              My Tasks
             </button>
           </div>
 
-          {/* Search Bar */}
-          <div className="search" style={{ minWidth: 'min(220px, 100%)', flex: '1 1 240px' }}>
-            <span className="si"><Icon name="search" size={18} /></span>
+          <div className="search" style={{ flex: '1 1 200px' }}>
+            <span className="si"><Icon name="search" size={17} /></span>
             <input
               className="input"
               type="search"
-              placeholder="Search title, description, staff, student, date..."
+              placeholder="Search title, staff, student, date..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               autoComplete="off"
@@ -846,62 +811,65 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
             />
           </div>
 
-          {/* Assignee / Faculty Dropdown Filter */}
-          <div className="fl">
-            <select
-              className="select"
-              value={facultyFilter}
-              onChange={(e) => setFacultyFilter(e.target.value)}
-              aria-label="Filter by faculty or assignee"
-              title="Filter by faculty or assignee"
-              style={{ minWidth: '160px' }}
-            >
-              <option value="All">All Assignees</option>
-              {facultyOptions.map(f => (
-                <option key={f.id || f.name} value={f.name}>{f.name}</option>
-              ))}
-            </select>
-          </div>
+          <button
+            type="button"
+            className={`btn sm ${(filtersOpen || facultyFilter !== 'All' || statusFilter !== 'All') ? 'primary' : ''}`}
+            onClick={() => setFiltersOpen((prev) => !prev)}
+            aria-expanded={filtersOpen}
+          >
+            <Icon name="filter" size={15} />
+            <span>Filters{(facultyFilter !== 'All' || statusFilter !== 'All') ? ` (${(facultyFilter !== 'All' ? 1 : 0) + (statusFilter !== 'All' ? 1 : 0)})` : ''}</span>
+          </button>
 
-          {/* Status Filter */}
-          <div className="fl">
-            <select
-              className="select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              aria-label="Filter by status"
-              title="Filter by status"
-              style={{ minWidth: '130px' }}
-            >
-              <option value="All">All Statuses</option>
-              <option value="Pending">Pending</option>
-              <option value="In Progress">In Progress</option>
-              <option value="Submitted">Submitted</option>
-              <option value="Completed">Completed</option>
-            </select>
-          </div>
-
-          {/* Clear Filters Button */}
           {hasActiveFilters && (
             <button
-              className="btn"
+              className="btn sm"
               type="button"
               onClick={clearFilters}
               title="Clear all filters"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
-              <span className="ic"><Icon name="x" size={15} /></span>
-              Clear
+              <Icon name="x" size={14} /> Clear
             </button>
           )}
 
-          {/* Result Count */}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '0.86rem', color: 'var(--muted)', fontWeight: '600' }}>
-              {filteredTasks.length} {filteredTasks.length === 1 ? 'task' : 'tasks'} found
-            </span>
-          </div>
+          <span style={{ fontSize: '0.82rem', color: 'var(--muted)', fontWeight: 600 }}>
+            {filteredTasks.length} {filteredTasks.length === 1 ? 'task' : 'tasks'}
+          </span>
         </div>
+
+        {filtersOpen && (
+          <div className="collapsible-filters-panel" style={{ marginBottom: 0 }}>
+            <div className="fl">
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>Assignee</label>
+              <select
+                className="select"
+                value={facultyFilter}
+                onChange={(e) => setFacultyFilter(e.target.value)}
+                aria-label="Filter by faculty or assignee"
+              >
+                <option value="All">All Assignees</option>
+                {facultyOptions.map(f => (
+                  <option key={f.id || f.name} value={f.name}>{f.name}</option>
+                ))}
+              </select>
+            </div>
+            <div className="fl">
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>Status</label>
+              <select
+                className="select"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                aria-label="Filter by status"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Pending">Pending</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Completed">Completed</option>
+              </select>
+            </div>
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -967,9 +935,14 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
       )}
 
       {/* Task Assignment / Edit Modal */}
-      {isModalOpen && (
-        <div className="overlay" id="taskOverlay" onMouseDown={(e) => { if (e.target.id === 'taskOverlay') setIsModalOpen(false); }}>
-          <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: '540px', maxHeight: '92vh', display: 'flex', flexDirection: 'column' }}>
+      <Modal
+        isOpen={Boolean(isModalOpen)}
+        onClose={() => setIsModalOpen(false)}
+        backdropId="taskOverlay"
+        maxWidth="560px"
+        zIndex={9999}
+        ariaLabel={editingTask ? 'Edit Task' : 'Assign Task'}
+      >
             <header>
               <div className="t">
                 <h3>{editingTask ? 'Edit Task' : 'Assign Task'}</h3>
@@ -979,8 +952,8 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
               </button>
             </header>
 
-            <div className="modal-body" style={{ maxHeight: 'calc(92vh - 70px)', overflowY: 'auto' }}>
-              <form onSubmit={handleSubmit} style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div className="modal-body">
+              <form onSubmit={handleSubmit} style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                 {/* Title */}
                 <div className="fld">
                   <label htmlFor="task-title">Task Title <em>*</em></label>
@@ -1153,14 +1126,17 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
                 </div>
               </form>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Notifications & Alert History Modal */}
-      {isNotifModalOpen && (
-        <div className="overlay" id="notifOverlay" onMouseDown={(e) => { if (e.target.id === 'notifOverlay') setIsNotifModalOpen(false); }}>
-          <div className="modal" role="dialog" aria-modal="true" style={{ maxWidth: '650px', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+      <Modal
+        isOpen={Boolean(isNotifModalOpen)}
+        onClose={() => setIsNotifModalOpen(false)}
+        backdropId="notifOverlay"
+        maxWidth="650px"
+        zIndex={10000}
+        ariaLabel="Automated Deadline Alerts Log"
+      >
             <header>
               <div className="t">
                 <h3>Automated Deadline Alerts Log</h3>
@@ -1169,7 +1145,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
                 <span className="ic"><Icon name="x" size={18} /></span>
               </button>
             </header>
-            <div className="modal-body" style={{ maxHeight: 'calc(90vh - 70px)', overflowY: 'auto', padding: '1rem' }}>
+            <div className="modal-body" style={{ padding: '1rem' }}>
               <p style={{ margin: '0 0 1rem 0', fontSize: '0.86rem', color: '#64748b' }}>
                 Real-time delivery log of approaching deadline reminders and overdue notices dispatched via In-App alerts, Email, and WhatsApp Business API webhooks.
               </p>
@@ -1217,9 +1193,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

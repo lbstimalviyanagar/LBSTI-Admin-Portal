@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import api from '../services/api';
 
 const EVENT_TYPES = ['Event', 'Meeting', 'Class', 'Deadline', 'Holiday'];
@@ -277,21 +278,30 @@ export default function CalendarPage({ user, onToast }) {
         </div>
       </div>
 
-      <div className="calendar-stats">
-        <div className="card stat">
-          <div className="stat-top"><span className="stat-ico"><Icon name="calendar" size={20} /></span><span className="stat-label">Upcoming Items</span></div>
-          <div className="stat-val">{stats.upcoming}</div>
-          <div className="stat-sub">Scheduled from today onward</div>
+      <div className="compact-kpi-strip" role="region" aria-label="Calendar stats">
+        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+          <div className="ck-meta">
+            <div className="ck-label">Upcoming Items</div>
+            <div className="ck-val">{stats.upcoming}</div>
+            <div className="ck-sub">From today onward</div>
+          </div>
+          <span className="ck-ico"><Icon name="calendar" size={16} /></span>
         </div>
-        <div className="card stat">
-          <div className="stat-top"><span className="stat-ico" style={{ color: '#2563eb' }}><Icon name="clock" size={20} /></span><span className="stat-label">Today</span></div>
-          <div className="stat-val" style={{ color: '#2563eb' }}>{stats.today}</div>
-          <div className="stat-sub">{formatDate(today, { weekday: 'long', month: 'short', day: 'numeric' })}</div>
+        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+          <div className="ck-meta">
+            <div className="ck-label">Today</div>
+            <div className="ck-val" style={{ color: '#2563eb' }}>{stats.today}</div>
+            <div className="ck-sub">{formatDate(today, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+          </div>
+          <span className="ck-ico" style={{ background: '#eff6ff', color: '#2563eb' }}><Icon name="clock" size={16} /></span>
         </div>
-        <div className="card stat">
-          <div className="stat-top"><span className="stat-ico" style={{ color: '#7c3aed' }}><Icon name="bell" size={20} /></span><span className="stat-label">Recent Changes</span></div>
-          <div className="stat-val" style={{ color: '#7c3aed' }}>{stats.updates}</div>
-          <div className="stat-sub">Latest in-app event updates</div>
+        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+          <div className="ck-meta">
+            <div className="ck-label">Recent Updates</div>
+            <div className="ck-val" style={{ color: '#7c3aed' }}>{stats.updates}</div>
+            <div className="ck-sub">In-app event updates</div>
+          </div>
+          <span className="ck-ico" style={{ background: '#f5f3ff', color: '#7c3aed' }}><Icon name="bell" size={16} /></span>
         </div>
       </div>
 
@@ -430,11 +440,16 @@ export default function CalendarPage({ user, onToast }) {
         </aside>
       </div>
 
-      {showModal && isAdmin && (
-        <div className="modal-backdrop calendar-modal-backdrop" onClick={(event) => {
-          if (event.target === event.currentTarget && !saving) setShowModal(false);
-        }}>
-          <div className="modal calendar-modal" role="dialog" aria-modal="true" aria-labelledby="calendar-modal-title">
+      <Modal
+        isOpen={Boolean(showModal && isAdmin)}
+        onClose={() => { if (!saving) setShowModal(false); }}
+        disableClose={saving}
+        backdropClassName="calendar-modal-backdrop"
+        className="calendar-modal"
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabelledBy="calendar-modal-title"
+      >
             <div className="modal-head">
               <div>
                 <h3 id="calendar-modal-title">{formData.id ? 'Edit Calendar Item' : 'Add Calendar Item'}</h3>
@@ -485,9 +500,7 @@ export default function CalendarPage({ user, onToast }) {
                 <button type="submit" className="btn primary" disabled={saving}>{saving ? 'Saving…' : formData.id ? 'Save Changes' : 'Create Event'}</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

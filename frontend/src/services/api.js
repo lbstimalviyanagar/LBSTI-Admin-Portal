@@ -972,6 +972,25 @@ export const api = {
     return request(`/blogs/${id}`, {
       method: "DELETE"
     });
+  },
+  async uploadBlogImage(fileOrBlob, filename = "cover.png") {
+    const formData = new FormData();
+    formData.append("image", fileOrBlob, fileOrBlob?.name || filename);
+    try {
+      return await request("/blogs/upload-image", {
+        method: "POST",
+        body: formData
+      });
+    } catch (err) {
+      // Fallback directly to upload_blog_image.php if rewrite rule skips custom subpath
+      if (err?.code === 404) {
+        return request("/upload_blog_image.php", {
+          method: "POST",
+          body: formData
+        });
+      }
+      throw err;
+    }
   }
 };
 

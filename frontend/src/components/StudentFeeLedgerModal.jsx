@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Icon from './Icons';
+import Modal from './Modal';
 import api from '../services/api';
 import {
   FEE_ITEMS,
@@ -54,29 +55,22 @@ export function FeeCompleteConfirmDialog({
     if (isOpen) setNote('');
   }, [isOpen, studentId, enrollmentId, isReopen]);
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="modal-backdrop"
-      style={{ zIndex: 1300 }}
-      onMouseDown={(e) => {
-        if (e.target.classList.contains('modal-backdrop') && !busy) onCancel();
-      }}
+    <Modal
+      isOpen={Boolean(isOpen)}
+      onClose={onCancel}
+      disableClose={busy}
+      maxWidth="480px"
+      zIndex={10020}
+      role="alertdialog"
     >
-      <div
-        className="modal"
-        role="alertdialog"
-        aria-modal="true"
-        style={{ maxWidth: '480px', width: 'calc(100vw - 24px)' }}
-      >
-        <div className="modal-head">
-          <h3>{isReopen ? 'Reopen Fee Status' : 'Mark Fee as Completed'}</h3>
-          <button type="button" className="close-btn" onClick={onCancel} disabled={busy} aria-label="Close">
-            <Icon name="x" size={18} />
-          </button>
-        </div>
-        <div className="modal-body" style={{ display: 'grid', gap: '12px' }}>
+      <div className="modal-head">
+        <h3>{isReopen ? 'Reopen Fee Status' : 'Mark Fee as Completed'}</h3>
+        <button type="button" className="close-btn" onClick={onCancel} disabled={busy} aria-label="Close">
+          <Icon name="x" size={18} />
+        </button>
+      </div>
+      <div className="modal-body" style={{ display: 'grid', gap: '12px' }}>
           <div style={{
             padding: '10px 14px',
             borderRadius: '8px',
@@ -128,8 +122,7 @@ export function FeeCompleteConfirmDialog({
             {busy ? 'Saving...' : (isReopen ? 'Confirm Reopen Fee' : 'Confirm Fee Completed')}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -618,34 +611,20 @@ export default function StudentFeeLedgerModal({
 
   return (
     <>
-      <div
-        className="modal-backdrop"
-        style={{ zIndex: 1200 }}
-        onMouseDown={(e) => {
-          if (e.target.classList.contains('modal-backdrop')) onClose();
-        }}
+      <Modal
+        isOpen={Boolean(studentId)}
+        onClose={onClose}
+        maxWidth="1040px"
+        zIndex={10000}
+        ariaLabel="Student Fee Ledger"
       >
+        {/* Sticky Header & Quick Actions */}
         <div
-          className="modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Student Fee Ledger"
+          className="modal-head ledger-modal-head"
           style={{
-            maxWidth: '1040px',
-            width: 'calc(100vw - 24px)',
-            maxHeight: '92vh',
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden'
+            borderBottom: '1px solid var(--line)'
           }}
         >
-          {/* Sticky Header & Quick Actions */}
-          <div
-            className="modal-head ledger-modal-head"
-            style={{
-              borderBottom: '1px solid var(--line)'
-            }}
-          >
             <div className="ledger-head-left">
               <button type="button" className="btn sm" onClick={onClose} title="Back">
                 <span className="ic"><Icon name="chevL" size={16} /></span>
@@ -686,7 +665,7 @@ export default function StudentFeeLedgerModal({
           </div>
 
           {/* Scrollable Body */}
-          <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
+          <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
             {loading && !ledger ? (
               <div style={{ padding: '32px', textAlign: 'center', color: 'var(--muted)' }}>
                 Loading complete fee ledger &amp; profile...
@@ -1275,8 +1254,7 @@ export default function StudentFeeLedgerModal({
               </>
             )}
           </div>
-        </div>
-      </div>
+      </Modal>
 
       <FeeCompleteConfirmDialog
         isOpen={confirmState.open}

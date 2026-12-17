@@ -15,7 +15,9 @@ export default function PaymentsPage({
   onRefresh,
   onToast,
   paymentPrefill,
-  onClearPaymentPrefill
+  onClearPaymentPrefill,
+  quickAction,
+  onConsumeQuickAction
 }) {
   return (
     <PaymentsSection
@@ -33,6 +35,8 @@ export default function PaymentsPage({
       onToast={onToast}
       paymentPrefill={paymentPrefill}
       onClearPaymentPrefill={onClearPaymentPrefill}
+      quickAction={quickAction}
+      onConsumeQuickAction={onConsumeQuickAction}
     />
   );
 }

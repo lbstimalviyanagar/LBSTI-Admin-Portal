@@ -560,23 +560,25 @@ export default function StudentAttendancePage({ user, onToast }) {
 
       {/* TAB 1: Daily Attendance Sheet */}
       {activeTab === 'record' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '1rem' }}>
-            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem', borderLeft: '4px solid #2563eb' }}>
-              <span style={{ fontSize: '0.85rem', color: '#64748b' }}>Total Student Attendance</span>
-              <strong style={{ display: 'block', marginTop: '0.35rem', fontSize: '1.75rem', color: '#0f172a' }}>
-                {loading ? '—' : dayStats.total}
-              </strong>
-              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Active students in the current filters</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="compact-kpi-strip" role="region" aria-label="Daily student attendance summary">
+            <div className="compact-kpi-chip" style={{ borderColor: '#bfdbfe', cursor: 'default' }}>
+              <div className="ck-meta">
+                <div className="ck-label">Students in View</div>
+                <div className="ck-val">{loading ? '—' : dayStats.total}</div>
+                <div className="ck-sub">Active in selected filters</div>
+              </div>
+              <span className="ck-ico" style={{ background: '#eff6ff', color: '#2563eb' }}><Icon name="users" size={16} /></span>
             </div>
-            <div className="card section" style={{ margin: 0, padding: '1.1rem 1.25rem', borderLeft: '4px solid #16a34a' }}>
-              <span style={{ fontSize: '0.85rem', color: '#64748b' }}>Overall Attendance Percentage</span>
-              <strong style={{ display: 'block', marginTop: '0.35rem', fontSize: '1.75rem', color: '#0f172a' }}>
-                {loadingDayRecords ? '—' : `${dayStats.rate}%`}
-              </strong>
-              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                {dayStats.totalMarked ? `For ${attendanceDate}, based on marked attendance` : `No attendance marked for ${attendanceDate}`}
-              </span>
+            <div className="compact-kpi-chip" style={{ borderColor: '#bbf7d0', cursor: 'default' }}>
+              <div className="ck-meta">
+                <div className="ck-label">Attendance Rate</div>
+                <div className="ck-val" style={{ color: '#15803d' }}>{loadingDayRecords ? '—' : `${dayStats.rate}%`}</div>
+                <div className="ck-sub">
+                  {dayStats.totalMarked ? `Marked for ${attendanceDate}` : `No marks yet for ${attendanceDate}`}
+                </div>
+              </div>
+              <span className="ck-ico" style={{ background: '#f0fdf4', color: '#16a34a' }}><Icon name="check" size={16} /></span>
             </div>
           </div>
           

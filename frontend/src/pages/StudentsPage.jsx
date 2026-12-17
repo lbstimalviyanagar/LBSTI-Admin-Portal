@@ -9,7 +9,9 @@ export default function StudentsPage({
   loading,
   onRefresh,
   onToast,
-  onRecordPayment
+  onRecordPayment,
+  quickAction,
+  onConsumeQuickAction
 }) {
   return (
     <StudentsSection
@@ -20,6 +22,8 @@ export default function StudentsPage({
       onRefresh={onRefresh}
       onToast={onToast}
       onRecordPayment={onRecordPayment}
+      quickAction={quickAction}
+      onConsumeQuickAction={onConsumeQuickAction}
     />
   );
 }

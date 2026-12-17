@@ -264,90 +264,88 @@ export default function EnquiryDashboard({
 
   return (
     <section>
-      {/* Stat KPI Cards */}
-      <div className="stats">
+      {/* Compact 1-Row Stat KPI Strip */}
+      <div className="compact-kpi-strip" role="region" aria-label="Enquiry KPIs">
         {loading ? (
           Array(5).fill(0).map((_, i) => (
-            <div key={i} className="card skel" style={{ height: '128px' }} />
+            <div key={i} className="compact-kpi-chip skel" style={{ height: '72px' }} />
           ))
         ) : (
           <>
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => onDrillIntoTable({ dashboardCategory: 'all' })}
               title="Show all enquiries in the selected date range"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="users" size={20} /></span>
-                <span className="stat-label">Total enquiries</span>
+              <div className="ck-meta">
+                <div className="ck-label">Total Leads</div>
+                <div className="ck-val">{total}</div>
+                <div className="ck-sub">{totalSub}</div>
               </div>
-              <div className="stat-val">{total}</div>
-              <div className="stat-sub">{totalSub}</div>
+              <span className="ck-ico"><Icon name="users" size={16} /></span>
             </button>
 
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => onDrillIntoTable({ dashboardCategory: 'active' })}
               title="Show active enquiries"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="userCheck" size={20} /></span>
-                <span className="stat-label">Active Enquiries</span>
+              <div className="ck-meta">
+                <div className="ck-label">Active</div>
+                <div className="ck-val" style={{ color: '#1d4ed8' }}>{active}</div>
+                <div className="ck-sub">{openLeads.length ? 'Open leads' : 'No open leads'}</div>
               </div>
-              <div className="stat-val">{active}</div>
-              <div className="stat-sub">
-                {openLeads.length ? "Open leads" : "No open leads"}
-              </div>
+              <span className="ck-ico" style={{ background: '#eff6ff', color: '#1d4ed8' }}><Icon name="userCheck" size={16} /></span>
             </button>
 
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => onDrillIntoTable({ dashboardCategory: 'dropped' })}
               title="Show dropped enquiries"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="userX" size={20} /></span>
-                <span className="stat-label">Dropped Enquiries</span>
+              <div className="ck-meta">
+                <div className="ck-label">Dropped</div>
+                <div className="ck-val" style={{ color: '#c2410c' }}>{dropped}</div>
+                <div className="ck-sub">{total ? `${Math.round((dropped / total) * 100)}% of total` : 'No enquiries'}</div>
               </div>
-              <div className="stat-val">{dropped}</div>
-              <div className="stat-sub">
-                {total ? `${Math.round((dropped / total) * 100)}% of enquiries` : "No enquiries yet"}
-              </div>
+              <span className="ck-ico" style={{ background: '#fff7ed', color: '#c2410c' }}><Icon name="userX" size={16} /></span>
             </button>
 
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => onDrillIntoTable({ dashboardCategory: 'confirmed' })}
               title="Show confirmed enquiries"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="award" size={20} /></span>
-                <span className="stat-label">Confirmed Enquiries</span>
+              <div className="ck-meta">
+                <div className="ck-label">Confirmed</div>
+                <div className="ck-val" style={{ color: '#15803d' }}>{confirmed}</div>
+                <div className="ck-sub">
+                  {inCounseling} counseling{total ? ` · ${Math.round((confirmed / total) * 1000) / 10}%` : ''}
+                </div>
               </div>
-              <div className="stat-val">{confirmed}</div>
-              <div className="stat-sub">
-                {inCounseling} in counseling{total ? ` · ${Math.round((confirmed / total) * 1000) / 10}% conversion` : ""}
-              </div>
+              <span className="ck-ico" style={{ background: '#f0fdf4', color: '#15803d' }}><Icon name="award" size={16} /></span>
             </button>
 
             <button
-              className="card stat kpi-interactive"
+              className="compact-kpi-chip"
               type="button"
               onClick={() => onDrillIntoTable({ dashboardCategory: 'pending' })}
               title="Show enquiries with pending follow-ups"
             >
-              <div className="stat-top">
-                <span className="stat-ico"><Icon name="clock" size={20} /></span>
-                <span className="stat-label">Pending Enquiries</span>
+              <div className="ck-meta">
+                <div className="ck-label">Pending FU</div>
+                <div className="ck-val" style={{ color: overdue ? '#dc2626' : '#0f172a' }}>{pending.length}</div>
+                <div className="ck-sub">
+                  {overdue ? <span className="overdue">{overdue} overdue</span> : 'None overdue'}
+                </div>
               </div>
-              <div className="stat-val">{pending.length}</div>
-              <div className="stat-sub">
-                {overdue ? <span className="overdue">{overdue} overdue</span> : "None overdue"}
-              </div>
+              <span className="ck-ico" style={{ background: overdue ? '#fef2f2' : '#f1f5f9', color: overdue ? '#dc2626' : '#1e3a8a' }}>
+                <Icon name="clock" size={16} />
+              </span>
             </button>
           </>
         )}

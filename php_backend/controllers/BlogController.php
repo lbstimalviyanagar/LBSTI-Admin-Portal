@@ -39,6 +39,21 @@ function ensureBlogPostsTable($pdo) {
         $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `cover_svg` MEDIUMTEXT DEFAULT NULL AFTER `cover_image_url`");
     }
 
+    $colAlt = $pdo->query("SHOW COLUMNS FROM `blog_posts` LIKE 'cover_alt'");
+    if (!$colAlt->fetch(PDO::FETCH_ASSOC)) {
+        $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `cover_alt` VARCHAR(255) DEFAULT NULL AFTER `cover_svg`");
+    }
+
+    $colLayout = $pdo->query("SHOW COLUMNS FROM `blog_posts` LIKE 'layout_type'");
+    if (!$colLayout->fetch(PDO::FETCH_ASSOC)) {
+        $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `layout_type` VARCHAR(50) NOT NULL DEFAULT 'standard' AFTER `cover_alt`");
+    }
+
+    $colTheme = $pdo->query("SHOW COLUMNS FROM `blog_posts` LIKE 'theme_preset'");
+    if (!$colTheme->fetch(PDO::FETCH_ASSOC)) {
+        $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `theme_preset` VARCHAR(50) NOT NULL DEFAULT 'lbsti-navy' AFTER `layout_type`");
+    }
+
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS `blog_seed_sync` (
             `seed_key` VARCHAR(100) NOT NULL,
@@ -424,6 +439,24 @@ function normalizeBlogPublishedAt($rawValue) {
     return date('Y-m-d H:i:s', $ts);
 }
 
+function normalizeBlogLayout($val) {
+    $raw = strtolower(trim((string)$val));
+    $allowed = ['standard', 'guide-sidebar', 'comparison-wide', 'tutorial-steps'];
+    return in_array($raw, $allowed, true) ? $raw : 'standard';
+}
+
+function normalizeBlogTheme($val) {
+    $raw = strtolower(trim((string)$val));
+    $allowed = ['lbsti-navy', 'emerald-career', 'indigo-tech', 'amber-accounting'];
+    return in_array($raw, $allowed, true) ? $raw : 'lbsti-navy';
+}
+
+function normalizeCoverAlt($val) {
+    $raw = trim((string)$val);
+    if ($raw === '') return '';
+    return function_exists('mb_substr') ? mb_substr($raw, 0, 255) : substr($raw, 0, 255);
+}
+
 function formatXmlDate($rawDate, $format = 'Y-m-d') {
     $raw = trim((string)$rawDate);
     if ($raw === '') {
@@ -449,7 +482,7 @@ function getPublicBlogs($pdo) {
         }
 
         $stmt = $pdo->prepare("
-            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
+            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at, created_at, updated_at
             FROM `blog_posts`
             {$where}
             ORDER BY COALESCE(published_at, created_at) DESC, id DESC
@@ -496,7 +529,7 @@ function getPublicBlogDetail($pdo, $identifier) {
 
         if (ctype_digit($ident)) {
             $stmt = $pdo->prepare("
-                SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
+                SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at, created_at, updated_at
                 FROM `blog_posts`
                 WHERE (id = ? OR slug = ?) AND status = 'Published' AND (published_at IS NULL OR published_at <= ?)
                 LIMIT 1
@@ -505,7 +538,7 @@ function getPublicBlogDetail($pdo, $identifier) {
         } else {
             $canonicalAlias = $slugAliases[$ident] ?? $ident;
             $stmt = $pdo->prepare("
-                SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
+                SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at, created_at, updated_at
                 FROM `blog_posts`
                 WHERE (slug = ? OR slug = ?) AND status = 'Published' AND (published_at IS NULL OR published_at <= ?)
                 ORDER BY CASE WHEN slug = ? THEN 0 ELSE 1 END
@@ -688,7 +721,7 @@ function getAdminBlogs($pdo) {
     ensureBlogPostsTable($pdo);
     try {
         $stmt = $pdo->query("
-            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at, created_at, updated_at
+            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at, created_at, updated_at
             FROM `blog_posts`
             ORDER BY updated_at DESC, id DESC
         ");
@@ -740,6 +773,9 @@ function createBlogPost($pdo, $body, $user = null) {
     $category = trim((string)($body['category'] ?? 'Career Guide')) ?: 'Career Guide';
     $coverImageUrl = trim((string)($body['cover_image_url'] ?? $body['coverImageUrl'] ?? ''));
     $coverSvg = trim((string)($body['cover_svg'] ?? $body['coverSvg'] ?? ''));
+    $coverAlt = normalizeCoverAlt($body['cover_alt'] ?? $body['coverAlt'] ?? '');
+    $layoutType = normalizeBlogLayout($body['layout_type'] ?? $body['layoutType'] ?? 'standard');
+    $themePreset = normalizeBlogTheme($body['theme_preset'] ?? $body['themePreset'] ?? 'lbsti-navy');
     $defaultAuthor = !empty($user['name']) ? trim((string)$user['name']) : 'LBSTI Academic Team';
     $authorName = trim((string)($body['author_name'] ?? $body['authorName'] ?? '')) ?: $defaultAuthor;
     $tags = trim((string)($body['tags'] ?? ''));
@@ -753,8 +789,8 @@ function createBlogPost($pdo, $body, $user = null) {
     try {
         $stmt = $pdo->prepare("
             INSERT INTO `blog_posts`
-            (slug, title, excerpt, content, category, cover_image_url, cover_svg, author_name, tags, status, published_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
             $slug,
@@ -764,6 +800,9 @@ function createBlogPost($pdo, $body, $user = null) {
             $category,
             $coverImageUrl !== '' ? $coverImageUrl : null,
             $coverSvg !== '' ? $coverSvg : null,
+            $coverAlt !== '' ? $coverAlt : null,
+            $layoutType,
+            $themePreset,
             $authorName,
             $tags !== '' ? $tags : null,
             $status,
@@ -861,6 +900,24 @@ function updateBlogPost($pdo, $id, $body, $user = null) {
         $coverSvg = trim((string)($body['cover_svg'] ?? $body['coverSvg'] ?? ''));
         $fields[] = "cover_svg = ?";
         $params[] = $coverSvg !== '' ? $coverSvg : null;
+    }
+
+    if (array_key_exists('cover_alt', $body) || array_key_exists('coverAlt', $body)) {
+        $coverAlt = normalizeCoverAlt($body['cover_alt'] ?? $body['coverAlt'] ?? '');
+        $fields[] = "cover_alt = ?";
+        $params[] = $coverAlt !== '' ? $coverAlt : null;
+    }
+
+    if (array_key_exists('layout_type', $body) || array_key_exists('layoutType', $body)) {
+        $layoutType = normalizeBlogLayout($body['layout_type'] ?? $body['layoutType'] ?? 'standard');
+        $fields[] = "layout_type = ?";
+        $params[] = $layoutType;
+    }
+
+    if (array_key_exists('theme_preset', $body) || array_key_exists('themePreset', $body)) {
+        $themePreset = normalizeBlogTheme($body['theme_preset'] ?? $body['themePreset'] ?? 'lbsti-navy');
+        $fields[] = "theme_preset = ?";
+        $params[] = $themePreset;
     }
 
     if (array_key_exists('author_name', $body) || array_key_exists('authorName', $body)) {

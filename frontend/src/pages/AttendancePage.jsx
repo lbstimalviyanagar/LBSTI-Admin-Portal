@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import StaffMonthlyReportPanel from '../components/StaffMonthlyReportPanel';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from '../components/SortableHeader';
 import { parseSortableDate } from '../utils/tableSort';
@@ -1384,33 +1385,14 @@ export default function AttendancePage({ user, users = [], onToast }) {
       {/* ============================================================ */}
       {/* MODAL 1: Add Missing Staff Attendance (Admin Only)          */}
       {/* ============================================================ */}
-      {showAddModal && (
-        <div
-          className="modal-backdrop"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1050,
-            padding: '16px'
-          }}
-          onClick={(e) => { if (e.target === e.currentTarget) setShowAddModal(false); }}
-        >
-          <div
-            className="modal"
-            style={{
-              background: '#fff',
-              borderRadius: '12px',
-              maxWidth: '540px',
-              width: '100%',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showAddModal)}
+        onClose={() => { if (!savingAdd) setShowAddModal(false); }}
+        disableClose={savingAdd}
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabel="Add Staff Attendance"
+      >
             <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.15rem' }}>Add Staff Attendance</h3>
@@ -1568,16 +1550,18 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {showAssignLeaveModal && isAdmin && (
-        <div
-          className="modal-backdrop staff-attendance-modal-backdrop"
-          onClick={(e) => { if (e.target === e.currentTarget && !assigningLeave) setShowAssignLeaveModal(false); }}
-        >
-          <div className="modal staff-attendance-modal">
+      <Modal
+        isOpen={Boolean(showAssignLeaveModal && isAdmin)}
+        onClose={() => { if (!assigningLeave) setShowAssignLeaveModal(false); }}
+        disableClose={assigningLeave}
+        backdropClassName="staff-attendance-modal-backdrop"
+        className="staff-attendance-modal"
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabel="Assign Staff Leave"
+      >
             <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.15rem' }}>Assign Staff Leave</h3>
@@ -1692,35 +1676,16 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {showLeaveModal && !isAdmin && (
-        <div
-          className="modal-backdrop"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1050,
-            padding: '16px'
-          }}
-          onClick={(e) => { if (e.target === e.currentTarget && !savingLeave) setShowLeaveModal(false); }}
-        >
-          <div
-            className="modal"
-            style={{
-              background: '#fff',
-              borderRadius: '12px',
-              maxWidth: '500px',
-              width: '100%',
-              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showLeaveModal && !isAdmin)}
+        onClose={() => { if (!savingLeave) setShowLeaveModal(false); }}
+        disableClose={savingLeave}
+        maxWidth="500px"
+        zIndex={9999}
+        ariaLabel="Request Leave"
+      >
             <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.15rem' }}>Request Leave</h3>
@@ -1822,40 +1787,21 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* ============================================================ */}
       {/* MODAL 2: Edit Staff Attendance (Admin Only)                 */}
       {/* ============================================================ */}
-      {showEditModal && editingRecord && (
-        <div
-          className="modal-backdrop"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1050,
-            padding: '16px'
-          }}
-          onClick={(e) => { if (e.target === e.currentTarget) setShowEditModal(false); }}
-        >
-          <div
-            className="modal"
-            style={{
-              background: '#fff',
-              borderRadius: '12px',
-              maxWidth: '560px',
-              width: '100%',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showEditModal && editingRecord)}
+        onClose={() => { if (!savingEdit) setShowEditModal(false); }}
+        disableClose={savingEdit}
+        maxWidth="560px"
+        zIndex={9999}
+        ariaLabel="Edit Attendance Record"
+      >
+            {editingRecord && (
+              <>
             <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.15rem' }}>Edit Attendance Record</h3>
@@ -2024,42 +1970,21 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+              </>
+            )}
+      </Modal>
 
       {/* ============================================================ */}
       {/* MODAL 3: Audit Log Viewer (Admin Only)                      */}
       {/* ============================================================ */}
-      {showAuditModal && (
-        <div
-          className="modal-backdrop"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1050,
-            padding: '16px'
-          }}
-          onClick={(e) => { if (e.target === e.currentTarget) setShowAuditModal(false); }}
-        >
-          <div
-            className="modal staff-attendance-audit-modal"
-            style={{
-              background: '#fff',
-              borderRadius: '12px',
-              maxWidth: '840px',
-              width: '100%',
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)',
-              display: 'flex',
-              flexDirection: 'column'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showAuditModal)}
+        onClose={() => setShowAuditModal(false)}
+        className="staff-attendance-audit-modal"
+        maxWidth="840px"
+        zIndex={10000}
+        ariaLabel="Staff Attendance Audit Log"
+      >
             <div className="modal-head" style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '1.2rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2134,7 +2059,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
             </div>
 
             {/* Audit Log Content List */}
-            <div style={{ padding: '16px 20px', overflowY: 'auto', flex: 1 }}>
+            <div className="modal-body" style={{ padding: '16px 20px', overflowY: 'auto', flex: 1 }}>
               {loadingAudit ? (
                 <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--muted)' }}>
                   Loading audit trail...
@@ -2305,9 +2230,7 @@ export default function AttendancePage({ user, users = [], onToast }) {
                 Close Audit Log
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

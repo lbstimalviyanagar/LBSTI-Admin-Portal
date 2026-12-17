@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import { fmtDay, fmtShort } from '../utils/helpers';
 
 const PLATFORMS = [
@@ -580,15 +581,18 @@ export default function SocialPlannerPage({ user, onToast }) {
       )}
 
       {/* Modal: Add / Edit Post */}
-      {showModal && (
-        <div className="modal-backdrop" onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
-            <div className="modal-head">
-              <h3>{formData.id ? 'Edit Social Post' : 'Schedule New Social Post'}</h3>
-              <button className="btn close-btn" onClick={() => setShowModal(false)}>×</button>
-            </div>
-            <form onSubmit={handleSavePost}>
-              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+      <Modal
+        isOpen={showModal}
+        onClose={() => setShowModal(false)}
+        maxWidth="580px"
+        zIndex={9999}
+      >
+        <div className="modal-head">
+          <h3>{formData.id ? 'Edit Social Post' : 'Schedule New Social Post'}</h3>
+          <button className="btn close-btn" type="button" onClick={() => setShowModal(false)}>×</button>
+        </div>
+        <form onSubmit={handleSavePost}>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 <div>
                   <label className="label">Campaign / Post Title *</label>
                   <input
@@ -690,9 +694,7 @@ export default function SocialPlannerPage({ user, onToast }) {
                 <button type="submit" className="btn primary">Save Post</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

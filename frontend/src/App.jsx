@@ -86,6 +86,7 @@ export default function App() {
   const [paymentPrefill, setPaymentPrefill] = useState(null);
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
   const [quickLedgerTarget, setQuickLedgerTarget] = useState(null);
+  const [quickAction, setQuickAction] = useState(null);
 
   // Modals & Dialogs (declared before keyboard/effect hooks to avoid TDZ errors)
   const [editLeadId, setEditLeadId] = useState(null);
@@ -262,9 +263,31 @@ export default function App() {
   });
 
   const dataLoadedRef = useRef(false);
+  const loadedDomainsRef = useRef(new Set());
+  const inflightDomainsRef = useRef(new Map());
 
-  // Fetch initial data
-  const loadData = useCallback(async (silent = false) => {
+  const getDomainsForTab = useCallback((targetTab) => {
+    const t = String(targetTab || 'dashboard');
+    if (t === 'dashboard') return ['enquiries', 'fees', 'students', 'users', 'admissions', 'tasks', 'feeDues'];
+    if (t === 'new' || t === 'table') return ['enquiries', 'admissions', 'feeDues'];
+    if (t === 'online-admissions') return ['admissions'];
+    if (t === 'payments') return ['fees', 'students', 'enquiries', 'feeDues'];
+    if (t === 'students') return ['students', 'feeDues'];
+    if (t === 'batches') return ['students', 'enquiries', 'users'];
+    if (t === 'expenses') return ['fees'];
+    if (t === 'tasks') return ['users', 'students', 'tasks'];
+    if (t === 'attendance' || t === 'users') return ['users'];
+    // blog-manager, social-planner, course-content, calendar, student-attendance manage their own endpoints
+    return ['admissions', 'feeDues'];
+  }, []);
+
+  // Lazy domain loader (supports per-tab on-demand fetching and full Refresh)
+  const loadData = useCallback(async (silent = false, options = {}) => {
+    const {
+      domains = null,
+      force = domains === null
+    } = options;
+
     if (userRole === 'student') {
       dataLoadedRef.current = true;
       setEnquiries([]);
@@ -276,23 +299,49 @@ export default function App() {
       setFeeLoadError('');
       return;
     }
+
+    const allDomains = ['enquiries', 'fees', 'students', 'users', 'admissions', 'tasks', 'feeDues'];
+    const targetDomains = Array.isArray(domains) && domains.length ? domains : allDomains;
+    const pendingDomains = targetDomains.filter((d) => force || !loadedDomainsRef.current.has(d));
+
+    if (pendingDomains.length === 0) {
+      dataLoadedRef.current = true;
+      return;
+    }
+
     const cachedStudents = getCachedRef('students');
     const cachedEnrollments = getCachedRef('enrollments');
-    if (cachedStudents?.data?.length) setStudents(cachedStudents.data);
-    if (cachedEnrollments?.data?.length) setEnrollments(cachedEnrollments.data);
+    if (cachedStudents?.data?.length) setStudents(prev => (prev.length ? prev : cachedStudents.data));
+    if (cachedEnrollments?.data?.length) setEnrollments(prev => (prev.length ? prev : cachedEnrollments.data));
 
     const hasCachedRef = !!(cachedStudents?.data?.length || cachedEnrollments?.data?.length);
-    if (!silent && !hasCachedRef) setLoading(true);
+    if (!silent && !(hasCachedRef && pendingDomains.length === 1 && pendingDomains[0] === 'students')) {
+      setLoading(true);
+    }
     setLoadError('');
     setFeeLoadError('');
+
     try {
-      const fetchResult = async (fetcher) => {
-        try {
-          return { data: await fetcher(), error: null };
-        } catch (error) {
-          return { data: [], error };
+      const fetchResult = async (key, fetcher) => {
+        if (!force && inflightDomainsRef.current.has(key)) {
+          return inflightDomainsRef.current.get(key);
         }
+        const promise = (async () => {
+          try {
+            const data = await fetcher();
+            loadedDomainsRef.current.add(key);
+            return { data, error: null };
+          } catch (error) {
+            return { data: key === 'feeDues' ? null : [], error };
+          } finally {
+            inflightDomainsRef.current.delete(key);
+          }
+        })();
+        inflightDomainsRef.current.set(key, promise);
+        return promise;
       };
+
+      const want = (name) => pendingDomains.includes(name);
       const isAdminUser = userRole === 'admin';
       const canEnquiries = isAdminUser || hasMenuAccess(user, 'enquiries');
       const canPayments = isAdminUser || hasMenuAccess(user, 'payments');
@@ -301,65 +350,79 @@ export default function App() {
       const canTasks = isAdminUser || hasMenuAccess(user, 'tasks');
 
       const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult, feeDueResult] = await Promise.all([
-        canEnquiries ? fetchResult(() => api.getEnquiries()) : Promise.resolve({ data: [], error: null }),
-        canPayments ? fetchResult(() => api.getFees()) : Promise.resolve({ data: [], error: null }),
-        canStudents ? fetchResult(() => api.getStudents()) : Promise.resolve({ data: [], error: null }),
-        canStudents ? fetchResult(() => api.getEnrollments()) : Promise.resolve({ data: [], error: null }),
-        isAdminUser ? fetchResult(() => api.getUsers()) : Promise.resolve({ data: [], error: null }),
-        canAdm ? fetchResult(() => api.getOnlineAdmissions('Pending Approval')) : Promise.resolve({ data: [], error: null }),
-        canTasks ? fetchResult(() => api.getTasks()) : Promise.resolve({ data: [], error: null }),
-        canPayments ? fetchResult(() => api.getDailyDueFeeReminders()) : Promise.resolve({ data: null, error: null })
+        (want('enquiries') && canEnquiries) ? fetchResult('enquiries', () => api.getEnquiries()) : Promise.resolve(null),
+        (want('fees') && canPayments) ? fetchResult('fees', () => api.getFees()) : Promise.resolve(null),
+        (want('students') && canStudents) ? fetchResult('students', () => api.getStudents()) : Promise.resolve(null),
+        (want('students') && canStudents) ? fetchResult('enrollments', () => api.getEnrollments()) : Promise.resolve(null),
+        (want('users') && isAdminUser) ? fetchResult('users', () => api.getUsers()) : Promise.resolve(null),
+        (want('admissions') && canAdm) ? fetchResult('admissions', () => api.getOnlineAdmissions('Pending Approval')) : Promise.resolve(null),
+        (want('tasks') && canTasks) ? fetchResult('tasks', () => api.getTasks()) : Promise.resolve(null),
+        (want('feeDues') && canPayments) ? fetchResult('feeDues', () => api.getDailyDueFeeReminders()) : Promise.resolve(null)
       ]);
-      const results = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult];
 
-      if (results.some(result => result.error?.code === 401)) {
+      const coreResults = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult].filter(Boolean);
+      if (coreResults.some(result => result.error?.code === 401)) {
         logout();
         return;
       }
 
-      setEnquiries(enquiryResult.data);
-      setFees(feeResult.data);
-      setFeeLoadError(feeResult.error && feeResult.error.code !== 403 ? feeResult.error.message || "Couldn't load payment records." : '');
-      setStudents(studentResult.data);
-      setEnrollments(enrollmentResult.data);
-      if (Array.isArray(studentResult.data) && studentResult.data.length > 0) setCachedRef('students', studentResult.data);
-      if (Array.isArray(enrollmentResult.data) && enrollmentResult.data.length > 0) setCachedRef('enrollments', enrollmentResult.data);
-      setUsersList(usersResult.data);
-      const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
-      setPendingAdmissionsList(admList);
-      setPendingAdmissionsCount(admList.length);
-      const dueTodayList = Array.isArray(feeDueResult?.data?.dueToday) ? feeDueResult.data.dueToday : [];
-      const overdueList = Array.isArray(feeDueResult?.data?.overdue) ? feeDueResult.data.overdue : [];
-      const instAlertList = Array.isArray(feeDueResult?.data?.installmentAlerts) ? feeDueResult.data.installmentAlerts : [];
-      const combinedDueAlerts = [...instAlertList, ...dueTodayList, ...overdueList].filter((item, idx, arr) => {
-        if (!item) return false;
-        const k = `${item.sourceType || 'enr'}-${item.installmentId || item.enrollmentId || item.studentId}-${item.dueDate || ''}`;
-        return arr.findIndex(x => `${x?.sourceType || 'enr'}-${x?.installmentId || x?.enrollmentId || x?.studentId}-${x?.dueDate || ''}` === k) === idx;
-      });
-      setDueFeeAlerts(combinedDueAlerts);
-      setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
+      if (enquiryResult) setEnquiries(enquiryResult.data);
+      if (feeResult) {
+        setFees(feeResult.data);
+        setFeeLoadError(feeResult.error && feeResult.error.code !== 403 ? feeResult.error.message || "Couldn't load payment records." : '');
+      }
+      if (studentResult) {
+        setStudents(studentResult.data);
+        if (Array.isArray(studentResult.data) && studentResult.data.length > 0) setCachedRef('students', studentResult.data);
+      }
+      if (enrollmentResult) {
+        setEnrollments(enrollmentResult.data);
+        if (Array.isArray(enrollmentResult.data) && enrollmentResult.data.length > 0) setCachedRef('enrollments', enrollmentResult.data);
+      }
+      if (usersResult) setUsersList(usersResult.data);
+      if (pendingAdmResult) {
+        const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
+        setPendingAdmissionsList(admList);
+        setPendingAdmissionsCount(admList.length);
+      }
+      if (feeDueResult) {
+        const dueTodayList = Array.isArray(feeDueResult?.data?.dueToday) ? feeDueResult.data.dueToday : [];
+        const overdueList = Array.isArray(feeDueResult?.data?.overdue) ? feeDueResult.data.overdue : [];
+        const instAlertList = Array.isArray(feeDueResult?.data?.installmentAlerts) ? feeDueResult.data.installmentAlerts : [];
+        const combinedDueAlerts = [...instAlertList, ...dueTodayList, ...overdueList].filter((item, idx, arr) => {
+          if (!item) return false;
+          const k = `${item.sourceType || 'enr'}-${item.installmentId || item.enrollmentId || item.studentId}-${item.dueDate || ''}`;
+          return arr.findIndex(x => `${x?.sourceType || 'enr'}-${x?.installmentId || x?.enrollmentId || x?.studentId}-${x?.dueDate || ''}` === k) === idx;
+        });
+        setDueFeeAlerts(combinedDueAlerts);
+        setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
+      }
+      if (tasksResult) {
+        const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
+        const todayEnd = new Date();
+        todayEnd.setHours(23, 59, 59, 999);
+        const dueCount = tasksList.filter((t) => {
+          if (!t || typeof t !== 'object') return false;
+          const st = String(t.status || '').trim().toLowerCase();
+          if (st === 'completed' || st === 'submitted' || st === 'cancelled') return false;
+          const rawDeadline = t.submissionDeadline || t.submission_deadline || t.deadline || t.dueDate;
+          if (!rawDeadline) return false;
+          const d = new Date(String(rawDeadline).includes('T') ? rawDeadline : String(rawDeadline).replace(' ', 'T'));
+          if (Number.isNaN(d.getTime())) return false;
+          return d.getTime() <= todayEnd.getTime();
+        }).length;
+        setDueTasksCount(dueCount);
+      }
 
-      const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
-      const todayEnd = new Date();
-      todayEnd.setHours(23, 59, 59, 999);
-      const dueCount = tasksList.filter((t) => {
-        if (!t || typeof t !== 'object') return false;
-        const st = String(t.status || '').trim().toLowerCase();
-        if (st === 'completed' || st === 'submitted' || st === 'cancelled') return false;
-        const rawDeadline = t.submissionDeadline || t.submission_deadline || t.deadline || t.dueDate;
-        if (!rawDeadline) return false;
-        const d = new Date(String(rawDeadline).includes('T') ? rawDeadline : String(rawDeadline).replace(' ', 'T'));
-        if (Number.isNaN(d.getTime())) return false;
-        return d.getTime() <= todayEnd.getTime();
-      }).length;
-      setDueTasksCount(dueCount);
-      const loadFailures = results
+      const loadFailures = coreResults
         .map(result => result.error)
         .filter(error => error && error.code !== 403);
-      setLoadError(loadFailures.map(error => error.message || "Couldn't load data from the server.").join(" "));
+      if (loadFailures.length > 0) {
+        setLoadError(loadFailures.map(error => error.message || "Couldn't load data from the server.").join(" "));
+      }
       dataLoadedRef.current = true;
     } catch (err) {
-      console.error('Initial data load error:', err);
+      console.error('Lazy data load error:', err);
       if (err.code === 401) {
         logout();
       } else {
@@ -373,20 +436,38 @@ export default function App() {
   const refreshDashboard = useCallback(() => {
     clearDashboardCache();
     clearCachedRef();
+    loadedDomainsRef.current.clear();
     setDashboardRefreshKey(value => value + 1);
-    return loadData(false);
+    return loadData(false, { force: true });
   }, [loadData]);
 
-  // Load data whenever user signs in
+  // Lazy-load only the active tab's data domains on login & tab switch
   useEffect(() => {
-    if (userId && !dataLoadedRef.current) {
-      loadData();
-    }
-  }, [userId, loadData]);
+    if (!userId) return;
+    const needed = getDomainsForTab(tab);
+    loadData(!dataLoadedRef.current ? false : true, { domains: needed, force: false });
+  }, [userId, tab, getDomainsForTab, loadData]);
+
+  // Warm search index if GlobalQuickSearch opens
+  useEffect(() => {
+    if (!userId || !quickSearchOpen) return;
+    loadData(true, { domains: ['enquiries', 'students', 'fees'], force: false });
+  }, [userId, quickSearchOpen, loadData]);
+
+  // Background idle warmup for bell alerts and sidebar counters (non-blocking)
+  useEffect(() => {
+    if (!userId || userRole === 'student') return undefined;
+    const timer = setTimeout(() => {
+      loadData(true, { domains: ['admissions', 'feeDues', 'tasks', 'enquiries'], force: false });
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [userId, userRole, loadData]);
 
   // Handle Logout
   const handleLogout = () => {
     dataLoadedRef.current = false;
+    loadedDomainsRef.current.clear();
+    inflightDomainsRef.current.clear();
     roleLandedUserRef.current = null;
     clearDashboardCache();
     clearCachedRef();
@@ -726,6 +807,18 @@ export default function App() {
           dueFeeAlerts={dueFeeAlerts}
           onOpenEdit={(id) => setEditLeadId(id)}
           onOpenQuickSearch={() => setQuickSearchOpen(true)}
+          onQuickAction={(actionType) => {
+            const tabMap = {
+              student: 'students',
+              batch: 'batches',
+              payment: 'payments',
+              blog: 'blog-manager'
+            };
+            const targetTab = tabMap[actionType] || 'dashboard';
+            setTab(targetTab);
+            setMobileNavOpen(false);
+            setQuickAction({ type: actionType, ts: Date.now() });
+          }}
           onUpdateUser={(nextOrUpdater) => {
             setUser((prev) => {
               const updated = typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
@@ -924,6 +1017,8 @@ export default function App() {
               onToast={addToast}
               paymentPrefill={paymentPrefill}
               onClearPaymentPrefill={() => setPaymentPrefill(null)}
+              quickAction={quickAction}
+              onConsumeQuickAction={() => setQuickAction(null)}
             />
           )}
 
@@ -947,6 +1042,8 @@ export default function App() {
                 setPaymentPrefill(payload);
                 setTab('payments');
               }}
+              quickAction={quickAction}
+              onConsumeQuickAction={() => setQuickAction(null)}
             />
           )}
 
@@ -990,6 +1087,8 @@ export default function App() {
             <BlogManagerPage
               user={user}
               onToast={addToast}
+              quickAction={quickAction}
+              onConsumeQuickAction={() => setQuickAction(null)}
             />
           )}
 
@@ -1009,6 +1108,8 @@ export default function App() {
               enrollments={enrollments}
               enquiries={enquiries}
               onToast={addToast}
+              quickAction={quickAction}
+              onConsumeQuickAction={() => setQuickAction(null)}
             />
           )}
 

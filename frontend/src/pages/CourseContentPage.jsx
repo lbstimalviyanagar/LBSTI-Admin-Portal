@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api, { normalizeDocumentUrl } from '../services/api';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import { fmtDay, fmtShort } from '../utils/helpers';
 
 function getResourceFileDetails(resource, url) {
@@ -1483,14 +1484,15 @@ export default function CourseContentPage({ user, onToast }) {
       </div>
 
       {/* Modal: Add/Edit Course */}
-      {showCourseModal && (
-        <div className="modal-backdrop" onClick={(event) => {
-          if (event.target === event.currentTarget && !savingCourse) {
-            setCourseUploadFile(null);
-            setShowCourseModal(false);
-          }
-        }}>
-          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+      <Modal
+        isOpen={Boolean(showCourseModal)}
+        onClose={() => { if (!savingCourse) { setCourseUploadFile(null); setShowCourseModal(false); } }}
+        disableClose={savingCourse}
+        className="course-content-modal"
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabel={courseFormData.id ? 'Edit Course' : 'Add New Course'}
+      >
             <div className="modal-head">
               <h3>{courseFormData.id ? 'Edit Course' : 'Add New Course'}</h3>
               <button className="btn close-btn" type="button" onClick={() => { setCourseUploadFile(null); setShowCourseModal(false); }} disabled={savingCourse}>×</button>
@@ -1644,14 +1646,17 @@ export default function CourseContentPage({ user, onToast }) {
                 <button type="submit" className="btn primary" disabled={savingCourse}>{savingCourse ? 'Saving...' : 'Save Course'}</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Modal: Add/Edit Module */}
-      {showModuleModal && (
-        <div className="modal-backdrop" onClick={() => setShowModuleModal(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="module-modal-title" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+      <Modal
+        isOpen={Boolean(showModuleModal)}
+        onClose={() => { if (!savingModule) setShowModuleModal(false); }}
+        disableClose={savingModule}
+        maxWidth="560px"
+        zIndex={9999}
+        ariaLabelledBy="module-modal-title"
+      >
             <div className="modal-head">
               <h3 id="module-modal-title">{moduleFormData.id ? 'Edit Curriculum Module' : 'Add Curriculum Module'}</h3>
               <button className="btn close-btn" type="button" onClick={() => setShowModuleModal(false)}>×</button>
@@ -1725,14 +1730,18 @@ export default function CourseContentPage({ user, onToast }) {
                 <button type="submit" className="btn primary" disabled={savingModule}>{savingModule ? 'Saving...' : 'Save Module'}</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Modal: Add/Edit Syllabus */}
-      {showSyllabusModal && (
-        <div className="modal-backdrop" onClick={() => setShowSyllabusModal(false)}>
-          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '520px' }}>
+      <Modal
+        isOpen={Boolean(showSyllabusModal)}
+        onClose={() => { if (!savingSyllabus) setShowSyllabusModal(false); }}
+        disableClose={savingSyllabus}
+        className="course-content-modal"
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabel={syllabusFormData.id ? 'Edit Syllabus' : 'Attach Syllabus Document'}
+      >
             <div className="modal-head">
               <h3>{syllabusFormData.id ? 'Edit Syllabus' : 'Attach Syllabus Document'}</h3>
               <button className="btn close-btn" onClick={() => setShowSyllabusModal(false)}>×</button>
@@ -1804,14 +1813,18 @@ export default function CourseContentPage({ user, onToast }) {
                 <button type="submit" className="btn primary" disabled={savingSyllabus}>{savingSyllabus ? 'Saving...' : 'Save Syllabus'}</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Modal: Add/Edit Notes */}
-      {showNoteModal && (
-        <div className="modal-backdrop" onClick={() => setShowNoteModal(false)}>
-          <div className="modal course-content-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
+      <Modal
+        isOpen={Boolean(showNoteModal)}
+        onClose={() => { if (!savingNote) setShowNoteModal(false); }}
+        disableClose={savingNote}
+        className="course-content-modal"
+        maxWidth="560px"
+        zIndex={9999}
+        ariaLabel={noteFormData.id ? 'Edit Study Note' : 'Add Study Note'}
+      >
             <div className="modal-head">
               <h3>{noteFormData.id ? 'Edit Study Note' : 'Add Study Note'}</h3>
               <button className="btn close-btn" onClick={() => setShowNoteModal(false)}>×</button>
@@ -1880,9 +1893,7 @@ export default function CourseContentPage({ user, onToast }) {
                 <button type="submit" className="btn primary" disabled={savingNote}>{savingNote ? 'Saving...' : 'Save Note'}</button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

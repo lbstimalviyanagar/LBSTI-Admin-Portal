@@ -5,6 +5,7 @@ import {
 } from 'recharts';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Icon from '../components/Icons';
+import Modal from '../components/Modal';
 import { SortableTh } from '../components/SortableHeader';
 import api from '../services/api';
 
@@ -111,6 +112,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [receiptLoading, setReceiptLoading] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const loadData = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
@@ -493,104 +495,116 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
         </div>
       )}
 
-      <section className="expense-summary-grid" aria-label="Expense summaries">
+      <section className="compact-kpi-strip" aria-label="Expense summaries">
         {cards.map(card => (
           <button
             key={card.key}
-            className={`expense-summary-card ${summaryFilter === card.key ? 'selected' : ''}`}
+            className="compact-kpi-chip"
             type="button"
             aria-pressed={summaryFilter === card.key}
             onClick={() => showSummaryFilter(card.key)}
+            style={summaryFilter === card.key ? { borderColor: '#2563eb', background: '#eff6ff' } : undefined}
           >
-            <span className={`expense-summary-icon ${card.color}`}><Icon name={card.icon} size={19} /></span>
-            <span className="expense-summary-label">{card.label}</span>
-            <strong>{card.value}</strong>
-            <small>{card.hint}</small>
+            <div className="ck-meta">
+              <div className="ck-label">{card.label}</div>
+              <div className="ck-val">{card.value}</div>
+              <div className="ck-sub">{card.hint}</div>
+            </div>
+            <span className={`ck-ico expense-summary-icon ${card.color}`}><Icon name={card.icon} size={16} /></span>
           </button>
         ))}
-      </section>
-
-      <section
-        className="card"
-        aria-label="Monthly Income vs Expense Net Surplus"
-        style={{
-          marginBottom: '16px',
-          padding: '14px 18px',
-          borderLeft: `4px solid ${summary.netSurplus >= 0 ? '#059669' : '#dc2626'}`,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '14px'
-        }}
-      >
-        <div>
-          <div style={{ fontSize: '0.78rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
-            Monthly Income vs. Expense ({thisMonth})
+        <div
+          className="compact-kpi-chip"
+          style={{
+            cursor: 'default',
+            borderColor: summary.netSurplus >= 0 ? '#a7f3d0' : '#fecaca',
+            background: summary.netSurplus >= 0 ? '#f0fdf4' : '#fef2f2'
+          }}
+        >
+          <div className="ck-meta">
+            <div className="ck-label">{thisMonth} {summary.netSurplus >= 0 ? 'Surplus' : 'Deficit'}</div>
+            <div className="ck-val" style={{ color: summary.netSurplus >= 0 ? '#047857' : '#b91c1c' }}>
+              {currency(Math.abs(summary.netSurplus))}
+            </div>
+            <div className="ck-sub">
+              In {currency(summary.monthIncome)} · Out {currency(summary.month)}
+            </div>
           </div>
-          <div style={{ fontSize: '1.25rem', fontWeight: 800, color: summary.netSurplus >= 0 ? '#047857' : '#b91c1c', marginTop: '2px' }}>
-            {summary.netSurplus >= 0 ? 'Net Surplus: ' : 'Net Deficit: '}
-            {currency(Math.abs(summary.netSurplus))}
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap', fontSize: '0.88rem' }}>
-          <div>
-            <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Fee Income (This Month)</span>
-            <b style={{ color: '#047857' }}>{currency(summary.monthIncome)}</b>
-          </div>
-          <div>
-            <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Expenses (This Month)</span>
-            <b style={{ color: '#dc2626' }}>{currency(summary.month)}</b>
-          </div>
+          <span className="ck-ico" style={{ background: '#fff', color: summary.netSurplus >= 0 ? '#059669' : '#dc2626' }}>
+            <Icon name="chart" size={16} />
+          </span>
         </div>
       </section>
 
       <section className="card expense-records-card">
-        <div className="card-head expense-records-heading">
+        <div className="card-head expense-records-heading" style={{ paddingBottom: '10px' }}>
           <div>
             <h3>Expense records</h3>
             <p>{visibleExpenses.length} of {expenses.length} expenses</p>
           </div>
-          <button className="btn sm" type="button" onClick={() => {
-            showSummaryFilter('all');
-            setSearch('');
-          }}>
-            Clear filters
-          </button>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn sm ${(filtersOpen || dateFilter !== 'all' || categoryFilter !== 'all' || statusFilter !== 'all') ? 'primary' : ''}`}
+              onClick={() => setFiltersOpen((prev) => !prev)}
+              aria-expanded={filtersOpen}
+            >
+              <Icon name="filter" size={14} />
+              <span>Filters{(() => {
+                const n = [dateFilter !== 'all', categoryFilter !== 'all', statusFilter !== 'all'].filter(Boolean).length;
+                return n > 0 ? ` (${n})` : '';
+              })()}</span>
+            </button>
+            <button className="btn sm" type="button" onClick={() => {
+              showSummaryFilter('all');
+              setSearch('');
+            }}>
+              Clear
+            </button>
+            <button className="btn primary sm" type="button" onClick={openNewExpense}>
+              <Icon name="plus" size={14} /> Add
+            </button>
+          </div>
         </div>
-        <div className="expense-filters">
-          <label className="expense-search">
-            <Icon name="search" size={18} />
-            <input
-              className="input"
-              type="search"
-              value={search}
-              onChange={event => setSearch(event.target.value)}
-              placeholder="Search title, vendor, category, ID..."
-              aria-label="Search expenses"
-            />
-          </label>
-          <select className="select" value={dateFilter} onChange={event => setDateFilter(event.target.value)} aria-label="Filter by date">
-            <option value="all">All dates</option>
-            <option value="today">Today</option>
-            <option value="yesterday">Yesterday</option>
-            <option value="week">This week</option>
-            <option value="month">This month</option>
-            <option value="custom">Custom date range</option>
-          </select>
-          <select className="select" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)} aria-label="Filter by category">
-            <option value="all">All categories</option>
-            {categories.map(category => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
-          </select>
-          <select className="select" value={statusFilter} onChange={event => setStatusFilter(event.target.value)} aria-label="Filter by payment status">
-            <option value="all">All statuses</option>
-            <option value="Paid">Paid</option>
-            <option value="Pending">Pending</option>
-          </select>
-          {dateFilter === 'custom' && (
-            <div className="expense-date-range">
-              <label>From <input className="input" type="date" value={dateFrom} onChange={event => setDateFrom(event.target.value)} /></label>
-              <label>To <input className="input" type="date" value={dateTo} min={dateFrom || undefined} onChange={event => setDateTo(event.target.value)} /></label>
+        <div style={{ padding: '0 16px 12px' }}>
+          <div className="unified-toolbar" style={{ marginBottom: filtersOpen ? '10px' : 0 }}>
+            <label className="search" style={{ flex: '1 1 240px', margin: 0 }}>
+              <span className="si"><Icon name="search" size={17} /></span>
+              <input
+                className="input"
+                type="search"
+                value={search}
+                onChange={event => setSearch(event.target.value)}
+                placeholder="Search title, vendor, category, ID..."
+                aria-label="Search expenses"
+              />
+            </label>
+          </div>
+          {filtersOpen && (
+            <div className="collapsible-filters-panel" style={{ marginBottom: 0 }}>
+              <select className="select" value={dateFilter} onChange={event => setDateFilter(event.target.value)} aria-label="Filter by date">
+                <option value="all">All dates</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">This week</option>
+                <option value="month">This month</option>
+                <option value="custom">Custom date range</option>
+              </select>
+              <select className="select" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)} aria-label="Filter by category">
+                <option value="all">All categories</option>
+                {categories.map(category => <option key={category.id} value={String(category.id)}>{category.name}</option>)}
+              </select>
+              <select className="select" value={statusFilter} onChange={event => setStatusFilter(event.target.value)} aria-label="Filter by payment status">
+                <option value="all">All statuses</option>
+                <option value="Paid">Paid</option>
+                <option value="Pending">Pending</option>
+              </select>
+              {dateFilter === 'custom' && (
+                <div className="expense-date-range" style={{ gridColumn: '1 / -1' }}>
+                  <label>From <input className="input" type="date" value={dateFrom} onChange={event => setDateFrom(event.target.value)} /></label>
+                  <label>To <input className="input" type="date" value={dateTo} min={dateFrom || undefined} onChange={event => setDateTo(event.target.value)} /></label>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -771,11 +785,16 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
         )}
       </section>
 
-      {formOpen && (
-        <div className="expense-modal-backdrop" onMouseDown={event => {
-          if (event.target === event.currentTarget && !saving) setFormOpen(false);
-        }}>
-          <section className="expense-modal expense-form-modal" role="dialog" aria-modal="true" aria-labelledby="expense-form-title">
+      <Modal
+        isOpen={Boolean(formOpen)}
+        onClose={() => { if (!saving) setFormOpen(false); }}
+        disableClose={saving}
+        backdropClassName="expense-modal-backdrop"
+        className="expense-modal expense-form-modal"
+        maxWidth="660px"
+        zIndex={9999}
+        ariaLabelledBy="expense-form-title"
+      >
             <header className="expense-modal-header">
               <div><span className="expense-modal-kicker">{editingExpense ? 'Update record' : 'New record'}</span><h3 id="expense-form-title">{editingExpense ? 'Edit Expense' : 'Add Expense'}</h3></div>
               <button className="icon-btn" type="button" aria-label="Close form" onClick={() => setFormOpen(false)}><Icon name="x" size={19} /></button>
@@ -832,15 +851,19 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
               </footer>
               {!categories.length && <p className="expense-form-notice">Add an expense category before creating an expense.</p>}
             </form>
-          </section>
-        </div>
-      )}
+      </Modal>
 
-      {viewingExpense && (
-        <div className="expense-modal-backdrop" onMouseDown={event => {
-          if (event.target === event.currentTarget) setViewingExpense(null);
-        }}>
-          <section className="expense-modal expense-detail-modal" role="dialog" aria-modal="true" aria-labelledby="expense-view-title">
+      <Modal
+        isOpen={Boolean(viewingExpense)}
+        onClose={() => setViewingExpense(null)}
+        backdropClassName="expense-modal-backdrop"
+        className="expense-modal expense-detail-modal"
+        maxWidth="600px"
+        zIndex={9999}
+        ariaLabelledBy="expense-view-title"
+      >
+        {viewingExpense && (
+          <>
             <header className="expense-modal-header">
               <div><span className="expense-modal-kicker">{viewingExpense.expenseId}</span><h3 id="expense-view-title">{viewingExpense.title}</h3></div>
               <button className="icon-btn" type="button" aria-label="Close details" onClick={() => setViewingExpense(null)}><Icon name="x" size={19} /></button>
@@ -851,7 +874,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
               <div><span>Paid to / vendor</span><strong>{viewingExpense.vendorName}</strong></div>
               <div><span>Amount</span><strong>{currency(viewingExpense.amount)}</strong></div>
               <div><span>Payment method</span><strong>{viewingExpense.paymentMethod}</strong></div>
-              <div><span>Payment status</span><strong><span className={`expense-status ${viewingExpense.paymentStatus.toLowerCase()}`}>{viewingExpense.paymentStatus}</span></strong></div>
+              <div><span>Payment status</span><strong><span className={`expense-status ${String(viewingExpense.paymentStatus || '').toLowerCase()}`}>{viewingExpense.paymentStatus}</span></strong></div>
               <div className="expense-detail-wide"><span>Description / notes</span><p>{viewingExpense.description || 'No description provided.'}</p></div>
               {viewingExpense.receiptName && <div className="expense-detail-wide"><span>Bill or receipt</span><button className="btn sm" type="button" disabled={receiptLoading} onClick={() => openReceipt(viewingExpense)}><Icon name="receipt" size={16} />{receiptLoading ? 'Opening...' : viewingExpense.receiptName}</button></div>}
             </div>
@@ -861,19 +884,23 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
               <button className="btn" type="button" onClick={() => setViewingExpense(null)}>Close</button>
               <button className="btn primary" type="button" onClick={() => openEditExpense(viewingExpense)}><Icon name="edit" size={16} /> Edit</button>
             </footer>
-          </section>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
-      {categoryModalOpen && (
-        <div className="expense-modal-backdrop" onMouseDown={event => {
-          if (event.target === event.currentTarget) {
-            setCategoryModalOpen(false);
-            setCategoryName('');
-            setEditingCategory(null);
-          }
-        }}>
-          <section className="expense-modal expense-category-modal" role="dialog" aria-modal="true" aria-labelledby="expense-category-title">
+      <Modal
+        isOpen={Boolean(categoryModalOpen)}
+        onClose={() => {
+          setCategoryModalOpen(false);
+          setCategoryName('');
+          setEditingCategory(null);
+        }}
+        backdropClassName="expense-modal-backdrop"
+        className="expense-modal expense-category-modal"
+        maxWidth="540px"
+        zIndex={9999}
+        ariaLabelledBy="expense-category-title"
+      >
             <header className="expense-modal-header">
               <div><span className="expense-modal-kicker">Expense settings</span><h3 id="expense-category-title">Manage categories</h3></div>
               <button className="icon-btn" type="button" aria-label="Close categories" onClick={() => {
@@ -882,43 +909,47 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
                 setEditingCategory(null);
               }}><Icon name="x" size={19} /></button>
             </header>
-            <form className="expense-category-form" onSubmit={saveCategory}>
-              <label className="fld"><span>{editingCategory ? 'Edit category name' : 'New category name'}</span>
-                <input className="input" value={categoryName} maxLength={120} required onChange={event => setCategoryName(event.target.value)} placeholder="e.g. Software subscriptions" />
-              </label>
-              <button className="btn primary" type="submit"><Icon name={editingCategory ? 'check' : 'plus'} size={17} />{editingCategory ? 'Save' : 'Add category'}</button>
-              {editingCategory && <button className="btn" type="button" onClick={() => { setEditingCategory(null); setCategoryName(''); }}>Cancel</button>}
-            </form>
-            <div className="expense-category-list">
-              {categories.map(category => (
-                <div className="expense-category-list-row" key={category.id}>
-                  <span>{category.name}{category.isDefault && <small>Predefined</small>}</span>
-                  {!category.isDefault && <div>
-                    <button className="icon-btn" type="button" title={`Edit ${category.name}`} aria-label={`Edit ${category.name}`} onClick={() => { setEditingCategory(category); setCategoryName(category.name); }}><Icon name="edit" size={16} /></button>
-                    <button className="icon-btn expense-delete-btn" type="button" title={`Delete ${category.name}`} aria-label={`Delete ${category.name}`} onClick={() => askDeleteCategory(category)}><Icon name="trash" size={16} /></button>
-                  </div>}
-                </div>
-              ))}
+            <div className="modal-body" style={{ paddingTop: 0 }}>
+              <form className="expense-category-form" onSubmit={saveCategory} style={{ flex: 'none', overflow: 'visible', paddingLeft: 0, paddingRight: 0 }}>
+                <label className="fld"><span>{editingCategory ? 'Edit category name' : 'New category name'}</span>
+                  <input className="input" value={categoryName} maxLength={120} required onChange={event => setCategoryName(event.target.value)} placeholder="e.g. Software subscriptions" />
+                </label>
+                <button className="btn primary" type="submit"><Icon name={editingCategory ? 'check' : 'plus'} size={17} />{editingCategory ? 'Save' : 'Add category'}</button>
+                {editingCategory && <button className="btn" type="button" onClick={() => { setEditingCategory(null); setCategoryName(''); }}>Cancel</button>}
+              </form>
+              <div className="expense-category-list" style={{ paddingLeft: 0, paddingRight: 0 }}>
+                {categories.map(category => (
+                  <div className="expense-category-list-row" key={category.id}>
+                    <span>{category.name}{category.isDefault && <small>Predefined</small>}</span>
+                    {!category.isDefault && <div>
+                      <button className="icon-btn" type="button" title={`Edit ${category.name}`} aria-label={`Edit ${category.name}`} onClick={() => { setEditingCategory(category); setCategoryName(category.name); }}><Icon name="edit" size={16} /></button>
+                      <button className="icon-btn expense-delete-btn" type="button" title={`Delete ${category.name}`} aria-label={`Delete ${category.name}`} onClick={() => askDeleteCategory(category)}><Icon name="trash" size={16} /></button>
+                    </div>}
+                  </div>
+                ))}
+              </div>
             </div>
-          </section>
-        </div>
-      )}
+      </Modal>
 
-      {receiptPreview && (
-        <div className="expense-modal-backdrop expense-receipt-backdrop" onMouseDown={event => {
-          if (event.target === event.currentTarget) setReceiptPreview(null);
-        }}>
-          <section className="expense-modal expense-receipt-modal" role="dialog" aria-modal="true" aria-label="Receipt preview">
+      <Modal
+        isOpen={Boolean(receiptPreview)}
+        onClose={() => setReceiptPreview(null)}
+        backdropClassName="expense-modal-backdrop expense-receipt-backdrop"
+        className="expense-modal expense-receipt-modal"
+        maxWidth="820px"
+        zIndex={10005}
+        ariaLabel="Receipt preview"
+      >
             <header className="expense-modal-header">
-              <div><span className="expense-modal-kicker">Attached document</span><h3>{receiptPreview.filename}</h3></div>
+              <div><span className="expense-modal-kicker">Attached document</span><h3>{receiptPreview?.filename}</h3></div>
               <button className="icon-btn" type="button" aria-label="Close receipt" onClick={() => setReceiptPreview(null)}><Icon name="x" size={19} /></button>
             </header>
-            {receiptPreview.image
-              ? <img className="expense-receipt-image" src={receiptPreview.url} alt={receiptPreview.filename} />
-              : <iframe className="expense-receipt-frame" title="Expense receipt" src={receiptPreview.url} />}
-          </section>
-        </div>
-      )}
+            <div className="modal-body" style={{ padding: '12px 18px 18px' }}>
+              {receiptPreview?.image
+                ? <img className="expense-receipt-image" src={receiptPreview.url} alt={receiptPreview.filename} />
+                : <iframe className="expense-receipt-frame" title="Expense receipt" src={receiptPreview?.url} />}
+            </div>
+      </Modal>
 
       <ConfirmDialog
         isOpen={!!confirmState}

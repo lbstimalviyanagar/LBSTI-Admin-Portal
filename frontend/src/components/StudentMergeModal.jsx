@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import Icon from './Icons';
+import Modal from './Modal';
 import api from '../services/api';
 
 function buildStudentMetrics(st, enrollments = []) {
@@ -215,40 +216,27 @@ export default function StudentMergeModal({
   );
 
   return (
-    <div
-      className="modal-backdrop"
-      style={{ zIndex: 1250 }}
-      onMouseDown={(e) => {
-        if (e.target.classList.contains('modal-backdrop') && !merging) onClose();
-      }}
+    <Modal
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      disableClose={merging}
+      maxWidth="980px"
+      zIndex={10005}
+      ariaLabel="Merge Duplicate Students"
     >
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Merge Duplicate Students"
-        style={{
-          maxWidth: '980px',
-          width: 'calc(100vw - 24px)',
-          maxHeight: '92vh',
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden'
-        }}
-      >
-        <div className="modal-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <div>
-            <h3 style={{ margin: 0 }}>Scan &amp; Merge Duplicate Students</h3>
-            <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '2px' }}>
-              Safely combine duplicate student profiles (e.g. Father&apos;s vs Husband&apos;s guardian or changed phone) inside a database transaction.
-            </div>
+      <div className="modal-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div>
+          <h3 style={{ margin: 0 }}>Scan &amp; Merge Duplicate Students</h3>
+          <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '2px' }}>
+            Safely combine duplicate student profiles (e.g. Father&apos;s vs Husband&apos;s guardian or changed phone) inside a database transaction.
           </div>
-          <button type="button" className="close-btn" onClick={onClose} disabled={merging} aria-label="Close">
-            <Icon name="x" size={18} />
-          </button>
         </div>
+        <button type="button" className="close-btn" onClick={onClose} disabled={merging} aria-label="Close">
+          <Icon name="x" size={18} />
+        </button>
+      </div>
 
-        <div className="modal-body" style={{ overflowY: 'auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
+      <div className="modal-body" style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '16px', padding: '18px' }}>
           {/* Filter / Group selector */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div className="search" style={{ flex: '1 1 260px', maxWidth: '420px' }}>
@@ -441,7 +429,6 @@ export default function StudentMergeModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

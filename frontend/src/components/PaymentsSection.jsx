@@ -24,6 +24,7 @@ import {
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
+import Modal from './Modal';
 import { hasMenuAccess } from '../utils/permissions';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
@@ -247,9 +248,18 @@ export default function PaymentsSection({
   onRefresh,
   onToast,
   paymentPrefill = null,
-  onClearPaymentPrefill = null
+  onClearPaymentPrefill = null,
+  quickAction = null,
+  onConsumeQuickAction = null
 }) {
   const [feeTab, setFeeTab] = useState('dashboard');
+
+  useEffect(() => {
+    if (quickAction?.type === 'payment') {
+      setFeeTab('payment');
+      if (onConsumeQuickAction) onConsumeQuickAction();
+    }
+  }, [quickAction, onConsumeQuickAction]);
   const [ledgerTarget, setLedgerTarget] = useState(null);
   const isAdminUser = !user || String(user.role || '').toLowerCase() === 'admin';
   const canManagePayments = isAdminUser || hasMenuAccess(user, 'payments');
@@ -1730,111 +1740,74 @@ export default function PaymentsSection({
       {/* 1. Dashboard Tab */}
       {feeTab === 'dashboard' && (
         <section>
-          {/* Summary Cards with adjacent Fee Dues Analytics */}
-          <div className="stats">
+          {/* Compact 1-Row KPI Strip */}
+          <div className="compact-kpi-strip" role="region" aria-label="Payments summary">
             {loading ? (
               Array(4).fill(0).map((_, i) => (
-                <div key={i} className="card skel" style={{ height: '118px' }} />
+                <div key={i} className="compact-kpi-chip skel" style={{ height: '72px' }} />
               ))
             ) : (
               <>
                 <button
-                  className="card stat kpi-interactive"
+                  className="compact-kpi-chip"
                   type="button"
                   onClick={() => showPaymentTransactions()}
                   title="Show transactions included in this total"
                 >
-                  <div className="stat-top">
-                    <span className="stat-ico"><Icon name="award" size={20} /></span>
-                    <span className="stat-label">{hasDateFilter ? "Total in Period" : "Total collected"}</span>
+                  <div className="ck-meta">
+                    <div className="ck-label">{hasDateFilter ? 'Total in Period' : 'Total Collected'}</div>
+                    <div className="ck-val">₹{totalCollected.toLocaleString('en-IN')}</div>
+                    <div className="ck-sub">{feesCount} {feesCount === 1 ? 'record' : 'records'}</div>
                   </div>
-                  <div className="stat-val">₹{totalCollected.toLocaleString("en-IN")}</div>
-                  <div className="stat-sub">
-                    {hasDateFilter
-                      ? `${feesCount} payment ${feesCount === 1 ? 'record' : 'records'}`
-                      : `${feesCount} ${feesCount === 1 ? 'payment recorded' : 'payments recorded'}`}
-                  </div>
+                  <span className="ck-ico"><Icon name="award" size={16} /></span>
                 </button>
 
                 <button
-                  className="card stat kpi-interactive"
+                  className="compact-kpi-chip"
                   type="button"
                   onClick={() => showPaymentTransactions(hasDateFilter ? 'current' : 'month')}
                   title="Show transactions for this collection period"
                 >
-                  <div className="stat-top">
-                    <span className="stat-ico"><Icon name="clock" size={20} /></span>
-                    <span className="stat-label">{hasDateFilter ? rangeLabel : "Collected this month"}</span>
+                  <div className="ck-meta">
+                    <div className="ck-label">{hasDateFilter ? rangeLabel : 'This Month'}</div>
+                    <div className="ck-val" style={{ color: '#1d4ed8' }}>
+                      {hasDateFilter ? `${feesCount} txns` : `₹${monthTotal.toLocaleString('en-IN')}`}
+                    </div>
+                    <div className="ck-sub">
+                      {hasDateFilter ? rangeLabel : `${monthFeesCount} ${monthFeesCount === 1 ? 'payment' : 'payments'}`}
+                    </div>
                   </div>
-                  <div className="stat-val">{hasDateFilter ? `${feesCount} records` : `₹${monthTotal.toLocaleString("en-IN")}`}</div>
-                  <div className="stat-sub">
-                    {hasDateFilter
-                      ? `Filter active: ${rangeLabel}`
-                      : `${monthFeesCount} ${monthFeesCount === 1 ? 'payment' : 'payments'} this month`}
-                  </div>
+                  <span className="ck-ico" style={{ background: '#eff6ff', color: '#1d4ed8' }}><Icon name="clock" size={16} /></span>
                 </button>
 
                 <button
-                  className="card stat kpi-interactive"
+                  className="compact-kpi-chip"
                   type="button"
                   onClick={() => showPaymentTransactions()}
                   title="Show transactions included in this average"
                 >
-                  <div className="stat-top">
-                    <span className="stat-ico"><Icon name="users" size={20} /></span>
-                    <span className="stat-label">Average payment</span>
+                  <div className="ck-meta">
+                    <div className="ck-label">Avg Payment</div>
+                    <div className="ck-val">₹{avgPayment.toLocaleString('en-IN')}</div>
+                    <div className="ck-sub">{hasDateFilter ? rangeLabel : 'Per transaction'}</div>
                   </div>
-                  <div className="stat-val">₹{avgPayment.toLocaleString("en-IN")}</div>
-                  <div className="stat-sub">
-                    {hasDateFilter ? `Average for ${rangeLabel}` : "Across all recorded payments"}
-                  </div>
+                  <span className="ck-ico"><Icon name="users" size={16} /></span>
                 </button>
 
-                {/* 4. Fee Dues Analytics Card (Interactive with Outstanding Dues Modal) */}
-                <div
-                  className="card stat"
+                <button
+                  type="button"
+                  className="compact-kpi-chip"
                   onClick={() => setShowDuesModal(true)}
-                  style={{
-                    cursor: 'pointer',
-                    transition: 'all 0.2s ease',
-                    position: 'relative'
-                  }}
                   title="Click to view students with pending balances"
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setShowDuesModal(true); }}
+                  style={{ borderColor: '#fecaca', background: '#fef2f2' }}
                 >
-                  <div className="stat-top">
-                    <span className="stat-ico" style={{ background: '#fef2f2', color: '#dc2626' }}>
-                      <Icon name="alert" size={20} />
-                    </span>
-                    <span className="stat-label">Total Outstanding Dues</span>
-                    <span
-                      style={{
-                        marginLeft: 'auto',
-                        fontSize: '0.72rem',
-                        color: '#dc2626',
-                        fontWeight: 700,
-                        background: '#fee2e2',
-                        padding: '2px 8px',
-                        borderRadius: '12px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}
-                    >
-                      View List →
-                    </span>
+                  <div className="ck-meta">
+                    <div className="ck-label" style={{ color: '#991b1b' }}>Outstanding Dues</div>
+                    <div className="ck-val" style={{ color: '#b91c1c' }}>₹{totalOutstandingDues.toLocaleString('en-IN')}</div>
+                    <div className="ck-sub" style={{ color: '#dc2626', fontWeight: 700 }}>{pendingStudentsCount} pending · View →</div>
                   </div>
-                  <div className="stat-val" style={{ color: '#b91c1c' }}>
-                    ₹{totalOutstandingDues.toLocaleString("en-IN")}
-                  </div>
-                  <div className="stat-sub">
-                    <span style={{ color: '#b91c1c', fontWeight: 600 }}>
-                      {pendingStudentsCount} pending student payments
-                    </span>
-                  </div>
-                </div>
+                  <span className="ck-ico" style={{ background: '#fee2e2', color: '#dc2626' }}><Icon name="alert" size={16} /></span>
+                </button>
               </>
             )}
           </div>
@@ -3165,27 +3138,13 @@ export default function PaymentsSection({
       )}
 
       {/* Outstanding Dues Breakdown Modal */}
-      {showDuesModal && (
-        <div
-          className="overlay"
-          onClick={(e) => {
-            if (e.target.classList.contains('overlay')) setShowDuesModal(false);
-          }}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="dues-modal-title"
-        >
-          <div
-            className="modal"
-            style={{
-              maxWidth: '840px',
-              width: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              maxHeight: '90vh',
-              overflow: 'hidden'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showDuesModal)}
+        onClose={() => setShowDuesModal(false)}
+        maxWidth="840px"
+        zIndex={9999}
+        ariaLabelledBy="dues-modal-title"
+      >
             <header
               style={{
                 display: 'flex',
@@ -3414,32 +3373,20 @@ export default function PaymentsSection({
                 Close
               </button>
             </footer>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* ── Interactive WhatsApp Message Modal ── */}
-      {showWhatsAppModal && (
-        <div
-          style={{
-            position: 'fixed', inset: 0, zIndex: 9999,
-            background: 'rgba(0,0,0,0.55)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            padding: '16px'
-          }}
-          onClick={(e) => { if (e.target === e.currentTarget) setShowWhatsAppModal(false); }}
-        >
-          <div
-            style={{
-              background: '#fff', borderRadius: '14px', boxShadow: '0 8px 40px rgba(0,0,0,0.18)',
-              width: '100%', maxWidth: '520px', maxHeight: '90vh',
-              overflowY: 'auto', display: 'flex', flexDirection: 'column'
-            }}
-          >
+      <Modal
+        isOpen={Boolean(showWhatsAppModal)}
+        onClose={() => setShowWhatsAppModal(false)}
+        maxWidth="520px"
+        zIndex={10005}
+        ariaLabel="Payment Message"
+      >
             {/* Header */}
-            <div style={{
+            <header style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-              padding: '18px 22px 12px', borderBottom: '1px solid #e2e8f0'
+              padding: '18px 22px 12px', borderBottom: '1px solid #e2e8f0', flexShrink: 0
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <span style={{
@@ -3467,10 +3414,10 @@ export default function PaymentsSection({
                 }}
                 aria-label="Close"
               >×</button>
-            </div>
+            </header>
 
             {/* Body */}
-            <div style={{ padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div className="modal-body" style={{ padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
 
               {/* Verified recipient banner */}
               <div style={{
@@ -3757,9 +3704,7 @@ export default function PaymentsSection({
                 )}
               </div>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       <StudentFeeLedgerModal
         studentId={ledgerTarget?.studentId}

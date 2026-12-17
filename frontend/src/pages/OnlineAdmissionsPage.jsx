@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
 import ConfirmDialog from '../components/ConfirmDialog';
+import Modal from '../components/Modal';
 import { getTelUrl, getWhatsAppUrl, buildFeeReceiptWhatsAppMessage } from '../utils/helpers';
 
 const STATUS_TABS = [
@@ -525,15 +526,16 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
         </div>
       </div>
 
-      {selectedApp && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="oadm-modal-title"
-          onClick={(e) => { if (e.target === e.currentTarget) closeDetailModal(); }}
-        >
-          <div className="modal" style={{ width: 'min(860px, 100%)' }}>
+      <Modal
+        isOpen={Boolean(selectedApp)}
+        onClose={() => { if (!acting) closeDetailModal(); }}
+        disableClose={Boolean(acting)}
+        maxWidth="860px"
+        zIndex={9999}
+        ariaLabelledBy="oadm-modal-title"
+      >
+        {selectedApp && (
+          <>
             <div className="modal-head">
               <div>
                 <h3 id="oadm-modal-title" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
@@ -876,9 +878,9 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                 {acting === 'approve' ? 'Approving...' : 'Approve & Add to Students'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       <ConfirmDialog
         isOpen={Boolean(confirmDeleteApp)}

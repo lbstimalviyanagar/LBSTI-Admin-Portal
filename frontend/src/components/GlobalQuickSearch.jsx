@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Icon from './Icons';
+import Modal from './Modal';
 import { getVisibleNavGroups } from '../utils/navigation';
 
 export default function GlobalQuickSearch({
@@ -112,29 +113,16 @@ export default function GlobalQuickSearch({
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="modal-backdrop cmd-palette-backdrop"
-      style={{ zIndex: 1400, alignItems: 'flex-start', paddingTop: 'min(10vh, 72px)' }}
-      onMouseDown={(e) => {
-        if (e.target.classList.contains('modal-backdrop')) onClose();
-      }}
+    <Modal
+      isOpen={Boolean(isOpen)}
+      onClose={onClose}
+      maxWidth="620px"
+      zIndex={10015}
+      backdropClassName="cmd-palette-backdrop"
+      className="cmd-palette-modal"
+      ariaLabel="Global Quick Search"
     >
-      <div
-        className="modal cmd-palette-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Global Quick Search"
-        style={{
-          maxWidth: '620px',
-          width: 'calc(100vw - 24px)',
-          overflow: 'hidden',
-          display: 'flex',
-          flexDirection: 'column'
-        }}
-      >
         <div style={{
           display: 'flex',
           alignItems: 'center',
@@ -248,7 +236,6 @@ export default function GlobalQuickSearch({
             })
           )}
         </div>
-      </div>
-    </div>
+      </Modal>
   );
 }
