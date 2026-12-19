@@ -84,6 +84,11 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
     }
   };
 
+  const reconciledBuckets = useMemo(() => {
+    if (!data || !Array.isArray(students) || students.length === 0) return null;
+    return computeActiveStudentDuesBuckets(students, enrollments || [], data);
+  }, [students, enrollments, data]);
+
   if (loading) {
     return (
       <div className="card" style={{ padding: '14px 18px', borderLeft: '4px solid #2563eb' }}>
@@ -100,10 +105,6 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
   }
 
   const summary = data?.summary || { dueTodayCount: 0, overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, feeCompletedCount: 0, totalActionable: 0 };
-  const reconciledBuckets = useMemo(() => {
-    if (!Array.isArray(students) || students.length === 0) return null;
-    return computeActiveStudentDuesBuckets(students, enrollments || [], data);
-  }, [students, enrollments, data]);
 
   return (
     <div className="card" style={{ padding: '16px 20px', borderLeft: '4px solid #d97706', background: '#fffdf7' }}>

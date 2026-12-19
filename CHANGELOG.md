@@ -147,6 +147,9 @@
   - PHP balanced-delimiter check: `OK` on all 23 modified/new PHP files across Phases 1–7.
   - Production build: `vite build` `BUILD=0` (`650 modules transformed`, `2.38s`, `dist/assets/index-BrLXghBM.js` `927.50 kB`).
   - `php_backend/config.php` and `uploads/`: confirmed untouched in `git status`.
+- **Live browser follow-up fix (React Error #310 on Dashboard & Payments):**
+  - Root cause: `frontend/src/components/DailyFeeDuePanel.jsx` called `useMemo()` (`reconciledBuckets`) after early `if (loading) return` / `if (error) return` statements, crashing React with minified error #310 ("Rendered more hooks than during the previous render") as soon as reminders loaded.
+  - Fix: moved `reconciledBuckets` `useMemo()` above all conditional early returns and guarded `!data`. Audited all other Dashboard components (`DashboardPage`, `EnquiryDashboard`, `AbsentAlertsPanel`) — zero remaining hook-order violations; rebuilt bundle cleanly (`BUILD=0`, `dist/assets/index-CiTBwPyy.js`).
 - **Intentionally deferred / NOT done:**
   - AI Operations Assistant (`<AiAssistantDrawer />`) kept unmounted/deferred on disk until requested post-handover.
   - Production data cleanup scripts (`phase2_cleanup_dryrun.php`, `phase4_finance_dryrun.php`, `phase5_attendance_batches_dryrun.php`) were NOT executed against production — waiting for confirmed Hostinger backup filename + Sahil's row-level approval.
