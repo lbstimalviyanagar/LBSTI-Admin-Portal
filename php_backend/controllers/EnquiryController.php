@@ -9,7 +9,130 @@ function ensureEnquiriesTableSchema($pdo) {
             $pdo->exec("ALTER TABLE `enquiries` ADD COLUMN `inquiry_date` DATE DEFAULT NULL AFTER `assigned_to`");
             $pdo->exec("UPDATE `enquiries` SET `inquiry_date` = DATE(`created_at`) WHERE `inquiry_date` IS NULL");
         }
+        $softCheck = $pdo->query("SHOW COLUMNS FROM `enquiries` LIKE 'is_deleted'");
+        if (!$softCheck || $softCheck->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `enquiries` ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0");
+            $pdo->exec("ALTER TABLE `enquiries` ADD COLUMN `deleted_at` DATETIME DEFAULT NULL");
+            $pdo->exec("ALTER TABLE `enquiries` ADD COLUMN `deleted_by` VARCHAR(190) DEFAULT NULL");
+        }
     } catch (Exception $e) {}
+}
+
+function validateIndianMobilePhp($phone) {
+    $digits = preg_replace('/\D+/', '', (string)$phone);
+    if (strlen($digits) === 12 && strpos($digits, '91') === 0) {
+        $ten = substr($digits, 2);
+    } elseif (strlen($digits) === 11 && strpos($digits, '0') === 0) {
+        $ten = substr($digits, 1);
+    } else {
+        $ten = $digits;
+    }
+
+    if (!preg_match('/^[6-9]\d{9}$/', $ten)) {
+        return ['ok' => false, 'error' => 'Enter a valid 10-digit Indian mobile number starting with 6–9.'];
+    }
+    $placeholders = [
+        '9876543223', '9876543210', '9898989898', '9999999999',
+        '8888888888', '7777777777', '6666666666', '9000000000',
+        '9988776655', '9123456789', '9090909090', '9876500000'
+    ];
+    if (preg_match('/^(\d)\1{9}$/', $ten) || preg_match('/^(\d\d)\1{4}$/', $ten) || in_array($ten, $placeholders, true)) {
+        return ['ok' => false, 'error' => 'Placeholder or fake phone numbers are not allowed. Enter the student\'s real mobile number.'];
+    }
+    return ['ok' => true, 'normalized' => $ten];
+}
+
+function isClosedLeadStatusPhp($status) {
+    $s = strtolower(trim((string)$status));
+    return in_array($s, ['admission confirmed', 'confirmed', 'admitted', 'enrolled', 'lost / closed', 'lost', 'closed', 'dropped'], true);
+}
+
+function isValidFollowUpDatePhp($dateStr) {
+    $val = trim((string)$dateStr);
+    if ($val === '' || strpos($val, '0000-00-00') === 0 || strpos($val, '1899-') === 0) {
+        return false;
+    }
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})/', $val, $m)) {
+        return false;
+    }
+    return (int)$m[1] >= 2020 && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
+function sanitizeStoredDatePhp($val) {
+    $s = trim((string)$val);
+    if ($s === '' || strpos($s, '0000-00-00') === 0 || strpos($s, '1899-') === 0) {
+        return null;
+    }
+    return $s;
+}
+
+function findCrossModulePhoneMatches($pdo, $phone) {
+    $digits = preg_replace('/\D+/', '', (string)$phone);
+    $last10 = strlen($digits) >= 10 ? substr($digits, -10) : $digits;
+    if ($last10 === '') return [];
+
+    $matches = [];
+    $like10 = '%' . $last10;
+
+    // 1. Enquiries (excluding soft-deleted rows)
+    try {
+        $stmt = $pdo->prepare("SELECT id, name, phone, course, status, created_at, inquiry_date FROM enquiries WHERE COALESCE(is_deleted, 0) = 0 AND (phone LIKE ? OR phone = ?) ORDER BY id DESC LIMIT 3");
+        $stmt->execute([$like10, $phone]);
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $matches[] = [
+                "module" => "enquiry",
+                "label" => "Enquiry",
+                "id" => (int)$row['id'],
+                "ref" => "ENQ-#" . (int)$row['id'],
+                "name" => $row['name'],
+                "phone" => $row['phone'],
+                "course" => $row['course'],
+                "status" => $row['status'],
+                "inquiryDate" => sanitizeStoredDatePhp($row['inquiry_date']) ?: substr((string)$row['created_at'], 0, 10),
+                "createdAt" => $row['created_at']
+            ];
+        }
+    } catch (Exception $e) {}
+
+    // 2. Online Admissions
+    try {
+        $stmt = $pdo->prepare("SELECT id, application_ref, student_name, phone, course_name, status, created_at FROM admission_applications WHERE phone LIKE ? ORDER BY id DESC LIMIT 3");
+        $stmt->execute([$like10]);
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $matches[] = [
+                "module" => "online_admission",
+                "label" => "Online Admission",
+                "id" => (int)$row['id'],
+                "ref" => $row['application_ref'] ?: ("ADM-#" . (int)$row['id']),
+                "name" => $row['student_name'] ?? 'Applicant',
+                "phone" => $row['phone'],
+                "course" => $row['course_name'] ?? '',
+                "status" => $row['status'] ?? 'Pending Approval',
+                "createdAt" => $row['created_at'] ?? null
+            ];
+        }
+    } catch (Exception $e) {}
+
+    // 3. Students
+    try {
+        $stmt = $pdo->prepare("SELECT id, student_id, name, phone, status FROM students WHERE phone LIKE ? OR alt_phone LIKE ? ORDER BY id DESC LIMIT 3");
+        $stmt->execute([$like10, $like10]);
+        while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            $matches[] = [
+                "module" => "student",
+                "label" => "Student",
+                "id" => (int)$row['id'],
+                "ref" => $row['student_id'] ?: ("STU-#" . (int)$row['id']),
+                "studentId" => $row['student_id'] ?? null,
+                "name" => $row['name'],
+                "phone" => $row['phone'],
+                "course" => '',
+                "status" => $row['status'] ?? 'Active'
+            ];
+        }
+    } catch (Exception $e) {}
+
+    return $matches;
 }
 
 function normalizeEnquiry($row, $latestRemark = null) {
@@ -24,10 +147,10 @@ function normalizeEnquiry($row, $latestRemark = null) {
         "source" => $row['source'],
         "status" => $row['status'],
         "assignedTo" => $row['assigned_to'],
-        "followUpDate" => $row['follow_up_date'],
+        "followUpDate" => sanitizeStoredDatePhp($row['follow_up_date'] ?? null),
         "notes" => $row['notes'],
         "latestRemark" => $latestRemark !== null ? $latestRemark : ($row['latest_remark'] ?? null),
-        "inquiryDate" => !empty($row['inquiry_date']) ? $row['inquiry_date'] : substr($row['created_at'], 0, 10),
+        "inquiryDate" => sanitizeStoredDatePhp($row['inquiry_date'] ?? null) ?: substr((string)$row['created_at'], 0, 10),
         "createdAt" => $row['created_at'],
         "updatedAt" => $row['updated_at']
     ];
@@ -56,7 +179,7 @@ function getEnquiries($pdo, $id = null, $resource = null) {
     }
     
     if ($id) {
-        $stmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ? AND COALESCE(is_deleted, 0) = 0");
         $stmt->execute([(int)$id]);
         $row = $stmt->fetch();
         if (!$row) {
@@ -88,7 +211,7 @@ function getEnquiries($pdo, $id = null, $resource = null) {
         }
     } catch (Exception $e) {}
     
-    $stmt = $pdo->query("SELECT * FROM enquiries ORDER BY COALESCE(inquiry_date, DATE(created_at)) DESC, created_at DESC");
+    $stmt = $pdo->query("SELECT * FROM enquiries WHERE COALESCE(is_deleted, 0) = 0 ORDER BY COALESCE(inquiry_date, DATE(created_at)) DESC, created_at DESC");
     $enquiries = [];
     while ($row = $stmt->fetch()) {
         $enqId = (int)$row['id'];
@@ -154,13 +277,41 @@ function updateEnquiry($pdo, $id, $body) {
             return;
         }
 
-        $stmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ? AND COALESCE(is_deleted, 0) = 0");
         $stmt->execute([$id]);
         $existing = $stmt->fetch();
 
         if (!$existing) {
             http_response_code(404);
             echo json_encode(["message" => "Enquiry not found."]);
+            return;
+        }
+
+        // Phase 2 validation on effective post-update record
+        $effPhone = isset($body['phone']) ? trim((string)$body['phone']) : (string)($existing['phone'] ?? '');
+        if (isset($body['phone'])) {
+            $phoneCheck = validateIndianMobilePhp($effPhone);
+            if (!$phoneCheck['ok']) {
+                http_response_code(400);
+                echo json_encode(["message" => $phoneCheck['error']]);
+                return;
+            }
+            $effPhone = $phoneCheck['normalized'];
+        }
+        $effStatus = isset($body['status']) ? trim((string)$body['status']) : (string)($existing['status'] ?? 'New Enquiry');
+        $effInquiryDate = sanitizeStoredDatePhp($body['inquiryDate'] ?? $body['inquiry_date'] ?? $body['date'] ?? $existing['inquiry_date'] ?? substr((string)$existing['created_at'], 0, 10));
+        $effFollowUp = (array_key_exists('followUpDate', $body) || array_key_exists('follow_up_date', $body))
+            ? sanitizeStoredDatePhp($body['followUpDate'] ?? $body['follow_up_date'] ?? null)
+            : sanitizeStoredDatePhp($existing['follow_up_date'] ?? null);
+
+        if (!isClosedLeadStatusPhp($effStatus) && !isValidFollowUpDatePhp($effFollowUp)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Active leads must have a valid next follow-up date."]);
+            return;
+        }
+        if ($effInquiryDate && $effFollowUp && substr($effFollowUp, 0, 10) < substr($effInquiryDate, 0, 10)) {
+            http_response_code(400);
+            echo json_encode(["message" => "Follow-up date cannot be earlier than the enquiry date."]);
             return;
         }
 
@@ -173,7 +324,7 @@ function updateEnquiry($pdo, $id, $body) {
         }
         if (isset($body['phone'])) {
             $fields[] = "phone = ?";
-            $params[] = trim($body['phone']);
+            $params[] = $effPhone;
         }
         if (array_key_exists('email', $body)) {
             $fields[] = "email = ?";
@@ -307,30 +458,25 @@ function checkPhone($pdo, $phone) {
     ensureEnquiriesTableSchema($pdo);
     $phone = trim($phone ?? '');
     if (!$phone) {
-        echo json_encode(["exists" => false]);
+        echo json_encode(["exists" => false, "matches" => []]);
         return;
     }
-    $digits = preg_replace('/\D/', '', $phone);
-    $last10 = strlen($digits) >= 10 ? substr($digits, -10) : $digits;
-
-    $stmt = $pdo->prepare("SELECT id, name, phone, course, status, created_at, inquiry_date FROM enquiries WHERE phone LIKE ? OR phone LIKE ? ORDER BY id DESC LIMIT 1");
-    $stmt->execute(["%{$last10}", "%{$phone}%"]);
-    $existing = $stmt->fetch();
-    if ($existing) {
+    $matches = findCrossModulePhoneMatches($pdo, $phone);
+    $firstEnquiry = null;
+    foreach ($matches as $m) {
+        if ($m['module'] === 'enquiry') {
+            $firstEnquiry = $m;
+            break;
+        }
+    }
+    if (!empty($matches)) {
         echo json_encode([
             "exists" => true,
-            "enquiry" => [
-                "id" => (int)$existing['id'],
-                "name" => $existing['name'],
-                "phone" => $existing['phone'],
-                "course" => $existing['course'],
-                "status" => $existing['status'],
-                "inquiryDate" => !empty($existing['inquiry_date']) ? $existing['inquiry_date'] : substr($existing['created_at'], 0, 10),
-                "createdAt" => $existing['created_at']
-            ]
+            "enquiry" => $firstEnquiry,
+            "matches" => $matches
         ]);
     } else {
-        echo json_encode(["exists" => false]);
+        echo json_encode(["exists" => false, "matches" => []]);
     }
 }
 
@@ -344,48 +490,61 @@ function createEnquiry($pdo, $body) {
         http_response_code(400);
         die(json_encode(["message" => "Name and phone required."]));
     }
-    
-    $digits = preg_replace('/\D/', '', $phone);
-    $last10 = strlen($digits) >= 10 ? substr($digits, -10) : $digits;
 
-    // Check for existing contacts before creating a duplicate record (Phase 2.2)
-    $stmt = $pdo->prepare("SELECT id, name, phone, course, status, created_at, inquiry_date FROM enquiries WHERE phone LIKE ? OR phone LIKE ? ORDER BY id DESC LIMIT 1");
-    $stmt->execute(["%{$last10}", "%{$phone}%"]);
-    $existing = $stmt->fetch();
+    $phoneCheck = validateIndianMobilePhp($phone);
+    if (!$phoneCheck['ok']) {
+        http_response_code(400);
+        die(json_encode(["message" => $phoneCheck['error']]));
+    }
+    $phone = $phoneCheck['normalized'];
+
+    $inquiryDate = !empty($body['date']) ? trim($body['date']) : (!empty($body['inquiryDate']) ? trim($body['inquiryDate']) : date('Y-m-d'));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $inquiryDate)) {
+        $inquiryDate = date('Y-m-d');
+    }
+    $status = trim($body['status'] ?? 'New Enquiry') ?: 'New Enquiry';
+    $followUpDate = sanitizeStoredDatePhp($body['followUpDate'] ?? ($body['follow_up_date'] ?? null));
+    if (!isClosedLeadStatusPhp($status) && !isValidFollowUpDatePhp($followUpDate)) {
+        http_response_code(400);
+        die(json_encode(["message" => "Active leads must have a valid next follow-up date."]));
+    }
+    if ($followUpDate && substr($followUpDate, 0, 10) < substr($inquiryDate, 0, 10)) {
+        http_response_code(400);
+        die(json_encode(["message" => "Follow-up date cannot be earlier than the enquiry date."]));
+    }
+
+    // Cross-module duplicate phone check (Enquiries, Online Admissions, Students)
+    $matches = findCrossModulePhoneMatches($pdo, $phone);
+    $existingEnq = null;
+    foreach ($matches as $m) {
+        if ($m['module'] === 'enquiry') {
+            $existingEnq = $m;
+            break;
+        }
+    }
 
     $allowRepeat = !empty($body['allowRepeatContact']);
 
-    if ($existing && !$allowRepeat) {
+    if (!empty($matches) && !$allowRepeat) {
         // Prevent accidental rapid duplicate submissions (identical phone and course in last 5 minutes)
         $course = trim($body['course'] ?? '');
-        $recentStmt = $pdo->prepare("SELECT id FROM enquiries WHERE (phone LIKE ? OR phone LIKE ?) AND course = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)");
-        $recentStmt->execute(["%{$last10}", "%{$phone}%", $course]);
+        $recentStmt = $pdo->prepare("SELECT id FROM enquiries WHERE COALESCE(is_deleted, 0) = 0 AND phone = ? AND course = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)");
+        $recentStmt->execute([$phone, $course]);
         if ($recent = $recentStmt->fetch()) {
             getEnquiries($pdo, $recent['id']);
             return;
         }
 
+        $primary = $existingEnq ?: $matches[0];
         http_response_code(409);
         echo json_encode([
             "error" => true,
             "conflict" => true,
-            "message" => "A contact with phone {$phone} already exists for {$existing['name']}.",
-            "existing" => [
-                "id" => (int)$existing['id'],
-                "name" => $existing['name'],
-                "phone" => $existing['phone'],
-                "course" => $existing['course'],
-                "status" => $existing['status'],
-                "inquiryDate" => !empty($existing['inquiry_date']) ? $existing['inquiry_date'] : substr($existing['created_at'], 0, 10),
-                "createdAt" => $existing['created_at']
-            ]
+            "message" => "A {$primary['label']} record with phone {$phone} already exists for {$primary['name']} ({$primary['ref']}).",
+            "existing" => $primary,
+            "matches" => $matches
         ]);
         return;
-    }
-    
-    $inquiryDate = !empty($body['date']) ? trim($body['date']) : (!empty($body['inquiryDate']) ? trim($body['inquiryDate']) : date('Y-m-d'));
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $inquiryDate)) {
-        $inquiryDate = date('Y-m-d');
     }
 
     $now = date('Y-m-d H:i:s');
@@ -393,32 +552,38 @@ function createEnquiry($pdo, $body) {
     $stmt = $pdo->prepare($sql);
     $stmt->execute([
         $name, $phone, $body['email'] ?? null, $body['city'] ?? null, $body['course'] ?? null,
-        $body['batch'] ?? null, $body['source'] ?? null, $body['status'] ?? 'New Enquiry',
-        $body['assignedTo'] ?? null, $body['followUpDate'] ?? null, $body['notes'] ?? null,
+        $body['batch'] ?? null, $body['source'] ?? null, $status,
+        $body['assignedTo'] ?? null, $followUpDate, $body['notes'] ?? null,
         $inquiryDate, $now, $now
     ]);
-    
+
     $id = $pdo->lastInsertId();
 
-    if ($existing && $allowRepeat) {
+    if (!empty($matches) && $allowRepeat) {
         try {
+            $primary = $existingEnq ?: $matches[0];
             $remStmt = $pdo->prepare("INSERT INTO remarks (enquiry_id, text, author, created_at) VALUES (?, ?, 'System', ?)");
-            $remStmt->execute([$id, "Additional inquiry recorded for existing contact {$existing['name']} (Previous Lead #{$existing['id']})", $now]);
+            $remStmt->execute([$id, "Additional inquiry recorded for existing {$primary['label']} {$primary['name']} ({$primary['ref']})", $now]);
         } catch (Exception $e) {}
     }
 
     getEnquiries($pdo, $id);
 }
 
-function deleteEnquiry($pdo, $id) {
+function deleteEnquiry($pdo, $id, $user = null) {
+    ensureEnquiriesTableSchema($pdo);
     $id = (int)$id;
-    ensureRemarksTable($pdo);
-    try {
-        $pdo->prepare("DELETE FROM remarks WHERE enquiry_id = ?")->execute([$id]);
-    } catch (Exception $e) {}
-    $stmt = $pdo->prepare("DELETE FROM enquiries WHERE id = ?");
-    $stmt->execute([$id]);
-    echo json_encode(["message" => "Enquiry deleted."]);
+    $actor = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
+    $now = date('Y-m-d H:i:s');
+    // Golden Rule: NEVER hard-delete production records — soft-delete only (remarks preserved)
+    $stmt = $pdo->prepare("UPDATE enquiries SET is_deleted = 1, deleted_at = ?, deleted_by = ?, updated_at = ? WHERE id = ? AND COALESCE(is_deleted, 0) = 0");
+    $stmt->execute([$now, $actor, $now, $id]);
+    if ($stmt->rowCount() === 0) {
+        http_response_code(404);
+        echo json_encode(["message" => "Enquiry not found or already deleted."]);
+        return;
+    }
+    echo json_encode(["message" => "Enquiry archived (soft-deleted). History preserved and restorable.", "softDeleted" => true]);
 }
 
 function bulkCreateEnquiries($pdo, $body) {
@@ -432,7 +597,7 @@ function bulkCreateEnquiries($pdo, $body) {
     $successCount = 0;
     $skipCount = 0;
     
-    $checkStmt = $pdo->prepare("SELECT id FROM enquiries WHERE phone = ?");
+    $checkStmt = $pdo->prepare("SELECT id FROM enquiries WHERE COALESCE(is_deleted, 0) = 0 AND phone = ?");
     $insertStmt = $pdo->prepare("INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, follow_up_date, notes, inquiry_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
     foreach ($leads as $lead) {

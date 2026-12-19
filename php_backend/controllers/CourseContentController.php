@@ -97,6 +97,16 @@ function ensureCourseContentTables($pdo) {
             }
         }
 
+        // Phase 2: Draft / Published states so only published content syncs to lbstimn.com
+        foreach (['course_content', 'course_syllabus', 'course_notes'] as $pubTable) {
+            try {
+                $pubCol = $pdo->query("SHOW COLUMNS FROM `{$pubTable}` LIKE 'publish_status'");
+                if (!$pubCol || $pubCol->rowCount() === 0) {
+                    $pdo->exec("ALTER TABLE `{$pubTable}` ADD COLUMN `publish_status` ENUM('draft','published') NOT NULL DEFAULT 'published'");
+                }
+            } catch (Exception $ePub) {}
+        }
+
         // Seed courses from existing courses if empty
         $count = $pdo->query("SELECT COUNT(*) FROM courses")->fetchColumn();
         if ($count == 0) {
@@ -447,11 +457,13 @@ function createCourseContent($pdo, $body, $user = null) {
     $order = (int)($body['content_order'] ?? $body['contentOrder'] ?? $body['order_index'] ?? $body['module_no'] ?? 0);
     $desc = trim($body['description'] ?? $body['content'] ?? '');
     $obj = trim($body['learning_objectives'] ?? $body['learningObjectives'] ?? '');
+    $rawPub = strtolower(trim((string)($body['publish_status'] ?? $body['publishStatus'] ?? 'draft')));
+    $publishStatus = in_array($rawPub, ['draft', 'published'], true) ? $rawPub : 'draft';
     $createdBy = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
 
     try {
-        $stmt = $pdo->prepare("INSERT INTO course_content (course_id, module_title, topic_title, content_order, description, learning_objectives, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$courseId, $moduleTitle, $topicTitle, $order, $desc, $obj, $createdBy]);
+        $stmt = $pdo->prepare("INSERT INTO course_content (course_id, module_title, topic_title, content_order, description, learning_objectives, publish_status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$courseId, $moduleTitle, $topicTitle, $order, $desc, $obj, $publishStatus, $createdBy]);
         $id = $pdo->lastInsertId();
 
         $f = $pdo->prepare("SELECT * FROM course_content WHERE id = ?");
@@ -493,6 +505,13 @@ function updateCourseContent($pdo, $id, $body) {
     if (isset($body['learning_objectives']) || isset($body['learningObjectives'])) {
         $fields[] = "learning_objectives = ?";
         $params[] = trim($body['learning_objectives'] ?? $body['learningObjectives']);
+    }
+    if (isset($body['publish_status']) || isset($body['publishStatus'])) {
+        $rawPub = strtolower(trim((string)($body['publish_status'] ?? $body['publishStatus'])));
+        if (in_array($rawPub, ['draft', 'published'], true)) {
+            $fields[] = "publish_status = ?";
+            $params[] = $rawPub;
+        }
     }
 
     if (empty($fields)) {
@@ -1151,9 +1170,9 @@ function getPublicCourseDetail($pdo, $identifier) {
             return;
         }
         $cid = (int)$course['id'];
-        $modStmt = $pdo->prepare("SELECT id, module_title, topic_title, content_order, description, learning_objectives FROM course_content WHERE course_id = ? ORDER BY content_order ASC, id ASC");
+        $modStmt = $pdo->prepare("SELECT id, module_title, topic_title, content_order, description, learning_objectives FROM course_content WHERE course_id = ? AND COALESCE(publish_status, 'published') = 'published' ORDER BY content_order ASC, id ASC");
         $modStmt->execute([$cid]);
-        $sylStmt = $pdo->prepare("SELECT id, title, version, summary FROM course_syllabus WHERE course_id = ? ORDER BY id DESC");
+        $sylStmt = $pdo->prepare("SELECT id, title, version, summary FROM course_syllabus WHERE course_id = ? AND COALESCE(publish_status, 'published') = 'published' ORDER BY id DESC");
         $sylStmt->execute([$cid]);
 
         $course['modules'] = $modStmt->fetchAll(PDO::FETCH_ASSOC);

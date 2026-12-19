@@ -254,39 +254,51 @@ export const dayDiff = (a, b) => {
 
 export const localDate = (s) => {
   if (!s) return null;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s).trim());
-  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+  const raw = String(s).trim();
+  if (!raw || raw.startsWith("0000-00-00") || raw.startsWith("1899-")) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) return null;
+  const year = +m[1];
+  const month = +m[2];
+  const day = +m[3];
+  if (year <= 1900 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(year, month - 1, day);
+  return isNaN(d) || d.getFullYear() <= 1900 ? null : d;
 };
 
 export const parseDate = (v) => {
   if (!v) return null;
-  if (v instanceof Date) return isNaN(v) ? null : v;
-  const l = localDate(String(v));
+  if (v instanceof Date) {
+    return isNaN(v) || v.getFullYear() <= 1900 ? null : v;
+  }
+  const raw = String(v).trim();
+  if (!raw || raw.startsWith("0000-00-00") || raw.startsWith("1899-")) return null;
+  const l = localDate(raw);
   if (l) return l;
-  const d = new Date(v);
-  return isNaN(d) ? null : d;
+  const d = new Date(raw);
+  return isNaN(d) || d.getFullYear() <= 1900 ? null : d;
 };
 
 export const fmtDate = (v) => {
   const d = parseDate(v);
-  return d ? `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}` : "–";
+  return d ? `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}` : "Not set";
 };
 
 export const fmtDay = (v) => {
   const d = parseDate(v);
-  if (!d) return "–";
+  if (!d) return "Not set";
   const curYear = new Date().getFullYear();
   return `${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() === curYear ? "" : ` ${d.getFullYear()}`}`;
 };
 
 export const fmtShort = (value) => {
   const d = parseDate(value);
-  return d ? `${d.getDate()} ${MON[d.getMonth()]}` : "–";
+  return d ? `${d.getDate()} ${MON[d.getMonth()]}` : "Not set";
 };
 
 export const fmtDateTime = (v) => {
   const d = parseDate(v);
-  if (!d) return "";
+  if (!d) return "Not set";
   const h = d.getHours();
   const m = String(d.getMinutes()).padStart(2, "0");
   const ampm = h < 12 ? "AM" : "PM";
@@ -548,6 +560,51 @@ export function getSuggestedFollowUpDate(fromDate = new Date()) {
     d.setDate(d.getDate() + 1);
   }
   return isoDay(d);
+}
+
+const PLACEHOLDER_PHONES = new Set([
+  "9876543223",
+  "9876543210",
+  "9898989898",
+  "9999999999",
+  "8888888888",
+  "7777777777",
+  "6666666666",
+  "9000000000",
+  "9988776655",
+  "9123456789",
+  "9090909090",
+  "9876500000"
+]);
+
+export function validateIndianMobile(phone) {
+  const digits = String(phone || "").replace(/\D/g, "");
+  let ten = digits;
+  if (digits.length === 12 && digits.startsWith("91")) ten = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) ten = digits.slice(1);
+
+  if (!/^[6-9]\d{9}$/.test(ten)) {
+    return { ok: false, normalized: "", error: "Enter a valid 10-digit Indian mobile number starting with 6–9." };
+  }
+  if (/^(\d)\1{9}$/.test(ten) || /^(\d\d)\1{4}$/.test(ten) || PLACEHOLDER_PHONES.has(ten)) {
+    return { ok: false, normalized: "", error: "Placeholder or fake phone numbers are not allowed. Enter the student's real mobile number." };
+  }
+  return { ok: true, normalized: ten, error: "" };
+}
+
+export function validateEnquiryDates({ inquiryDate, followUpDate, status = "New Enquiry" }) {
+  const ns = normalizeStatus(status);
+  const isClosed = ns === "Admission Confirmed" || ns === "Lost / Closed";
+  const inq = parseDate(inquiryDate);
+  const fu = parseDate(followUpDate);
+
+  if (!isClosed && (!fu || fu.getFullYear() < 2020)) {
+    return { ok: false, field: "followUpDate", error: "Active leads must have a next follow-up date." };
+  }
+  if (inq && fu && sod(fu) < sod(inq)) {
+    return { ok: false, field: "followUpDate", error: "Follow-up date cannot be earlier than the enquiry date." };
+  }
+  return { ok: true, field: "", error: "" };
 }
 
 // Phone normalization for validation, dialer, and WhatsApp (Phase 2.2 & 2.8)

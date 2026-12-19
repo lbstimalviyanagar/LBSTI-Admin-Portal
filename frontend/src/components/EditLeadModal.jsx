@@ -16,7 +16,9 @@ import {
   translateText,
   getSuggestedFollowUpDate,
   getTelUrl,
-  getWhatsAppUrl
+  getWhatsAppUrl,
+  validateIndianMobile,
+  validateEnquiryDates
 } from '../utils/helpers';
 import api from '../services/api';
 import {
@@ -68,9 +70,9 @@ export default function EditLeadModal({
     api.getCourses()
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
-          const names = data.map(c => c.name).filter(Boolean);
-          const merged = Array.from(new Set([...names, ...COURSES, lead?.course].filter(Boolean))).sort();
-          setCoursesList(merged);
+          const activeNames = data.filter(c => c && (c.is_active === undefined || Number(c.is_active) === 1)).map(c => c.name).filter(Boolean);
+          const merged = Array.from(new Set([...activeNames, lead?.course].filter(Boolean))).sort();
+          if (merged.length > 0) setCoursesList(merged);
         }
       })
       .catch(() => {});
@@ -358,9 +360,18 @@ export default function EditLeadModal({
       onToast("Student name cannot be empty.", true);
       return;
     }
-    const cleanPhone = (formData.phone || '').replace(/\D/g, '');
-    if (!cleanPhone || cleanPhone.length !== 10) {
-      onToast("Enter exactly 10 digits for the mobile number.", true);
+    const phoneCheck = validateIndianMobile(formData.phone);
+    if (!phoneCheck.ok) {
+      onToast(phoneCheck.error, true);
+      return;
+    }
+    const dateCheck = validateEnquiryDates({
+      inquiryDate: formData.inquiryDate,
+      followUpDate: formData.followUpDate,
+      status: formData.status
+    });
+    if (!dateCheck.ok) {
+      onToast(dateCheck.error, true);
       return;
     }
 
@@ -370,6 +381,7 @@ export default function EditLeadModal({
         patch[key] = formData[key];
       }
     }
+    if (patch.phone !== undefined) patch.phone = phoneCheck.normalized;
     if (patch.source) patch.source = normalizeLeadSource(patch.source);
     if (patch.assignedTo) patch.assignedTo = canonicalCounselorName(patch.assignedTo);
 

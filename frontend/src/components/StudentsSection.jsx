@@ -1811,7 +1811,10 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   required
                 >
                   <option value="">Select a Course...</option>
-                  {COURSES.map(c => {
+                  {(courseCatalog.length > 0
+                    ? Array.from(new Set(courseCatalog.filter(c => c && (c.is_active === undefined || Number(c.is_active) === 1)).map(c => c.name).filter(Boolean))).sort()
+                    : COURSES
+                  ).map(c => {
                     const alreadyActive = matchedExistingActiveEnrollments.some(
                       en => String(en.course || "").trim().toLowerCase() === String(c).trim().toLowerCase()
                     );

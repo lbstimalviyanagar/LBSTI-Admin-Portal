@@ -367,7 +367,7 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     } elseif ($id && ($method === 'PUT' || $method === 'PATCH')) {
         updateEnquiry($pdo, $id, $body);
     } elseif ($id && $method === 'DELETE') {
-        deleteEnquiry($pdo, $id);
+        deleteEnquiry($pdo, $id, $user);
     } elseif ($id && $method === 'GET') {
         getEnquiries($pdo, $id, $subAction);
     } elseif (!$id && $method === 'POST') {
@@ -395,10 +395,11 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
             die(json_encode(["message" => "Forbidden"]));
         }
 
-        if ($method === 'GET') getUsers($pdo);
+        if ($id && $sub === 'assigned-records' && $method === 'GET') getUserAssignedRecords($pdo, $id);
+        elseif ($method === 'GET') getUsers($pdo);
         elseif ($method === 'POST') createUser($pdo, $body);
         elseif ($method === 'PUT' || $method === 'PATCH') updateUser($pdo, $id, $body, $user);
-        elseif ($method === 'DELETE') deleteUser($pdo, $id, $user);
+        elseif ($method === 'DELETE') deleteUser($pdo, $id, $user, $body);
     }
 } elseif (strpos($route, 'fees') === 0) {
     require 'controllers/FeeController.php';

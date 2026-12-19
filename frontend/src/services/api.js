@@ -478,9 +478,14 @@ export const api = {
     });
   },
 
-  async deleteUser(id) {
+  async getUserAssignedRecords(id) {
+    return request(`/users/${id}/assigned-records`, { method: "GET" });
+  },
+
+  async deleteUser(id, body = null) {
     return request(`/users/${id}`, {
-      method: "DELETE"
+      method: "DELETE",
+      ...(body ? { body } : {})
     });
   },
   async updateMyAvatar(payload) {

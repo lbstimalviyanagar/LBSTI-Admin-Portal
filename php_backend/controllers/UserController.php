@@ -72,6 +72,138 @@ function hasMenuPermissionsColumn($pdo) {
     }
 }
 
+function countAssignedRecordsForUser($pdo, $userRow) {
+    $uid = (int)($userRow['id'] ?? 0);
+    $fullName = trim((string)($userRow['full_name'] ?? ''));
+    $username = trim((string)($userRow['username'] ?? ''));
+    $openLeads = 0;
+    $openBatches = 0;
+    $openTasks = 0;
+
+    if ($fullName !== '' || $username !== '') {
+        try {
+            $names = [];
+            if ($fullName !== '') $names[] = strtolower($fullName);
+            if ($username !== '') $names[] = strtolower($username);
+            $names = array_values(array_unique($names));
+            $placeholders = implode(',', array_fill(0, count($names), '?'));
+            $stmt = $pdo->prepare("
+                SELECT COUNT(*) FROM enquiries
+                WHERE COALESCE(is_deleted, 0) = 0
+                  AND LOWER(TRIM(COALESCE(assigned_to, ''))) IN ({$placeholders})
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('admission confirmed', 'confirmed', 'admitted', 'enrolled', 'lost / closed', 'lost', 'closed', 'dropped')
+            ");
+            $stmt->execute($names);
+            $openLeads = (int)$stmt->fetchColumn();
+        } catch (Exception $e) {}
+    }
+
+    if ($uid > 0) {
+        try {
+            $bStmt = $pdo->prepare("
+                SELECT COUNT(*) FROM institute_batches
+                WHERE instructor_id = ?
+                  AND LOWER(TRIM(COALESCE(status, 'ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived')
+            ");
+            $bStmt->execute([$uid]);
+            $openBatches = (int)$bStmt->fetchColumn();
+        } catch (Exception $e) {}
+
+        try {
+            $tStmt = $pdo->prepare("
+                SELECT COUNT(*) FROM staff_tasks
+                WHERE assigned_to = ?
+                  AND LOWER(TRIM(COALESCE(status, 'pending'))) NOT IN ('completed', 'closed', 'cancelled')
+            ");
+            $tStmt->execute([$uid]);
+            $openTasks = (int)$tStmt->fetchColumn();
+        } catch (Exception $e) {}
+    }
+
+    return [
+        "userId" => $uid,
+        "openLeadsCount" => $openLeads,
+        "openBatchesCount" => $openBatches,
+        "openTasksCount" => $openTasks,
+        "totalCount" => $openLeads + $openBatches + $openTasks
+    ];
+}
+
+function getUserAssignedRecords($pdo, $id) {
+    $id = (int)$id;
+    $stmt = $pdo->prepare("SELECT id, username, full_name, is_active FROM portal_users WHERE id = ? LIMIT 1");
+    $stmt->execute([$id]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        http_response_code(404);
+        echo json_encode(["message" => "User not found."]);
+        return;
+    }
+    echo json_encode(countAssignedRecordsForUser($pdo, $row));
+}
+
+function reassignUserRecordsInTransaction($pdo, $fromUser, $toUser, $actorName = 'Admin') {
+    $fromId = (int)$fromUser['id'];
+    $toId = (int)$toUser['id'];
+    $toName = trim((string)($toUser['full_name'] ?: $toUser['username']));
+    $fromNames = array_values(array_unique(array_filter([
+        strtolower(trim((string)($fromUser['full_name'] ?? ''))),
+        strtolower(trim((string)($fromUser['username'] ?? '')))
+    ])));
+
+    $reassignedLeads = 0;
+    $reassignedBatches = 0;
+    $reassignedTasks = 0;
+    $now = date('Y-m-d H:i:s');
+
+    if (!empty($fromNames)) {
+        $ph = implode(',', array_fill(0, count($fromNames), '?'));
+        $leadRowsStmt = $pdo->prepare("
+            SELECT id FROM enquiries
+            WHERE COALESCE(is_deleted, 0) = 0
+              AND LOWER(TRIM(COALESCE(assigned_to, ''))) IN ({$ph})
+              AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('admission confirmed', 'confirmed', 'admitted', 'enrolled', 'lost / closed', 'lost', 'closed', 'dropped')
+        ");
+        $leadRowsStmt->execute($fromNames);
+        $leadIds = $leadRowsStmt->fetchAll(PDO::FETCH_COLUMN);
+
+        if (!empty($leadIds)) {
+            $updLead = $pdo->prepare("UPDATE enquiries SET assigned_to = ?, updated_at = ? WHERE id = ?");
+            $remIns = $pdo->prepare("INSERT INTO remarks (enquiry_id, text, author, created_at) VALUES (?, ?, ?, ?)");
+            $oldLabel = trim((string)($fromUser['full_name'] ?: $fromUser['username']));
+            foreach ($leadIds as $lid) {
+                $updLead->execute([$toName, $now, (int)$lid]);
+                try {
+                    $remIns->execute([(int)$lid, "Lead reassigned from {$oldLabel} to {$toName} upon account deactivation.", $actorName, $now]);
+                } catch (Exception $e) {}
+                $reassignedLeads++;
+            }
+        }
+    }
+
+    $updBatch = $pdo->prepare("
+        UPDATE institute_batches SET instructor_id = ?
+        WHERE instructor_id = ?
+          AND LOWER(TRIM(COALESCE(status, 'ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived')
+    ");
+    $updBatch->execute([$toId, $fromId]);
+    $reassignedBatches = $updBatch->rowCount();
+
+    $updTask = $pdo->prepare("
+        UPDATE staff_tasks SET assigned_to = ?, assignee_name = ?
+        WHERE assigned_to = ?
+          AND LOWER(TRIM(COALESCE(status, 'pending'))) NOT IN ('completed', 'closed', 'cancelled')
+    ");
+    $updTask->execute([$toId, $toName, $fromId]);
+    $reassignedTasks = $updTask->rowCount();
+
+    return [
+        "leads" => $reassignedLeads,
+        "batches" => $reassignedBatches,
+        "tasks" => $reassignedTasks
+    ];
+}
+
 function getUsers($pdo) {
     ensureUserAvatarColumn($pdo);
     $stmt = $pdo->query("
@@ -314,8 +446,47 @@ function updateUser($pdo, $id, $body, $actor = null) {
     }
 
     $params[] = $id;
+    $deactivatingNow = ($isActive === false && (int)($current['is_active'] ?? 1) === 1);
+    $reassignToUser = null;
+    $assignedCounts = null;
+
+    if ($deactivatingNow) {
+        $assignedCounts = countAssignedRecordsForUser($pdo, $current);
+        if ($assignedCounts['totalCount'] > 0) {
+            $reassignToId = (int)($body['reassignToUserId'] ?? $body['reassign_to_user_id'] ?? 0);
+            if ($reassignToId < 1 || $reassignToId === $id) {
+                http_response_code(409);
+                echo json_encode([
+                    "error" => true,
+                    "conflict" => true,
+                    "reassignmentRequired" => true,
+                    "openLeadsCount" => $assignedCounts['openLeadsCount'],
+                    "openBatchesCount" => $assignedCounts['openBatchesCount'],
+                    "openTasksCount" => $assignedCounts['openTasksCount'],
+                    "totalCount" => $assignedCounts['totalCount'],
+                    "message" => "Reassign {$assignedCounts['openLeadsCount']} open lead(s), {$assignedCounts['openBatchesCount']} active batch(es), and {$assignedCounts['openTasksCount']} open task(s) before deactivating this user."
+                ]);
+                return;
+            }
+            $targetStmt = $pdo->prepare("SELECT id, username, full_name, is_active FROM portal_users WHERE id = ? AND is_active = 1 LIMIT 1");
+            $targetStmt->execute([$reassignToId]);
+            $reassignToUser = $targetStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$reassignToUser) {
+                http_response_code(400);
+                echo json_encode(["message" => "Select an active replacement staff account for reassignment."]);
+                return;
+            }
+        }
+    }
+
     $pdo->beginTransaction();
     try {
+        $reassignedSummary = null;
+        if ($deactivatingNow && $reassignToUser) {
+            $actorName = trim((string)($actor['name'] ?? $actor['username'] ?? 'Admin'));
+            $reassignedSummary = reassignUserRecordsInTransaction($pdo, $current, $reassignToUser, $actorName);
+        }
+
         $sql = "UPDATE portal_users SET " . implode(', ', $updates) . " WHERE id = ?";
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
@@ -350,7 +521,7 @@ function updateUser($pdo, $id, $body, $actor = null) {
     }
 }
 
-function deleteUser($pdo, $id, $actor = null) {
+function deleteUser($pdo, $id, $actor = null, $body = null) {
     $id = (int)$id;
     if ($id < 1) {
         http_response_code(400);
@@ -362,16 +533,55 @@ function deleteUser($pdo, $id, $actor = null) {
         echo json_encode(["message" => "You cannot deactivate your own account."]);
         return;
     }
-    $stmt = $pdo->prepare("UPDATE portal_users SET is_active = 0 WHERE id = ?");
-    $stmt->execute([$id]);
-    if ($stmt->rowCount() === 0) {
-        $exists = $pdo->prepare("SELECT id FROM portal_users WHERE id = ?");
-        $exists->execute([$id]);
-        if (!$exists->fetchColumn()) {
-            http_response_code(404);
-            echo json_encode(["message" => "User not found."]);
+    $uStmt = $pdo->prepare("SELECT id, username, full_name, is_active FROM portal_users WHERE id = ? LIMIT 1");
+    $uStmt->execute([$id]);
+    $current = $uStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$current) {
+        http_response_code(404);
+        echo json_encode(["message" => "User not found."]);
+        return;
+    }
+
+    $assignedCounts = countAssignedRecordsForUser($pdo, $current);
+    $reassignToUser = null;
+    if ($assignedCounts['totalCount'] > 0) {
+        $reassignToId = (int)($body['reassignToUserId'] ?? $body['reassign_to_user_id'] ?? 0);
+        if ($reassignToId < 1 || $reassignToId === $id) {
+            http_response_code(409);
+            echo json_encode([
+                "error" => true,
+                "conflict" => true,
+                "reassignmentRequired" => true,
+                "openLeadsCount" => $assignedCounts['openLeadsCount'],
+                "openBatchesCount" => $assignedCounts['openBatchesCount'],
+                "openTasksCount" => $assignedCounts['openTasksCount'],
+                "totalCount" => $assignedCounts['totalCount'],
+                "message" => "Reassign {$assignedCounts['openLeadsCount']} open lead(s), {$assignedCounts['openBatchesCount']} active batch(es), and {$assignedCounts['openTasksCount']} open task(s) before deactivating this user."
+            ]);
             return;
         }
+        $targetStmt = $pdo->prepare("SELECT id, username, full_name, is_active FROM portal_users WHERE id = ? AND is_active = 1 LIMIT 1");
+        $targetStmt->execute([$reassignToId]);
+        $reassignToUser = $targetStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$reassignToUser) {
+            http_response_code(400);
+            echo json_encode(["message" => "Select an active replacement staff account for reassignment."]);
+            return;
+        }
+    }
+
+    $pdo->beginTransaction();
+    try {
+        if ($reassignToUser) {
+            $actorName = trim((string)($actor['name'] ?? $actor['username'] ?? 'Admin'));
+            reassignUserRecordsInTransaction($pdo, $current, $reassignToUser, $actorName);
+        }
+        $stmt = $pdo->prepare("UPDATE portal_users SET is_active = 0 WHERE id = ?");
+        $stmt->execute([$id]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        throw $e;
     }
     echo json_encode(["message" => "User account deactivated. Historical records were preserved."]);
 }

@@ -9,7 +9,9 @@ import {
   STATUSES,
   COUNSELORS,
   isoDay,
-  getSuggestedFollowUpDate
+  getSuggestedFollowUpDate,
+  validateIndianMobile,
+  validateEnquiryDates
 } from '../utils/helpers';
 import api from '../services/api';
 
@@ -39,17 +41,17 @@ export default function NewEnquiryForm({
 
   // Duplicate contact detection state (Phase 2.2)
   const [duplicateContact, setDuplicateContact] = useState(null);
+  const [duplicateMatches, setDuplicateMatches] = useState([]);
   const [allowRepeatContact, setAllowRepeatContact] = useState(false);
   const [checkingPhone, setCheckingPhone] = useState(false);
 
-  // Fetch dynamic courses list from backend
+  // Fetch canonical active courses list directly from backend master table
   useEffect(() => {
     api.getCourses()
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
-          const names = data.map(c => c.name).filter(Boolean);
-          const merged = Array.from(new Set([...names, ...COURSES])).sort();
-          setCoursesList(merged);
+          const names = Array.from(new Set(data.filter(c => c && (c.is_active === undefined || Number(c.is_active) === 1)).map(c => c.name).filter(Boolean))).sort();
+          if (names.length > 0) setCoursesList(names);
         }
       })
       .catch(() => {});
@@ -83,17 +85,22 @@ export default function NewEnquiryForm({
     nameInputRef.current?.focus();
   }, []);
 
-  // Check phone for existing contact on blur or completion
+  // Check phone for existing contact across Enquiries, Online Admissions & Students
   const handlePhoneBlur = async () => {
-    const clean = formData.phone.replace(/\D/g, '');
-    if (clean.length < 10) return;
+    const check = validateIndianMobile(formData.phone);
+    if (!check.ok) return;
     setCheckingPhone(true);
     try {
-      const res = await api.checkPhone(clean);
-      if (res && res.exists && res.enquiry) {
-        setDuplicateContact(res.enquiry);
+      const res = await api.checkPhone(check.normalized);
+      const matches = Array.isArray(res?.matches) ? res.matches : (res?.enquiry ? [{ ...res.enquiry, module: 'enquiry', label: 'Enquiry', ref: `ENQ-#${res.enquiry.id}` }] : []);
+      if (res && res.exists && matches.length > 0) {
+        setDuplicateMatches(matches);
+        setDuplicateContact(res.enquiry || matches[0]);
+        setAllowRepeatContact(false);
       } else {
+        setDuplicateMatches([]);
         setDuplicateContact(null);
+        setAllowRepeatContact(false);
       }
     } catch (e) {
     } finally {
@@ -165,15 +172,26 @@ export default function NewEnquiryForm({
     if (!formData.name.trim() || formData.name.trim().length < 2) {
       errs.name = "Enter the student's name.";
     }
-    const cleanPhone = formData.phone.replace(/\D/g, '');
-    if (!cleanPhone || cleanPhone.length !== 10) {
-      errs.phone = "Enter exactly 10 digits for the mobile number.";
+    const phoneCheck = validateIndianMobile(formData.phone);
+    if (!phoneCheck.ok) {
+      errs.phone = phoneCheck.error;
     }
     if (!formData.course) {
       errs.course = "Choose a course.";
     }
     if (!formData.date) {
       errs.date = "Please select an inquiry date.";
+    }
+    const dateCheck = validateEnquiryDates({
+      inquiryDate: formData.date,
+      followUpDate: formData.followUpDate,
+      status: formData.status || 'New Enquiry'
+    });
+    if (!dateCheck.ok) {
+      errs[dateCheck.field || 'followUpDate'] = dateCheck.error;
+    }
+    if (duplicateContact && !allowRepeatContact) {
+      errs.duplicate = "Please review the existing record above and click 'Confirm & Create Duplicate' if you still want to add a new enquiry.";
     }
     setErrors(errs);
     return Object.keys(errs).length === 0;
@@ -188,13 +206,14 @@ export default function NewEnquiryForm({
       setIsListening(false);
     }
 
+    const phoneCheck = validateIndianMobile(formData.phone);
     setSubmitting(true);
     try {
       await onSubmit({
         date: formData.date,
         inquiryDate: formData.date,
         name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        phone: phoneCheck.normalized,
         city: formData.city.trim(),
         course: formData.course,
         batch: formData.batch,
@@ -203,11 +222,14 @@ export default function NewEnquiryForm({
         status: formData.status || 'New Enquiry',
         followUpDate: formData.followUpDate || '',
         notes: formData.notes.trim(),
-        allowRepeatContact: allowRepeatContact || !!duplicateContact
+        allowRepeatContact: allowRepeatContact
       });
     } catch (err) {
-      if (err.data && err.data.conflict && err.data.existing) {
-        setDuplicateContact(err.data.existing);
+      if (err.data && err.data.conflict && (err.data.existing || err.data.matches)) {
+        const matches = Array.isArray(err.data.matches) ? err.data.matches : [err.data.existing];
+        setDuplicateMatches(matches.filter(Boolean));
+        setDuplicateContact(err.data.existing || matches[0]);
+        setAllowRepeatContact(false);
       }
     } finally {
       setSubmitting(false);
@@ -229,6 +251,7 @@ export default function NewEnquiryForm({
       notes: ''
     });
     setDuplicateContact(null);
+    setDuplicateMatches([]);
     setAllowRepeatContact(false);
     setErrors({});
     setVoiceState('');
@@ -240,7 +263,7 @@ export default function NewEnquiryForm({
         <div className="form-body">
           <h3>Add New Lead</h3>
 
-          {/* Duplicate Contact Detection Banner (Phase 2.2) */}
+          {/* Duplicate Contact Detection Banner (Cross-module: Enquiries, Online Admissions, Students) */}
           {duplicateContact && (
             <div style={{
               background: '#fef3c7',
@@ -250,29 +273,38 @@ export default function NewEnquiryForm({
               marginBottom: '18px',
               color: '#92400e'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
                 <div>
-                  <b style={{ fontSize: '0.95rem' }}>⚠️ Existing Contact Detected</b>
-                  <p style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
-                    A lead already exists for <b>{duplicateContact.name}</b> (Lead #{duplicateContact.id} · Course: {duplicateContact.course || 'None'} · Status: {duplicateContact.status}).
-                  </p>
+                  <b style={{ fontSize: '0.95rem' }}>⚠️ Existing Contact Detected ({duplicateMatches.length || 1} match{(duplicateMatches.length || 1) === 1 ? '' : 'es'})</b>
+                  {(duplicateMatches.length > 0 ? duplicateMatches : [duplicateContact]).map((m, idx) => (
+                    <p key={`${m.module || 'enq'}-${m.id}-${idx}`} style={{ margin: '4px 0 0', fontSize: '0.85rem' }}>
+                      <b>{m.label || 'Enquiry'}</b> ({m.ref || `#${m.id}`}): <b>{m.name}</b>
+                      {m.course ? ` · Course: ${m.course}` : ''} · Status: {m.status}
+                    </p>
+                  ))}
+                  {errors.duplicate && (
+                    <p style={{ margin: '6px 0 0', fontSize: '0.82rem', color: '#b91c1c', fontWeight: 700 }}>{errors.duplicate}</p>
+                  )}
                 </div>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  {onOpenEditLead && (
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {onOpenEditLead && (duplicateMatches.find(m => m.module === 'enquiry') || duplicateContact?.id) && (
                     <button
                       type="button"
                       className="btn sm"
-                      onClick={() => onOpenEditLead(duplicateContact.id)}
+                      onClick={() => onOpenEditLead((duplicateMatches.find(m => m.module === 'enquiry') || duplicateContact).id)}
                     >
-                      View Existing Record
+                      View Existing Enquiry
                     </button>
                   )}
                   <button
                     type="button"
                     className="btn sm ok"
-                    onClick={() => setAllowRepeatContact(true)}
+                    onClick={() => {
+                      setAllowRepeatContact(true);
+                      if (errors.duplicate) setErrors(prev => ({ ...prev, duplicate: '' }));
+                    }}
                   >
-                    {allowRepeatContact ? '✓ Additional Inquiry Enabled' : 'Allow Additional Inquiry'}
+                    {allowRepeatContact ? '✓ Duplicate Creation Confirmed' : 'Confirm & Create Duplicate'}
                   </button>
                 </div>
               </div>

@@ -34,6 +34,13 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     message: '',
     onConfirm: () => {}
   });
+  const [reassignModal, setReassignModal] = useState({
+    open: false,
+    user: null,
+    counts: { openLeadsCount: 0, openBatchesCount: 0, openTasksCount: 0, totalCount: 0 },
+    targetUserId: '',
+    busy: false
+  });
 
   const loadUsers = async () => {
     setLoading(true);
@@ -171,11 +178,30 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     }
   };
 
-  const handleToggleUserActive = (user) => {
+  const handleToggleUserActive = async (user) => {
     const nextIsActive = !user.isActive;
     if (!nextIsActive && String(user.id) === String(currentUser?.id)) {
       addToast("You cannot deactivate your own account.", true);
       return;
+    }
+
+    if (!nextIsActive) {
+      try {
+        const counts = await api.getUserAssignedRecords(user.id);
+        if (counts && Number(counts.totalCount) > 0) {
+          const candidates = users.filter(u => u.isActive && String(u.id) !== String(user.id) && String(u.role || '').toLowerCase() !== 'student');
+          setReassignModal({
+            open: true,
+            user,
+            counts,
+            targetUserId: candidates[0] ? String(candidates[0].id) : '',
+            busy: false
+          });
+          return;
+        }
+      } catch (err) {
+        // Proceed to confirm dialog; server still enforces reassignment with HTTP 409
+      }
     }
 
     setConfirmDialog({
@@ -190,12 +216,43 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
           addToast(nextIsActive ? "User account reactivated." : "User account deactivated.");
           loadUsers();
         } catch (err) {
-          addToast(err.message || "Failed to update user status.", true);
+          if (err?.data?.reassignmentRequired) {
+            const candidates = users.filter(u => u.isActive && String(u.id) !== String(user.id) && String(u.role || '').toLowerCase() !== 'student');
+            setReassignModal({
+              open: true,
+              user,
+              counts: err.data,
+              targetUserId: candidates[0] ? String(candidates[0].id) : '',
+              busy: false
+            });
+          } else {
+            addToast(err.message || "Failed to update user status.", true);
+          }
         } finally {
           setConfirmDialog(prev => ({ ...prev, isOpen: false }));
         }
       }
     });
+  };
+
+  const handleConfirmReassignDeactivate = async () => {
+    if (!reassignModal.user || !reassignModal.targetUserId) {
+      addToast("Select an active staff member to reassign records to.", true);
+      return;
+    }
+    setReassignModal(prev => ({ ...prev, busy: true }));
+    try {
+      await api.updateUser(reassignModal.user.id, {
+        isActive: false,
+        reassignToUserId: Number(reassignModal.targetUserId)
+      });
+      addToast(`${reassignModal.user.fullName} deactivated and assigned records reassigned.`);
+      setReassignModal({ open: false, user: null, counts: { openLeadsCount: 0, openBatchesCount: 0, openTasksCount: 0, totalCount: 0 }, targetUserId: '', busy: false });
+      loadUsers();
+    } catch (err) {
+      addToast(err.message || "Unable to reassign and deactivate user.", true);
+      setReassignModal(prev => ({ ...prev, busy: false }));
+    }
   };
 
   return (
@@ -477,6 +534,60 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
           <button type="button" className="btn" onClick={handleCloseModal}>Cancel</button>
           <button className="btn primary" type="submit" form="user-form">
             {editingUser ? 'Update User' : 'Create User'}
+          </button>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={reassignModal.open}
+        onClose={() => !reassignModal.busy && setReassignModal(prev => ({ ...prev, open: false }))}
+        title="Reassign Work Before Deactivation"
+        size="sm"
+      >
+        <div className="modal-body" style={{ display: 'grid', gap: '12px' }}>
+          <p style={{ margin: 0, fontSize: '0.9rem', color: '#334155' }}>
+            <b>{reassignModal.user?.fullName}</b> still owns active items. Transfer them to an active staff member before deactivating:
+          </p>
+          <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '8px', padding: '10px 12px', fontSize: '0.86rem', color: '#92400e', display: 'grid', gap: '4px' }}>
+            <div>• Open Leads: <b>{reassignModal.counts.openLeadsCount || 0}</b></div>
+            <div>• Active Batches: <b>{reassignModal.counts.openBatchesCount || 0}</b></div>
+            <div>• Open Tasks: <b>{reassignModal.counts.openTasksCount || 0}</b></div>
+          </div>
+          <div className="fld">
+            <label htmlFor="reassign-target-user">Transfer all items to <em>*</em></label>
+            <select
+              id="reassign-target-user"
+              className="select"
+              value={reassignModal.targetUserId}
+              onChange={(e) => setReassignModal(prev => ({ ...prev, targetUserId: e.target.value }))}
+            >
+              <option value="">Select active staff member…</option>
+              {users
+                .filter(u => u.isActive && String(u.id) !== String(reassignModal.user?.id) && String(u.role || '').toLowerCase() !== 'student')
+                .map(u => (
+                  <option key={u.id} value={u.id}>
+                    {u.fullName} ({u.role})
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <button
+            type="button"
+            className="btn"
+            disabled={reassignModal.busy}
+            onClick={() => setReassignModal(prev => ({ ...prev, open: false }))}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn danger"
+            disabled={reassignModal.busy || !reassignModal.targetUserId}
+            onClick={handleConfirmReassignDeactivate}
+          >
+            {reassignModal.busy ? 'Reassigning…' : 'Reassign & Deactivate'}
           </button>
         </div>
       </Modal>

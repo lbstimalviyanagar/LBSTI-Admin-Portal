@@ -99,7 +99,7 @@ export default function CourseContentPage({ user, onToast }) {
   const [savingCourse, setSavingCourse] = useState(false);
 
   const [showModuleModal, setShowModuleModal] = useState(false);
-  const [moduleFormData, setModuleFormData] = useState({ id: null, module_no: 1, title: '', topic: '', content: '', order_index: 1 });
+  const [moduleFormData, setModuleFormData] = useState({ id: null, module_no: 1, title: '', topic: '', content: '', order_index: 1, publish_status: 'draft' });
   const [moduleUploadFiles, setModuleUploadFiles] = useState([]);
   const [savingModule, setSavingModule] = useState(false);
 
@@ -381,7 +381,8 @@ export default function CourseContentPage({ user, onToast }) {
         description: (moduleFormData.content || '').trim(),
         content_order: orderNum,
         order_index: orderNum,
-        module_no: orderNum
+        module_no: orderNum,
+        publish_status: moduleFormData.publish_status || 'draft'
       };
       let savedMod;
       if (moduleFormData.id) {
@@ -835,7 +836,7 @@ export default function CourseContentPage({ user, onToast }) {
                   style={{ fontSize: '0.85rem', padding: '0.4rem 0.8rem' }}
                   onClick={() => {
                     const nextNo = (contentList.length || 0) + 1;
-                    setModuleFormData({ id: null, module_no: nextNo, title: '', topic: '', content: '', order_index: nextNo });
+                    setModuleFormData({ id: null, module_no: nextNo, title: '', topic: '', content: '', order_index: nextNo, publish_status: 'draft' });
                     setModuleUploadFiles([]);
                     setShowModuleModal(true);
                   }}
@@ -911,6 +912,37 @@ export default function CourseContentPage({ user, onToast }) {
                               {modTopic}
                             </span>
                           )}
+                          {(() => {
+                            const pubState = String(m.publish_status || 'published').toLowerCase() === 'draft' ? 'draft' : 'published';
+                            return (
+                              <button
+                                type="button"
+                                className="pill"
+                                title={pubState === 'draft' ? 'Draft — hidden from public website. Click to publish.' : 'Published — visible on public website. Click to move to draft.'}
+                                onClick={async () => {
+                                  const nextState = pubState === 'draft' ? 'published' : 'draft';
+                                  try {
+                                    await api.updateCourseContent(m.id, { publish_status: nextState });
+                                    if (onToast) onToast(nextState === 'published' ? `"${modTitle}" published to website.` : `"${modTitle}" moved to Draft (hidden from website).`);
+                                    loadCourseData(selectedCourseId);
+                                  } catch (err) {
+                                    if (onToast) onToast(err.message || 'Unable to update publish state.', true);
+                                  }
+                                }}
+                                style={{
+                                  border: pubState === 'draft' ? '1px solid #fcd34d' : '1px solid #86efac',
+                                  background: pubState === 'draft' ? '#fef3c7' : '#dcfce7',
+                                  color: pubState === 'draft' ? '#92400e' : '#15803d',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  cursor: 'pointer',
+                                  padding: '2px 8px'
+                                }}
+                              >
+                                {pubState === 'draft' ? 'Draft (Hidden)' : 'Published'}
+                              </button>
+                            );
+                          })()}
                         </div>
                         {modContent && (
                           <div style={{ fontSize: '0.88rem', color: '#334155', whiteSpace: 'pre-wrap', marginTop: '0.4rem', lineHeight: '1.45' }}>
@@ -962,7 +994,8 @@ export default function CourseContentPage({ user, onToast }) {
                               order_index: modNo,
                               title: modTitle,
                               topic: modTopic,
-                              content: modContent
+                              content: modContent,
+                              publish_status: String(m.publish_status || 'published').toLowerCase() === 'draft' ? 'draft' : 'published'
                             });
                             setModuleUploadFiles([]);
                             setShowModuleModal(true);
@@ -1704,6 +1737,18 @@ export default function CourseContentPage({ user, onToast }) {
                     onChange={(e) => setModuleFormData({ ...moduleFormData, content: e.target.value })}
                     placeholder="List the specific topics, exercises, and outcomes for this module."
                   />
+                </div>
+                <div>
+                  <label className="label" htmlFor="module-publish-status">Website Visibility (Publish Status)</label>
+                  <select
+                    id="module-publish-status"
+                    className="select"
+                    value={moduleFormData.publish_status || 'draft'}
+                    onChange={(e) => setModuleFormData({ ...moduleFormData, publish_status: e.target.value })}
+                  >
+                    <option value="draft">Draft — Internal only (hidden from lbstimn.com)</option>
+                    <option value="published">Published — Visible on lbstimn.com</option>
+                  </select>
                 </div>
                 <div>
                   <label className="label" htmlFor="module-material-upload">Attach Course Materials (PDF, PPT, DOC, etc.)</label>
