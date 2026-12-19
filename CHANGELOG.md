@@ -51,3 +51,26 @@
   - `frontend/src/pages/CourseContentPage.jsx` — added Draft/Published badge + 1-click toggle per module and Publish Status dropdown inside Module modal (defaults new modules to `draft`).
   - `php_backend/controllers/UserController.php` & `php_backend/index.php` — added `GET /users/{id}/assigned-records` and enforced transactional reassignment of open leads (with remark), active batches, and open tasks before deactivating any user (`HTTP 409` if omitted).
   - `frontend/src/services/api.js` & `frontend/src/pages/UserManagementPage.jsx` — added `getUserAssignedRecords()` and mandatory Reassign modal before deactivating a user with open work.
+
+## 2026-12-19 — Phase 3 (Counselor Workflow)
+- **Migrations added (additive-only, non-destructive, idempotent):**
+  - `php_backend/migrations/2026121902_phase3_counselor_workflow.php` — creates `portal_settings` (seeded with `lead_assignment_mode='single'`, `lead_default_assignee='Sahil Choudhary'`, `lead_round_robin_index='0'`), creates `lead_outcomes` (immutable call outcome log), and adds nullable `portal_users.last_login_at`.
+- **Data rows affected:** 0 existing records altered (only 3 initial `INSERT IGNORE` config rows in `portal_settings`).
+- **Files created:**
+  - `php_backend/migrations/2026121902_phase3_counselor_workflow.php`
+  - `php_backend/controllers/SettingsController.php` — `resolveNextLeadAssignee()`, `GET/PATCH /settings/lead-assignment`.
+  - `frontend/src/pages/MyDayPage.jsx` — daily due-today + overdue queue (sorted by due date then enquiry date) with Call, WhatsApp, and one-tap Call Outcome Logging modal (`Connected`, `Not picked`, `Switched off`, `Demo booked`, `Visit booked`, `Not interested`, `Wrong number`, quick presets Tomorrow / 3 days / 1 week / Custom).
+- **Files modified:**
+  - `php_backend/controllers/AuthController.php` — updates `portal_users.last_login_at` on login.
+  - `php_backend/controllers/UserController.php` — returns `lastLoginAt`.
+  - `php_backend/controllers/EnquiryController.php` — auto-assigns new leads via `resolveNextLeadAssignee()`, adds `GET/POST /enquiries/{id}/outcomes` (immutable history + remark + status/FU update in one transaction), and `POST /enquiries/bulk-action` (`assign`, `followup_date`, `status` with validation & remarks).
+  - `php_backend/index.php` — routes `public/enquiry` through `resolveNextLeadAssignee()` (default `New Enquiry` + next-working-day follow-up), plus `settings/lead-assignment`, `enquiries/bulk-action`, and `enquiries/{id}/outcomes`.
+  - `frontend/src/services/api.js` — added outcome, bulk-action, and lead-assignment settings helpers.
+  - `frontend/src/utils/kpis.js` — added `unassignedActiveCount` and `computeCounselorConversionReport()`.
+  - `frontend/src/utils/permissions.js` & `frontend/src/utils/navigation.js` — added **My Day** under `Admissions & CRM` (default landing for counselors), removed `'payments'` from default Counselor permissions (lead management only; no finance access by default).
+  - `frontend/src/App.jsx` & `frontend/src/pages/EnquiriesPage.jsx` — mounted `MyDayPage` and passed `onToast` to `EnquiriesTable`.
+  - `frontend/src/components/EnquiriesTable.jsx` — added filters (`Unassigned`, `No follow-up set`, `Due today`, `Overdue`), expanded search (`name`, `phone`, `email`, `locality`, `course`, `counselor`, `status`), row checkboxes + bulk action bar (`assign` / `followup_date` / `status`) with confirmation modal showing exact record count.
+  - `frontend/src/components/StudentsSection.jsx` — added filtered **Export CSV** button (Enquiries & Payments already had filtered CSV export).
+  - `frontend/src/components/Topbar.jsx` — clarified notification badge breakdown, added daily digest (`due today` + `overdue`), and admin alerts for unassigned active leads & pending online admissions older than 2 days.
+  - `frontend/src/pages/UserManagementPage.jsx` — added **Lead Auto-Assignment Setting** card (single vs round-robin), **Last Login** column, `DD MMM YYYY` created dates, and finance-restricted Counselor defaults.
+  - `frontend/src/pages/DashboardPage.jsx` — added **Unassigned Active Leads** alert banner and **Counselor-wise Conversion Report** alongside Lead Source Conversion.

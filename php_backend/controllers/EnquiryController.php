@@ -1,6 +1,28 @@
 <?php
 
 require_once __DIR__ . '/../helpers/StudentIdentity.php';
+require_once __DIR__ . '/SettingsController.php';
+
+function ensureLeadOutcomesTable($pdo) {
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `lead_outcomes` (
+            `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            `enquiry_id` BIGINT UNSIGNED NOT NULL,
+            `outcome` VARCHAR(80) NOT NULL,
+            `previous_status` VARCHAR(80) DEFAULT NULL,
+            `new_status` VARCHAR(80) DEFAULT NULL,
+            `previous_follow_up_date` DATE DEFAULT NULL,
+            `next_follow_up_date` DATE DEFAULT NULL,
+            `notes` TEXT DEFAULT NULL,
+            `logged_by_id` BIGINT UNSIGNED DEFAULT NULL,
+            `logged_by_name` VARCHAR(190) NOT NULL DEFAULT 'Staff',
+            `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`id`),
+            KEY `idx_lead_outcomes_enquiry` (`enquiry_id`, `created_at`),
+            KEY `idx_lead_outcomes_created` (`created_at`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+    } catch (Exception $e) {}
+}
 
 function ensureEnquiriesTableSchema($pdo) {
     try {
@@ -547,13 +569,19 @@ function createEnquiry($pdo, $body) {
         return;
     }
 
+    // Auto-assign via configurable portal_settings (default: Sahil Choudhary; switchable to round_robin)
+    $assignedTo = trim((string)($body['assignedTo'] ?? $body['assigned_to'] ?? ''));
+    if ($assignedTo === '') {
+        $assignedTo = resolveNextLeadAssignee($pdo);
+    }
+
     $now = date('Y-m-d H:i:s');
     $sql = "INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, follow_up_date, notes, inquiry_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     $stmt = $pdo->prepare($sql);
     $stmt->execute([
         $name, $phone, $body['email'] ?? null, $body['city'] ?? null, $body['course'] ?? null,
         $body['batch'] ?? null, $body['source'] ?? null, $status,
-        $body['assignedTo'] ?? null, $followUpDate, $body['notes'] ?? null,
+        $assignedTo, $followUpDate, $body['notes'] ?? null,
         $inquiryDate, $now, $now
     ]);
 
@@ -629,4 +657,211 @@ function bulkCreateEnquiries($pdo, $body) {
     }
 
     echo json_encode(["message" => "Successfully imported $successCount leads. Skipped $skipCount duplicates/invalid."]);
+}
+
+function getLeadOutcomes($pdo, $id) {
+    ensureLeadOutcomesTable($pdo);
+    $stmt = $pdo->prepare("SELECT * FROM lead_outcomes WHERE enquiry_id = ? ORDER BY created_at DESC, id DESC");
+    $stmt->execute([(int)$id]);
+    $rows = [];
+    while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $rows[] = [
+            "id" => (int)$r['id'],
+            "enquiryId" => (int)$r['enquiry_id'],
+            "outcome" => $r['outcome'],
+            "previousStatus" => $r['previous_status'],
+            "newStatus" => $r['new_status'],
+            "previousFollowUpDate" => sanitizeStoredDatePhp($r['previous_follow_up_date'] ?? null),
+            "nextFollowUpDate" => sanitizeStoredDatePhp($r['next_follow_up_date'] ?? null),
+            "notes" => $r['notes'] ?? '',
+            "loggedById" => $r['logged_by_id'] !== null ? (int)$r['logged_by_id'] : null,
+            "loggedByName" => $r['logged_by_name'],
+            "createdAt" => $r['created_at']
+        ];
+    }
+    echo json_encode($rows);
+}
+
+function logLeadOutcome($pdo, $id, $body, $user = null) {
+    ensureEnquiriesTableSchema($pdo);
+    ensureRemarksTable($pdo);
+    ensureLeadOutcomesTable($pdo);
+
+    $id = (int)$id;
+    $allowedOutcomes = [
+        'Connected',
+        'Not picked',
+        'Switched off',
+        'Demo booked',
+        'Visit booked',
+        'Not interested',
+        'Wrong number'
+    ];
+    $outcome = trim((string)($body['outcome'] ?? ''));
+    if (!in_array($outcome, $allowedOutcomes, true)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Select a valid call outcome."]);
+        return;
+    }
+
+    $stmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1");
+    $stmt->execute([$id]);
+    $existing = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$existing) {
+        http_response_code(404);
+        echo json_encode(["message" => "Enquiry not found."]);
+        return;
+    }
+
+    $prevStatus = (string)($existing['status'] ?? 'New Enquiry');
+    $prevFollowUp = sanitizeStoredDatePhp($existing['follow_up_date'] ?? null);
+    $notes = trim((string)($body['notes'] ?? ''));
+    $closingOutcome = in_array($outcome, ['Not interested', 'Wrong number'], true);
+    $nextFollowUp = sanitizeStoredDatePhp($body['nextFollowUpDate'] ?? ($body['followUpDate'] ?? null));
+
+    if (!$closingOutcome && !isValidFollowUpDatePhp($nextFollowUp)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Choose a valid next follow-up date when logging '{$outcome}'."]);
+        return;
+    }
+
+    $inqDate = sanitizeStoredDatePhp($existing['inquiry_date'] ?? null) ?: substr((string)$existing['created_at'], 0, 10);
+    if ($nextFollowUp && $inqDate && substr($nextFollowUp, 0, 10) < substr($inqDate, 0, 10)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Next follow-up date cannot be earlier than the enquiry date."]);
+        return;
+    }
+
+    // Status transition map
+    $newStatus = $prevStatus;
+    if ($outcome === 'Not interested' || $outcome === 'Wrong number') {
+        $newStatus = 'Lost / Closed';
+    } elseif ($outcome === 'Visit booked') {
+        $newStatus = 'Campus Visit Booked';
+    } elseif ($outcome === 'Demo booked') {
+        $newStatus = 'In Discussion';
+    } elseif ($outcome === 'Connected' && in_array(strtolower(trim($prevStatus)), ['new', 'new enquiry'], true)) {
+        $newStatus = 'In Discussion';
+    } elseif (in_array($outcome, ['Not picked', 'Switched off'], true) && in_array(strtolower(trim($prevStatus)), ['new', 'new enquiry'], true)) {
+        $newStatus = 'Deferred / Follow-up';
+    }
+    if (!empty($body['statusOverride'])) {
+        $newStatus = trim((string)$body['statusOverride']);
+    }
+
+    $actorId = isset($user['sub']) ? (int)$user['sub'] : null;
+    $actorName = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Staff');
+    $now = date('Y-m-d H:i:s');
+
+    $pdo->beginTransaction();
+    try {
+        // 1. Immutable history row in lead_outcomes
+        $insOut = $pdo->prepare("
+            INSERT INTO lead_outcomes
+                (enquiry_id, outcome, previous_status, new_status, previous_follow_up_date, next_follow_up_date, notes, logged_by_id, logged_by_name, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $insOut->execute([$id, $outcome, $prevStatus, $newStatus, $prevFollowUp, $nextFollowUp, $notes !== '' ? $notes : null, $actorId, $actorName, $now]);
+        $outcomeId = (int)$pdo->lastInsertId();
+
+        // 2. Append permanent remark so Edit Lead timeline shows it too
+        $remarkParts = ["Call Outcome: {$outcome}"];
+        if ($nextFollowUp) $remarkParts[] = "Next FU: " . substr($nextFollowUp, 0, 10);
+        if ($newStatus !== $prevStatus) $remarkParts[] = "Status: {$prevStatus} → {$newStatus}";
+        if ($notes !== '') $remarkParts[] = $notes;
+        $remarkText = implode(" | ", $remarkParts);
+        $pdo->prepare("INSERT INTO remarks (enquiry_id, text, author, created_at) VALUES (?, ?, ?, ?)")
+            ->execute([$id, $remarkText, $actorName, $now]);
+
+        // 3. Update enquiry status & next follow-up date
+        $updFu = $closingOutcome ? ($nextFollowUp ?: $prevFollowUp) : $nextFollowUp;
+        $pdo->prepare("UPDATE enquiries SET status = ?, follow_up_date = ?, updated_at = ? WHERE id = ?")
+            ->execute([$newStatus, $updFu, $now, $id]);
+
+        $freshStmt = $pdo->prepare("SELECT * FROM enquiries WHERE id = ?");
+        $freshStmt->execute([$id]);
+        $updated = $freshStmt->fetch(PDO::FETCH_ASSOC);
+
+        $pdo->commit();
+        echo json_encode([
+            "ok" => true,
+            "outcomeId" => $outcomeId,
+            "remark" => $remarkText,
+            "enquiry" => normalizeEnquiry($updated, $remarkText)
+        ]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Unable to log outcome: " . $e->getMessage()]);
+    }
+}
+
+function bulkActionEnquiries($pdo, $body, $user = null) {
+    ensureEnquiriesTableSchema($pdo);
+    ensureRemarksTable($pdo);
+
+    $ids = array_values(array_unique(array_filter(array_map('intval', is_array($body['ids'] ?? null) ? $body['ids'] : []))));
+    $action = strtolower(trim((string)($body['action'] ?? '')));
+    $value = trim((string)($body['value'] ?? ''));
+
+    if (empty($ids)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Select at least one enquiry."]);
+        return;
+    }
+    if (!in_array($action, ['assign', 'followup_date', 'status'], true)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Invalid bulk action."]);
+        return;
+    }
+    if ($value === '') {
+        http_response_code(400);
+        echo json_encode(["message" => "Provide a target value for the bulk action."]);
+        return;
+    }
+    if ($action === 'followup_date' && !isValidFollowUpDatePhp($value)) {
+        http_response_code(400);
+        echo json_encode(["message" => "Enter a valid follow-up date (year 2020 or later)."]);
+        return;
+    }
+
+    $actorName = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
+    $now = date('Y-m-d H:i:s');
+    $updatedCount = 0;
+
+    $pdo->beginTransaction();
+    try {
+        $checkStmt = $pdo->prepare("SELECT id, inquiry_date, created_at FROM enquiries WHERE id = ? AND COALESCE(is_deleted, 0) = 0 LIMIT 1");
+        $remStmt = $pdo->prepare("INSERT INTO remarks (enquiry_id, text, author, created_at) VALUES (?, ?, ?, ?)");
+        foreach ($ids as $eid) {
+            $checkStmt->execute([$eid]);
+            $row = $checkStmt->fetch(PDO::FETCH_ASSOC);
+            if (!$row) continue;
+
+            if ($action === 'assign') {
+                $pdo->prepare("UPDATE enquiries SET assigned_to = ?, updated_at = ? WHERE id = ?")->execute([$value, $now, $eid]);
+                $remStmt->execute([$eid, "Bulk reassigned to {$value}.", $actorName, $now]);
+            } elseif ($action === 'status') {
+                $pdo->prepare("UPDATE enquiries SET status = ?, updated_at = ? WHERE id = ?")->execute([$value, $now, $eid]);
+                $remStmt->execute([$eid, "Bulk status updated to {$value}.", $actorName, $now]);
+            } elseif ($action === 'followup_date') {
+                $inqDate = sanitizeStoredDatePhp($row['inquiry_date'] ?? null) ?: substr((string)$row['created_at'], 0, 10);
+                if ($inqDate && substr($value, 0, 10) < substr($inqDate, 0, 10)) {
+                    $pdo->rollBack();
+                    http_response_code(400);
+                    echo json_encode(["message" => "Follow-up date {$value} is earlier than enquiry #{$eid}'s enquiry date ({$inqDate})."]);
+                    return;
+                }
+                $pdo->prepare("UPDATE enquiries SET follow_up_date = ?, updated_at = ? WHERE id = ?")->execute([$value, $now, $eid]);
+                $remStmt->execute([$eid, "Bulk follow-up date set to {$value}.", $actorName, $now]);
+            }
+            $updatedCount++;
+        }
+        $pdo->commit();
+        echo json_encode(["ok" => true, "updatedCount" => $updatedCount, "message" => "Updated {$updatedCount} enquiries."]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Bulk update failed: " . $e->getMessage()]);
+    }
 }

@@ -5,6 +5,7 @@ import api from '../services/api';
 import { ORG, parseDate, dayDiff, sod, isPendingFU, getTelUrl, getWhatsAppUrl, initials, avColor } from '../utils/helpers';
 import { getTabBreadcrumb } from '../utils/navigation';
 import { AVAILABLE_MENUS, hasMenuAccess } from '../utils/permissions';
+import { isActiveLead, computeEnquiryKpis } from '../utils/kpis';
 
 const CLEARED_ENQ_KEY = 'lbsti_cleared_notif_ids';
 const SEEN_ADM_KEY = 'lbsti_seen_admission_ids';
@@ -168,6 +169,14 @@ export default function Topbar({
     ? pendingAdmissions.filter((adm) => adm && typeof adm === 'object')
     : [];
   const unreadAdmissions = admissionRecords.filter((adm) => !seenAdmissionIds.includes(adm.id));
+  const stalePendingAdmissions = admissionRecords.filter((adm) => {
+    const d = parseDate(adm.createdAt || adm.created_at || adm.submittedAt);
+    return d && dayDiff(sod(d), sod(new Date())) > 2;
+  });
+  const unassignedActiveLeadsCount = isAdmin
+    ? enquiryRecords.filter((e) => isActiveLead(e) && !String(e.assignedTo || '').trim()).length
+    : 0;
+  const digestKpis = useMemo(() => computeEnquiryKpis(relevantEnquiries), [relevantEnquiries]);
 
   const feeAlertsList = Array.isArray(dueFeeAlerts) ? dueFeeAlerts.filter(Boolean) : [];
   const feeAlertsBadgeCount = Math.max(Number(dueTodayFeesCount) || 0, feeAlertsList.length);
@@ -509,7 +518,21 @@ export default function Topbar({
                   </div>
                 </div>
 
-                {/* Actionable Filter Tabs */}
+                {/* Actionable Filter Tabs + Badge Explanation */}
+                <div style={{ fontSize: '0.72rem', color: '#64748b', marginBottom: '6px', lineHeight: 1.35 }}>
+                  Badge counts: <b>{unreadAdmissions.length}</b> unread admissions + <b>{urgentFollowUps.length}</b> due/recent follow-ups + <b>{feeAlertsBadgeCount}</b> fee alerts.
+                  {' '}Daily digest: <b>{digestKpis.dueTodayFollowUps}</b> due today, <b>{digestKpis.overdueFollowUps}</b> overdue.
+                </div>
+                {isAdmin && (unassignedActiveLeadsCount > 0 || stalePendingAdmissions.length > 0) && (
+                  <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '8px', padding: '7px 10px', marginBottom: '8px', fontSize: '0.74rem', color: '#92400e', display: 'grid', gap: '3px' }}>
+                    {unassignedActiveLeadsCount > 0 && (
+                      <div>• <b>{unassignedActiveLeadsCount}</b> unassigned active lead{unassignedActiveLeadsCount === 1 ? '' : 's'}</div>
+                    )}
+                    {stalePendingAdmissions.length > 0 && (
+                      <div>• <b>{stalePendingAdmissions.length}</b> pending online admission{stalePendingAdmissions.length === 1 ? '' : 's'} older than 2 days</div>
+                    )}
+                  </div>
+                )}
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                   <button
                     type="button"

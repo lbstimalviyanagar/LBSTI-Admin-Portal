@@ -5,8 +5,10 @@ import ConfirmDialog from '../components/ConfirmDialog';
 import Modal from '../components/Modal';
 import ToastContainer from '../components/ToastContainer';
 import { useToast } from '../hooks/useToast';
-import { initials, avColor } from '../utils/helpers';
+import { initials, avColor, fmtDate, fmtDateTime } from '../utils/helpers';
 import { AVAILABLE_MENUS } from '../utils/permissions';
+
+const COUNSELOR_DEFAULT_MENUS = ['enquiries', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'];
 
 export default function UserManagementPage({ currentUser, onUpdateUser }) {
   const [users, setUsers] = useState([]);
@@ -22,7 +24,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     username: '',
     fullName: '',
     role: 'counselor',
-    menuPermissions: ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'],
+    menuPermissions: COUNSELOR_DEFAULT_MENUS,
     studentId: '',
     password: '',
     profilePhotoUrl: ''
@@ -41,6 +43,44 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
     targetUserId: '',
     busy: false
   });
+  const [assignmentCfg, setAssignmentCfg] = useState({ mode: 'single', defaultAssignee: 'Sahil Choudhary', activeCandidates: [], loading: true, saving: false });
+
+  useEffect(() => {
+    api.getLeadAssignmentSettings()
+      .then((res) => {
+        if (res) {
+          setAssignmentCfg({
+            mode: res.mode === 'round_robin' ? 'round_robin' : 'single',
+            defaultAssignee: res.defaultAssignee || 'Sahil Choudhary',
+            activeCandidates: Array.isArray(res.activeCandidates) ? res.activeCandidates : [],
+            loading: false,
+            saving: false
+          });
+        }
+      })
+      .catch(() => setAssignmentCfg(prev => ({ ...prev, loading: false })));
+  }, []);
+
+  const handleSaveAssignmentCfg = async (e) => {
+    e.preventDefault();
+    setAssignmentCfg(prev => ({ ...prev, saving: true }));
+    try {
+      const updated = await api.updateLeadAssignmentSettings({
+        mode: assignmentCfg.mode,
+        defaultAssignee: assignmentCfg.defaultAssignee
+      });
+      setAssignmentCfg(prev => ({
+        ...prev,
+        mode: updated?.mode || prev.mode,
+        defaultAssignee: updated?.defaultAssignee || prev.defaultAssignee,
+        saving: false
+      }));
+      addToast('Lead auto-assignment setting saved.');
+    } catch (err) {
+      addToast(err.message || 'Unable to save assignment setting.', true);
+      setAssignmentCfg(prev => ({ ...prev, saving: false }));
+    }
+  };
 
   const loadUsers = async () => {
     setLoading(true);
@@ -78,7 +118,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         ? (user.menuPermissions || [])
         : (userRole === 'teacher' || userRole === 'faculty')
           ? ['attendance', 'student_attendance', 'batches', 'tasks', 'course_content']
-          : ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'];
+          : COUNSELOR_DEFAULT_MENUS;
 
       setFormData({
         username: user.username,
@@ -95,7 +135,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         username: '',
         fullName: '',
         role: 'counselor',
-        menuPermissions: ['enquiries', 'payments', 'students', 'student_attendance', 'attendance', 'tasks', 'batches', 'course_content', 'social_planner'],
+        menuPermissions: COUNSELOR_DEFAULT_MENUS,
         studentId: '',
         password: '',
         profilePhotoUrl: ''
@@ -260,12 +300,52 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
       <div className="page-head">
         <div>
           <h2>User Management</h2>
-          <p>Manage admin, staff, and linked student portal accounts.</p>
+          <p>Manage admin, staff, and linked student portal accounts. Default Counselor role grants lead management access only (no finance access).</p>
         </div>
         <button className="btn primary" onClick={() => handleOpenModal()}>
           <span className="ic"><Icon name="userPlus" size={18} /></span> Add User
         </button>
       </div>
+
+      {/* Configurable Lead Auto-Assignment Rule (Phase 3) */}
+      <form className="card section" onSubmit={handleSaveAssignmentCfg} style={{ padding: '14px 16px', marginBottom: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
+          <div>
+            <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Lead Auto-Assignment Setting</b>
+            <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+              Switch between single owner and round-robin among active counselors without code changes.
+            </div>
+          </div>
+          <button type="submit" className="btn sm primary" disabled={assignmentCfg.saving || assignmentCfg.loading}>
+            {assignmentCfg.saving ? 'Saving…' : 'Save Rule'}
+          </button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+          <div className="fld">
+            <label htmlFor="lead-assign-mode">Assignment Mode</label>
+            <select
+              id="lead-assign-mode"
+              className="select"
+              value={assignmentCfg.mode}
+              onChange={(e) => setAssignmentCfg(prev => ({ ...prev, mode: e.target.value }))}
+            >
+              <option value="single">Single Assignee (Current Default)</option>
+              <option value="round_robin">Round-Robin Among Active Counselors</option>
+            </select>
+          </div>
+          <div className="fld">
+            <label htmlFor="lead-default-assignee">Default Assignee (Single Mode)</label>
+            <input
+              id="lead-default-assignee"
+              type="text"
+              className="input"
+              value={assignmentCfg.defaultAssignee}
+              onChange={(e) => setAssignmentCfg(prev => ({ ...prev, defaultAssignee: e.target.value }))}
+              placeholder="Sahil Choudhary"
+            />
+          </div>
+        </div>
+      </form>
 
       <div className="card section">
         <div className="table-responsive tbl-scroll">
@@ -275,6 +355,7 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
                 <th scope="col">User</th>
                 <th scope="col">Username</th>
                 <th scope="col">Role</th>
+                <th scope="col">Last Login</th>
                 <th scope="col">Created Date</th>
                 <th scope="col">Action</th>
               </tr>
@@ -282,13 +363,13 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
             <tbody>
               {loading ? (
                 <tr className="empty-row">
-                  <td colSpan="5">
+                  <td colSpan="6">
                     <div className="skel" style={{ height: '160px' }} />
                   </td>
                 </tr>
               ) : users.length === 0 ? (
                 <tr className="empty-row">
-                  <td colSpan="5">
+                  <td colSpan="6">
                     <div className="empty">
                       <b>No users found</b>
                     </div>
@@ -320,7 +401,8 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
                         <span className={`pill s-${roleSlug}`}>{roleDisplay}</span>
                         <small className={`user-account-status ${u.isActive ? 'active' : 'inactive'}`}>{u.isActive ? 'Active' : 'Inactive'}</small>
                       </td>
-                      <td data-label="Created Date">{new Date(u.createdAt).toLocaleDateString()}</td>
+                      <td data-label="Last Login">{u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : <span className="muted">Never</span>}</td>
+                      <td data-label="Created Date">{fmtDate(u.createdAt)}</td>
                       <td data-label="Action" data-card-actions>
                         <div className="acts">
                           <button className="btn sm" onClick={() => handleOpenModal(u)}>

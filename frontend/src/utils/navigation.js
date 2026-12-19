@@ -13,13 +13,21 @@ export function buildNavGroups(user) {
       label: 'Admissions & CRM',
       items: [
         {
+          id: 'my-day',
+          label: 'My Day',
+          tab: 'my-day',
+          activeTabs: ['my-day'],
+          icon: 'clock',
+          badgeKey: 'overdueEnquiries',
+          badgeTone: 'danger',
+          allowed: hasMenuAccess(user, 'enquiries')
+        },
+        {
           id: 'enquiries',
           label: 'Enquiries',
           tab: 'table',
           activeTabs: ['new', 'table'],
           icon: 'inbox',
-          badgeKey: 'overdueEnquiries',
-          badgeTone: 'danger',
           allowed: hasMenuAccess(user, 'enquiries')
         },
         {

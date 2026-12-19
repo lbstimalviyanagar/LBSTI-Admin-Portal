@@ -208,9 +208,16 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     }
 
     try {
+        require_once __DIR__ . '/controllers/SettingsController.php';
+        $autoAssignee = resolveNextLeadAssignee($pdo);
+        $defaultFu = new DateTimeImmutable('tomorrow', new DateTimeZone('Asia/Kolkata'));
+        if ($defaultFu->format('N') === '7') {
+            $defaultFu = $defaultFu->modify('+1 day');
+        }
+        $defaultFuStr = $defaultFu->format('Y-m-d');
         $stmt = $pdo->prepare("
-            INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, inquiry_date, notes, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'New', 'Sahil Choudhary', CURDATE(), ?, NOW(), NOW())
+            INSERT INTO enquiries (name, phone, email, city, course, batch, source, status, assigned_to, follow_up_date, inquiry_date, notes, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'New Enquiry', ?, ?, CURDATE(), ?, NOW(), NOW())
         ");
         $stmt->execute([
             substr($name, 0, 190),
@@ -220,6 +227,8 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
             substr($course, 0, 190),
             $batch !== '' ? substr($batch, 0, 100) : null,
             $source,
+            $autoAssignee,
+            $defaultFuStr,
             $notes !== '' ? $notes : null
         ]);
         http_response_code(201);
@@ -351,8 +360,19 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     
     if ($id === 'check-phone' && $method === 'GET') {
         checkPhone($pdo, $_GET['phone'] ?? '');
+    } elseif ($id === 'bulk-action' && $method === 'POST') {
+        bulkActionEnquiries($pdo, is_array($body) ? $body : [], $user);
     } elseif ($id === 'bulk' && $method === 'POST') {
         bulkCreateEnquiries($pdo, $body);
+    } elseif ($id && $subAction === 'outcomes') {
+        if ($method === 'GET') {
+            getLeadOutcomes($pdo, $id);
+        } elseif ($method === 'POST') {
+            logLeadOutcome($pdo, $id, is_array($body) ? $body : [], $user);
+        } else {
+            http_response_code(405);
+            echo json_encode(["message" => "Method not allowed"]);
+        }
     } elseif ($id && $subAction === 'confirm' && $method === 'POST') {
         confirmEnquiry($pdo, $id, $user);
     } elseif ($id && $subAction === 'remarks') {
@@ -877,6 +897,17 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     } catch (Exception $e) {}
 
     echo json_encode($results);
+} elseif (strpos($route, 'settings/lead-assignment') === 0) {
+    require 'controllers/SettingsController.php';
+    $user = requireAuth($authSecret);
+    if ($method === 'GET') {
+        getLeadAssignmentSettings($pdo);
+    } elseif ($method === 'PUT' || $method === 'PATCH' || $method === 'POST') {
+        updateLeadAssignmentSettings($pdo, is_array($body) ? $body : [], $user);
+    } else {
+        http_response_code(405);
+        echo json_encode(["message" => "Method not allowed"]);
+    }
 } elseif ($route === "ai-assistant" || $route === "ai_assistant") {
     define('LBSTI_AI_ROUTED_VIA_INDEX', true);
     require __DIR__ . '/ai_assistant.php';

@@ -22,11 +22,10 @@ export function hasMenuAccess(user, menuId) {
     return ['attendance', 'student_attendance', 'batches', 'tasks', 'course_content'].includes(menuId);
   }
 
-  // Default counselor / receptionist access
+  // Default counselor / receptionist access — lead management only (NO finance access)
   if (['counselor', 'receptionist', 'user', 'staff'].includes(role)) {
     return [
       'enquiries',
-      'payments',
       'students',
       'student_attendance',
       'attendance',
@@ -58,7 +57,7 @@ export function getDefaultTabForUser(user) {
   }
 
   // Counselor / Staff / Other
-  if (hasMenuAccess(user, 'enquiries')) return 'table';
+  if (hasMenuAccess(user, 'enquiries')) return 'my-day';
   const staffFallbacks = [
     ['payments', 'payments'],
     ['students', 'students'],

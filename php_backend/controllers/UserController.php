@@ -59,6 +59,7 @@ function normalizeUser($row) {
         "isActive" => !array_key_exists('is_active', $row) || (int)$row['is_active'] === 1,
         "profilePhotoUrl" => $avatar !== '' ? $avatar : null,
         "avatarUrl" => $avatar !== '' ? $avatar : null,
+        "lastLoginAt" => $row['last_login_at'] ?? null,
         "createdAt" => $row['created_at']
     ];
 }

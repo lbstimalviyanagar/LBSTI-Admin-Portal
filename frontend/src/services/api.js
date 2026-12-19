@@ -268,6 +268,36 @@ export const api = {
     });
   },
 
+  async getLeadOutcomes(enquiryId) {
+    const data = await request(`/enquiries/${enquiryId}/outcomes`, { method: "GET" });
+    return recordList(data, "lead outcomes");
+  },
+
+  async logLeadOutcome(enquiryId, payload) {
+    return request(`/enquiries/${enquiryId}/outcomes`, {
+      method: "POST",
+      body: payload
+    });
+  },
+
+  async bulkActionEnquiries(payload) {
+    return request("/enquiries/bulk-action", {
+      method: "POST",
+      body: payload
+    });
+  },
+
+  async getLeadAssignmentSettings() {
+    return request("/settings/lead-assignment", { method: "GET" });
+  },
+
+  async updateLeadAssignmentSettings(payload) {
+    return request("/settings/lead-assignment", {
+      method: "PATCH",
+      body: payload
+    });
+  },
+
   // Fees
   async getFees() {
     const data = await request("/fees", { method: "GET" });

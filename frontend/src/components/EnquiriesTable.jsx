@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import Icon from './Icons';
 import CsvUploader from './CsvUploader';
 import DateRangeFilter from './DateRangeFilter';
+import Modal from './Modal';
+import api from '../services/api';
 import {
   buildEnquiryFollowUpMessage,
   getLatestRemarkText,
@@ -26,7 +28,13 @@ import {
   getTelUrl,
   getWhatsAppUrl
 } from '../utils/helpers';
-import { isActiveLead, isPendingFollowUp, isOverdueFollowUp } from '../utils/kpis';
+import {
+  isActiveLead,
+  isPendingFollowUp,
+  isOverdueFollowUp,
+  isDueTodayFollowUp,
+  isValidFollowUpDate
+} from '../utils/kpis';
 
 export default function EnquiriesTable({
   enquiries = [],
@@ -42,6 +50,11 @@ export default function EnquiriesTable({
 }) {
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [followUpLang, setFollowUpLangState] = useState(() => getFollowUpLang());
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkActionType, setBulkActionType] = useState('assign'); // 'assign' | 'followup_date' | 'status'
+  const [bulkActionValue, setBulkActionValue] = useState('');
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   useEffect(() => {
     const syncLang = (ev) => {
@@ -111,6 +124,10 @@ export default function EnquiriesTable({
     if (dashboardCategory === 'dropped' && normalizedStatus !== 'Lost / Closed') return false;
     if (dashboardCategory === 'confirmed' && normalizedStatus !== 'Admission Confirmed') return false;
     if (dashboardCategory === 'pending' && !isPendingFollowUp(e)) return false;
+    if (dashboardCategory === 'unassigned' && String(e.assignedTo || '').trim() !== '') return false;
+    if (dashboardCategory === 'no_followup' && (!isActiveLead(e) || isValidFollowUpDate(e.followUpDate))) return false;
+    if (dashboardCategory === 'due_today' && !isDueTodayFollowUp(e)) return false;
+    if (dashboardCategory === 'overdue' && !isOverdueFollowUp(e)) return false;
     if (course !== "All" && e.course !== course) return false;
     if (source !== "All" && normalizeLeadSource(e.source) !== source) return false;
     if (counselor !== "All" && canonicalCounselorName(e.assignedTo) !== counselor && e.assignedTo !== counselor) return false;
@@ -118,7 +135,7 @@ export default function EnquiriesTable({
     if (!inRange(e, dateRange)) return false;
 
     if (queryTerms.length > 0) {
-      const haystack = `${e.name} ${e.phone} ${e.email || ''} ${e.city || ''}`.toLowerCase();
+      const haystack = `${e.name || ''} ${e.phone || ''} ${e.email || ''} ${e.city || ''} ${e.course || ''} ${canonicalCounselorName(e.assignedTo) || e.assignedTo || ''} ${normalizedStatus}`.toLowerCase();
       if (!queryTerms.every(w => haystack.includes(w))) return false;
     }
     return true;
@@ -218,7 +235,44 @@ export default function EnquiriesTable({
     link.remove();
   };
 
+  const pageIds = paginatedRows.map(e => e.id);
+  const allPageSelected = pageIds.length > 0 && pageIds.every(id => selectedIds.includes(id));
+
+  const toggleSelectId = (id) => {
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const toggleSelectPage = () => {
+    if (allPageSelected) {
+      setSelectedIds(prev => prev.filter(id => !pageIds.includes(id)));
+    } else {
+      setSelectedIds(prev => Array.from(new Set([...prev, ...pageIds])));
+    }
+  };
+
+  const handleBulkSubmit = async () => {
+    if (!selectedIds.length || !bulkActionValue) return;
+    setBulkBusy(true);
+    try {
+      const res = await api.bulkActionEnquiries({
+        ids: selectedIds,
+        action: bulkActionType,
+        value: bulkActionValue
+      });
+      if (onToast) onToast(res?.message || `Updated ${selectedIds.length} enquiries.`);
+      setSelectedIds([]);
+      setBulkActionValue('');
+      setBulkConfirmOpen(false);
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      if (onToast) onToast(err.message || 'Bulk update failed.', true);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
   const columns = [
+    { key: "select", label: "", sortable: false },
     { key: "name", label: "Student", sortable: true },
     { key: "course", label: "Course", sortable: true },
     { key: "phone", label: "Phone", sortable: false },
@@ -356,6 +410,27 @@ export default function EnquiriesTable({
               </select>
             </div>
 
+            {/* Quick Workflow Filter (Phase 3) */}
+            <div className="fl">
+              <label htmlFor="tQuickView">Follow-up / Queue</label>
+              <select
+                className="select"
+                id="tQuickView"
+                value={dashboardCategory}
+                onChange={(e) => setFilterParams(prev => ({ ...prev, dashboardCategory: e.target.value, page: 1 }))}
+              >
+                <option value="all">All leads</option>
+                <option value="active">Active pipeline</option>
+                <option value="due_today">Due today</option>
+                <option value="overdue">Overdue</option>
+                <option value="no_followup">No follow-up set</option>
+                <option value="unassigned">Unassigned</option>
+                <option value="pending">Pending follow-up</option>
+                <option value="confirmed">Admission Confirmed</option>
+                <option value="dropped">Lost / Closed</option>
+              </select>
+            </div>
+
             {/* Date range Filter */}
             <div className="fl">
               <DateRangeFilter
@@ -431,12 +506,92 @@ export default function EnquiriesTable({
           <div className="scrim" onClick={() => setFilterDrawerOpen(false)} />
         )}
 
+        {/* Bulk Actions Bar (Phase 3) */}
+        {selectedIds.length > 0 && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            padding: '10px 14px',
+            background: '#eff6ff',
+            borderBottom: '1px solid #bfdbfe',
+            fontSize: '0.86rem'
+          }}>
+            <b style={{ color: '#1e3a8a' }}>{selectedIds.length} selected</b>
+            <select
+              className="select sm"
+              aria-label="Bulk action type"
+              value={bulkActionType}
+              onChange={(e) => { setBulkActionType(e.target.value); setBulkActionValue(''); }}
+            >
+              <option value="assign">Assign counselor</option>
+              <option value="followup_date">Set follow-up date</option>
+              <option value="status">Change status</option>
+            </select>
+            {bulkActionType === 'assign' && (
+              <select
+                className="select sm"
+                aria-label="Target counselor"
+                value={bulkActionValue}
+                onChange={(e) => setBulkActionValue(e.target.value)}
+              >
+                <option value="">Select counselor…</option>
+                {uniqueCounselorList.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            )}
+            {bulkActionType === 'followup_date' && (
+              <input
+                type="date"
+                className="input sm"
+                aria-label="Bulk follow-up date"
+                value={bulkActionValue}
+                onChange={(e) => setBulkActionValue(e.target.value)}
+              />
+            )}
+            {bulkActionType === 'status' && (
+              <select
+                className="select sm"
+                aria-label="Target status"
+                value={bulkActionValue}
+                onChange={(e) => setBulkActionValue(e.target.value)}
+              >
+                <option value="">Select status…</option>
+                {STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+            )}
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!bulkActionValue}
+              onClick={() => setBulkConfirmOpen(true)}
+            >
+              Apply to {selectedIds.length}
+            </button>
+            <button type="button" className="btn sm" onClick={() => setSelectedIds([])}>
+              Clear selection
+            </button>
+          </div>
+        )}
+
         {/* Data Table */}
         <div className="tbl-scroll enquiries-table-scroll">
           <table className="mobile-card-stack enquiries-mobile-table">
             <thead>
               <tr>
                 {columns.map((col) => {
+                  if (col.key === 'select') {
+                    return (
+                      <th key="select" scope="col" style={{ width: '36px', textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          aria-label="Select all enquiries on this page"
+                          checked={allPageSelected}
+                          onChange={toggleSelectPage}
+                        />
+                      </th>
+                    );
+                  }
                   const isSorted = sort.key === col.key;
                   return (
                     <th key={col.key} scope="col">
@@ -458,13 +613,13 @@ export default function EnquiriesTable({
             <tbody>
               {loading ? (
                 <tr className="empty-row">
-                  <td colSpan="9">
+                  <td colSpan="10">
                     <div className="skel" style={{ height: '260px' }} />
                   </td>
                 </tr>
               ) : paginatedRows.length === 0 ? (
                 <tr className="empty-row">
-                  <td colSpan="9">
+                  <td colSpan="10">
                     {enquiries.length === 0 ? (
                       <div className="empty">
                         <div className="ei"><Icon name="inbox" size={24} /></div>
@@ -495,6 +650,14 @@ export default function EnquiriesTable({
                   const isOverdue = isOverdueFollowUp(e);
                   return (
                     <tr key={e.id}>
+                      <td data-label="Select" style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${e.name || 'lead'}`}
+                          checked={selectedIds.includes(e.id)}
+                          onChange={() => toggleSelectId(e.id)}
+                        />
+                      </td>
                       <td data-label="Student" data-card-primary>
                         <button
                           className="person"
@@ -678,6 +841,30 @@ export default function EnquiriesTable({
           </div>
         </div>
       </div>
+
+      {/* Bulk Action Confirmation Modal */}
+      <Modal
+        isOpen={bulkConfirmOpen}
+        onClose={() => !bulkBusy && setBulkConfirmOpen(false)}
+        title="Confirm Bulk Enquiry Update"
+        size="sm"
+      >
+        <div className="modal-body">
+          <p style={{ margin: 0, fontSize: '0.92rem', color: '#1e293b' }}>
+            You are about to update <b>{selectedIds.length}</b> selected enquir{selectedIds.length === 1 ? 'y' : 'ies'}:
+          </p>
+          <p style={{ margin: '10px 0 0', fontSize: '0.9rem', color: '#334155', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+            <b>Action:</b> {bulkActionType === 'assign' ? 'Assign counselor' : bulkActionType === 'followup_date' ? 'Set follow-up date' : 'Change status'}<br />
+            <b>New value:</b> {bulkActionValue}
+          </p>
+        </div>
+        <div className="modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+          <button type="button" className="btn" disabled={bulkBusy} onClick={() => setBulkConfirmOpen(false)}>Cancel</button>
+          <button type="button" className="btn primary" disabled={bulkBusy} onClick={handleBulkSubmit}>
+            {bulkBusy ? 'Updating…' : `Confirm (${selectedIds.length})`}
+          </button>
+        </div>
+      </Modal>
     </section>
   );
 }

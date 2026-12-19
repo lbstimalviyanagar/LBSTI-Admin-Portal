@@ -5,6 +5,7 @@ import MobileBottomNav from './components/MobileBottomNav';
 import DashboardPage, { clearDashboardCache } from './pages/DashboardPage';
 import NewEnquiryPage from './pages/NewEnquiryPage';
 import EnquiriesPage from './pages/EnquiriesPage';
+import MyDayPage from './pages/MyDayPage';
 import PaymentsPage from './pages/PaymentsPage';
 import ExpensesPage from './pages/ExpensesPage';
 import StudentsPage from './pages/StudentsPage';
@@ -50,6 +51,7 @@ import { hasMenuAccess, getDefaultTabForUser } from './utils/permissions';
 
 const VALID_TABS = [
   'dashboard',
+  'my-day',
   'new',
   'table',
   'online-admissions',
@@ -199,6 +201,7 @@ export default function App() {
 
     const TAB_PERMISSION_MAP = {
       dashboard: null, // Always allowed for logged in portal users
+      'my-day': 'enquiries',
       new: 'enquiries',
       table: 'enquiries',
       'online-admissions': ['students', 'enquiries'],
@@ -952,6 +955,17 @@ export default function App() {
             />
           ))}
 
+          {tab === 'my-day' && (
+            <MyDayPage
+              user={user}
+              enquiries={enquiries}
+              loading={loading}
+              onOpenEdit={(id) => setEditLeadId(id)}
+              onRefresh={refreshDashboard}
+              onToast={addToast}
+            />
+          )}
+
           {tab === 'new' && (
             <NewEnquiryPage
               counselorList={counselorList}
@@ -976,6 +990,7 @@ export default function App() {
               dashFrom={dashFrom}
               dashTo={dashTo}
               onDrillIntoTable={handleDrillIntoTable}
+              onToast={addToast}
             />
           )}
 

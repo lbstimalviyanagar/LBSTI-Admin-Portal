@@ -181,6 +181,7 @@ export function computeEnquiryKpis(enquiries = [], options = {}) {
   let pendingApproval = 0;
   let inDiscussion = 0;
   let noFollowUpActive = 0;
+  let unassignedActiveCount = 0;
   const overdueList = [];
   const dueTodayList = [];
   const upcomingList = [];
@@ -192,7 +193,10 @@ export function computeEnquiryKpis(enquiries = [], options = {}) {
 
     if (ns === 'Admission Confirmed') confirmed += 1;
     else if (ns === 'Lost / Closed') lost += 1;
-    else activePipeline += 1;
+    else {
+      activePipeline += 1;
+      if (!String(e.assignedTo || '').trim()) unassignedActiveCount += 1;
+    }
 
     if (ns === 'Verification') verification += 1;
     if (ns === 'Pending Approval') pendingApproval += 1;
@@ -229,6 +233,7 @@ export function computeEnquiryKpis(enquiries = [], options = {}) {
     pendingApproval,
     inDiscussion,
     noFollowUpActive,
+    unassignedActiveCount,
     pendingFollowUps,
     overdueFollowUps,
     dueTodayFollowUps,
@@ -783,4 +788,40 @@ export function computeFacultyUtilization(batches = [], users = []) {
       topics: Array.from(row.topicsSet).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
     }))
     .sort((a, b) => b.activeStudents - a.activeStudents || a.teacher.localeCompare(b.teacher, undefined, { sensitivity: 'base' }));
+}
+
+// =========================================================================
+// COUNSELOR-WISE CONVERSION REPORT (Phase 3)
+// =========================================================================
+
+export function computeCounselorConversionReport(enquiries = []) {
+  const map = new Map();
+  (Array.isArray(enquiries) ? enquiries : []).forEach((e) => {
+    if (!e || typeof e !== 'object') return;
+    const raw = String(e.assignedTo || '').trim();
+    const counselor = raw || 'Unassigned';
+    const key = counselor.toLowerCase();
+    if (!map.has(key)) {
+      map.set(key, { counselor, leads: 0, demos: 0, admissions: 0, overdue: 0 });
+    }
+    const row = map.get(key);
+    row.leads += 1;
+    const ns = normalizeStatus(e.status);
+    if (ns === 'In Discussion' || ns === 'Campus Visit Booked' || /demo|visit/i.test(String(e.latestRemark || ''))) {
+      row.demos += 1;
+    }
+    if (ns === 'Admission Confirmed') {
+      row.admissions += 1;
+    }
+    if (isOverdueFollowUp(e)) {
+      row.overdue += 1;
+    }
+  });
+
+  return Array.from(map.values())
+    .map((row) => ({
+      ...row,
+      convPct: row.leads > 0 ? Math.round((row.admissions / row.leads) * 100) : 0
+    }))
+    .sort((a, b) => b.leads - a.leads || b.admissions - a.admissions);
 }

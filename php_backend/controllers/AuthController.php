@@ -23,6 +23,15 @@ function login($pdo, $body, $secret) {
         http_response_code(401);
         die(json_encode(["message" => "Incorrect username or password"]));
     }
+
+    // Track last login timestamp (Phase 3)
+    $loginAt = date('Y-m-d H:i:s');
+    try {
+        $colCheck = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'last_login_at'");
+        if ($colCheck && $colCheck->rowCount() > 0) {
+            $pdo->prepare("UPDATE portal_users SET last_login_at = ? WHERE id = ?")->execute([$loginAt, (int)$user['id']]);
+        }
+    } catch (Exception $e) {}
     
     $payload = [
         "sub" => $user['id'],
@@ -72,7 +81,8 @@ function login($pdo, $body, $secret) {
             "menuPermissions" => $permissions,
             "menuPermissionsConfigured" => $permissionsConfigured,
             "studentId" => $studentId,
-            "isActive" => true
+            "isActive" => true,
+            "lastLoginAt" => $loginAt
         ]
     ]);
 }

@@ -32,6 +32,7 @@ import {
   computeAttendanceKpis,
   computeAbsentAlertState,
   computeFacultyUtilization,
+  computeCounselorConversionReport,
   getFeeTransactionDate,
   getExpenseTransactionDateStr,
   isExpensePaidActual,
@@ -305,6 +306,7 @@ export default function DashboardPage({
       totalEnq: filteredEnqKpis.total,
       confirmedEnq: filteredEnqKpis.confirmed,
       activePipelineEnq: allEnqKpis.activePipeline,
+      unassignedActiveCount: allEnqKpis.unassignedActiveCount,
       conversionRate: filteredEnqKpis.conversionRate,
       priorityFollowUps: allEnqKpis.badgeCount,
       overdueFollowUpsCount: allEnqKpis.overdueFollowUps,
@@ -371,6 +373,12 @@ export default function DashboardPage({
         convPct: row.leads > 0 ? Math.round((row.confirmed / row.leads) * 100) : 0
       }))
       .sort((a, b) => b.leads - a.leads);
+  }, [canSeeEnquiries, filteredEnquiries]);
+
+  // Counselor-wise Conversion Report (Phase 3 — shared KPI definitions)
+  const counselorConversionData = useMemo(() => {
+    if (!canSeeEnquiries) return [];
+    return computeCounselorConversionReport(filteredEnquiries);
   }, [canSeeEnquiries, filteredEnquiries]);
 
   // Faculty & Batch Utilization Summary (deduplicated, shared with BatchesPage)
@@ -502,7 +510,34 @@ export default function DashboardPage({
         </div>
       </div>
 
-      {/* 2. ACTIONABLE LIVE ALERTS (5-DAY ABSENCE & DAILY FEE DUE) */}
+      {/* 2. ACTIONABLE LIVE ALERTS (UNASSIGNED LEADS, 5-DAY ABSENCE & DAILY FEE DUE) */}
+      {canSeeEnquiries && metrics.unassignedActiveCount > 0 && (
+        <div
+          className="card"
+          role="alert"
+          style={{
+            padding: '12px 16px',
+            borderLeft: '4px solid #f59e0b',
+            background: '#fffbeb',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <div style={{ color: '#92400e', fontSize: '0.9rem' }}>
+            <b>⚠️ {metrics.unassignedActiveCount} Unassigned Active Lead{metrics.unassignedActiveCount === 1 ? '' : 's'}</b> — assign a counselor so follow-ups are not missed.
+          </div>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => onDrillIntoTable ? onDrillIntoTable({ dashboardCategory: 'unassigned' }) : (onNavigate && onNavigate('table'))}
+          >
+            View Unassigned →
+          </button>
+        </div>
+      )}
       {canSeeStudentAttendance && <AbsentAlertsPanel onToast={onToast} minDays={5} />}
       {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} />}
 
@@ -700,6 +735,46 @@ export default function DashboardPage({
           </div>
         )}
       </div>
+
+      {/* 4a. COUNSELOR-WISE CONVERSION REPORT (Phase 3) */}
+      {canSeeEnquiries && counselorConversionData.length > 0 && (
+        <div className="card" style={{ padding: '16px 18px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+            <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>Counselor-wise Conversion Report</b>
+            <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Leads, Demos/Visits, Admissions &amp; Overdue</span>
+          </div>
+          <div className="table-responsive" style={{ maxHeight: '260px', overflowY: 'auto' }}>
+            <table style={{ width: '100%', fontSize: '0.84rem' }}>
+              <thead>
+                <tr>
+                  <th>Counselor</th>
+                  <th style={{ textAlign: 'right' }}>Leads</th>
+                  <th style={{ textAlign: 'right' }}>Demos / Visits</th>
+                  <th style={{ textAlign: 'right' }}>Admissions</th>
+                  <th style={{ textAlign: 'right' }}>Overdue</th>
+                  <th style={{ textAlign: 'right' }}>Conv %</th>
+                </tr>
+              </thead>
+              <tbody>
+                {counselorConversionData.map(row => (
+                  <tr key={row.counselor}>
+                    <td style={{ fontWeight: 700 }}>{row.counselor}</td>
+                    <td style={{ textAlign: 'right' }}>{row.leads}</td>
+                    <td style={{ textAlign: 'right' }}>{row.demos}</td>
+                    <td style={{ textAlign: 'right', color: '#047857', fontWeight: 700 }}>{row.admissions}</td>
+                    <td style={{ textAlign: 'right', color: row.overdue > 0 ? '#b91c1c' : '#64748b', fontWeight: row.overdue > 0 ? 700 : 400 }}>{row.overdue}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <span className="pill" style={{ background: row.convPct >= 25 ? '#dcfce7' : '#f1f5f9', color: row.convPct >= 25 ? '#15803d' : '#475569' }}>
+                        {row.convPct}%
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* 4b. TODAY'S ACTION CENTER */}
       <div className="card" style={{ padding: '16px 18px' }}>

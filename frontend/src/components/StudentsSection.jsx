@@ -1983,6 +1983,43 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 <button
                   type="button"
                   className="btn"
+                  onClick={() => {
+                    if (!sortedStudents.length) {
+                      addToast("No filtered students to export.", true);
+                      return;
+                    }
+                    const headers = ["Student ID", "Name", "Guardian Name", "Phone", "Alt Phone", "Email", "Status", "Fee Status", "Balance"];
+                    const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+                    const csv = [
+                      headers.map(esc).join(","),
+                      ...sortedStudents.map(st => {
+                        const eff = resolveStudentEffectiveStatus(st, enrollmentsByStudentMap);
+                        const bal = getStudentOutstandingBalance(st, enrollmentsByStudentMap, feeStatusOverrides);
+                        const done = !!getEffectiveStudentFeeState(st).feeCompleted;
+                        const feeLbl = done ? "Fee Completed" : (eff === "Active" && bal > 0 ? "Fee Pending" : "No Balance Due");
+                        return [st.studentId || "", st.name || "", st.guardianName || "", st.phone || "", st.altPhone || "", st.email || "", eff, feeLbl, bal].map(esc).join(",");
+                      })
+                    ].join("\r\n");
+                    const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `students-${new Date().toISOString().slice(0, 10)}.csv`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    URL.revokeObjectURL(url);
+                    addToast(`Exported ${sortedStudents.length} filtered student records.`);
+                  }}
+                  title="Export filtered students to CSV/Excel"
+                >
+                  <span className="ic"><Icon name="download" size={15} /></span> Export CSV
+                </button>
+              )}
+              {canManageStudents && (
+                <button
+                  type="button"
+                  className="btn"
                   onClick={() => setMergeModalState({ open: true, initialStudent: null })}
                   title="Scan for duplicate student profiles (e.g. Father vs Husband guardian or secondary phone) and merge safely"
                 >

@@ -15,7 +15,8 @@ export default function EnquiriesPage({
   onConfirmAdmission,
   onRefresh,
   onGoToNewLead,
-  onDrillIntoTable
+  onDrillIntoTable,
+  onToast
 }) {
   const pendingTableScroll = useRef(false);
 
@@ -57,6 +58,7 @@ export default function EnquiriesPage({
         onConfirmAdmission={onConfirmAdmission}
         onRefresh={onRefresh}
         onGoToNewLead={onGoToNewLead}
+        onToast={onToast}
       />
     </>
   );
