@@ -5,6 +5,11 @@ import Icon from '../components/Icons';
 import Modal from '../components/Modal';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from '../components/SortableHeader';
+import {
+  getBatchSeatCountShared,
+  getBatchRosterTokensShared,
+  computeFacultyUtilization
+} from '../utils/kpis';
 
 /**
  * Parses any time slot string into minutes from midnight (0 - 1439).
@@ -55,24 +60,11 @@ export function sortBatchesChronologically(list) {
 }
 
 function getBatchStudentCount(batch) {
-  if (batch?.active_student_count != null && Number.isFinite(Number(batch.active_student_count))) {
-    return Math.max(0, Math.trunc(Number(batch.active_student_count)));
-  }
-  const students = String(batch?.students || '')
-    .split(/[\r\n,]+/)
-    .map(student => student.trim())
-    .filter(student => student.length > 0);
-  if (students.length > 0) return students.length;
-
-  const count = Number(batch?.student_count ?? batch?.studentCount);
-  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  return getBatchSeatCountShared(batch);
 }
 
 function getBatchStudentRoster(batch) {
-  return String(batch?.students || '')
-    .split(/[\r\n,]+/)
-    .map(student => student.trim().replace(/\s+/g, ' '))
-    .filter(Boolean);
+  return getBatchRosterTokensShared(batch);
 }
 
 function getBatchPresentation(batch) {
@@ -457,52 +449,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
   }, { ongoing: 0, upcoming: 0, completed: 0 }), [batches]);
 
   const teacherCards = useMemo(() => {
-    const teacherRows = new Map();
-
-    filteredBatches.forEach((batch, index) => {
-      const instructorId = Number(batch.instructor_id);
-      if (!Number.isFinite(instructorId) || instructorId <= 0) return;
-      const assignedUser = users.find(person => Number(person.id) === instructorId);
-      const teacherName = String(
-        batch.instructor_name ||
-        assignedUser?.fullName ||
-        assignedUser?.full_name ||
-        assignedUser?.username ||
-        `Teacher ${instructorId}`
-      ).trim();
-      const teacherKey = `id:${instructorId}`;
-      if (!teacherRows.has(teacherKey)) {
-        teacherRows.set(teacherKey, {
-          id: instructorId,
-          teacher: teacherName,
-          batches: new Set(),
-          students: new Set(),
-          courses: new Set(),
-          topics: new Set(),
-          batchesWithoutRoster: 0
-        });
-      }
-      const row = teacherRows.get(teacherKey);
-      row.batches.add(String(batch.id ?? index));
-      const roster = getBatchStudentRoster(batch);
-      if (roster.length === 0 && getBatchStudentCount(batch) > 0) {
-        row.batchesWithoutRoster += 1;
-      }
-      roster.forEach(student => row.students.add(student.toLocaleLowerCase()));
-      const course = String(batch.course_name || '').trim();
-      const topic = String(batch.topic || '').trim();
-      if (course) row.courses.add(course);
-      if (topic) row.topics.add(topic);
-    });
-
-    return Array.from(teacherRows.values())
-      .map(row => ({
-        ...row,
-        batches: row.batches.size,
-        students: row.students.size,
-        courses: Array.from(row.courses).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })),
-        topics: Array.from(row.topics).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-      }))
+    return computeFacultyUtilization(filteredBatches, users)
+      .filter(row => row.id != null)
       .sort((a, b) => a.teacher.localeCompare(b.teacher, undefined, { sensitivity: 'base' }));
   }, [filteredBatches, users]);
 

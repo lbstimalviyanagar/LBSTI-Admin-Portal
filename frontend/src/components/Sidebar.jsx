@@ -36,6 +36,7 @@ export default function Sidebar({
   onNavClick,
   pendingAdmissionsCount = 0,
   overdueEnquiriesCount = 0,
+  overdueFollowUpsBreakdown = null,
   dueTasksCount = 0
 }) {
   const role = String(user?.role || '').toLowerCase();
@@ -247,8 +248,15 @@ export default function Sidebar({
                     {group.items.map((item) => {
                       const isActive = item.activeTabs.includes(tab);
                       const badgeCount = item.badgeKey ? (badgeCounts[item.badgeKey] || 0) : 0;
+                      const badgeTitle = item.badgeKey === 'overdueEnquiries' && overdueFollowUpsBreakdown
+                        ? `${overdueFollowUpsBreakdown.overdue} overdue + ${overdueFollowUpsBreakdown.dueToday} due today follow-ups`
+                        : item.badgeKey === 'pendingAdmissions'
+                          ? `${badgeCount} pending online admissions`
+                          : item.badgeKey === 'dueTasks'
+                            ? `${badgeCount} due tasks`
+                            : `${badgeCount} pending`;
                       const tooltipText =
-                        badgeCount > 0 ? `${item.label} (${badgeCount})` : item.label;
+                        badgeCount > 0 ? `${item.label} (${badgeTitle})` : item.label;
 
                       return (
                         <button
@@ -279,7 +287,8 @@ export default function Sidebar({
                           {!effectiveCollapsed && badgeCount > 0 && (
                             <span
                               className={`nav-badge tone-${item.badgeTone || 'warning'}`}
-                              title={`${badgeCount} pending`}
+                              title={badgeTitle}
+                              aria-label={badgeTitle}
                             >
                               {badgeCount > 99 ? '99+' : badgeCount}
                             </span>

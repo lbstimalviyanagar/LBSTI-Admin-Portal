@@ -29,6 +29,7 @@ import ToastContainer from './components/ToastContainer';
 import GlobalQuickSearch from './components/GlobalQuickSearch';
 import StudentFeeLedgerModal from './components/StudentFeeLedgerModal';
 import Icon from './components/Icons';
+import { computeEnquiryKpis } from './utils/kpis';
 import { useAuth } from './hooks/useAuth';
 import { useToast } from './hooks/useToast';
 import api from './services/api';
@@ -42,7 +43,8 @@ import {
   parseDate,
   dayDiff,
   sod,
-  isPendingFU
+  isPendingFU,
+  STATUSES
 } from './utils/helpers';
 import { hasMenuAccess, getDefaultTabForUser } from './utils/permissions';
 
@@ -716,33 +718,14 @@ export default function App() {
     return result.sort((a, b) => a.localeCompare(b));
   }, [usersList, enquiries, user]);
 
-  const overdueEnquiriesCount = useMemo(() => {
-    if (!Array.isArray(enquiries) || enquiries.length === 0) return 0;
-    const isAdminUser = userRole === 'admin';
-    const uName = String(user?.name || user?.fullName || user?.username || '').toLowerCase();
-    const todayStart = sod(new Date());
-    const NON_ACTIONABLE = new Set([
-      'verification',
-      'admission confirmed',
-      'confirmed',
-      'lost / closed',
-      'dropped',
-      'closed'
-    ]);
-    return enquiries.filter((e) => {
-      if (!e || typeof e !== 'object') return false;
-      if (!isAdminUser) {
-        const a = String(e.assignedTo || '').toLowerCase();
-        if (a && a !== uName && !a.includes(uName)) return false;
-      }
-      if (!isPendingFU(e)) return false;
-      if (NON_ACTIONABLE.has(String(e.status || '').trim().toLowerCase())) return false;
-      const d = parseDate(e.followUpDate);
-      if (!d || d.getFullYear() < 2020) return false;
-      const diff = dayDiff(todayStart, d);
-      return diff >= -14 && diff <= 0;
-    }).length;
-  }, [enquiries, userRole, user]);
+  const enquiryBadgeStats = useMemo(() => (
+    computeEnquiryKpis(enquiries, {
+      user,
+      scoped: true,
+      statusList: STATUSES
+    })
+  ), [enquiries, user]);
+  const overdueEnquiriesCount = enquiryBadgeStats.badgeCount;
 
   const activeLeadToEdit = editLeadId ? enquiries.find(e => String(e.id) === String(editLeadId)) : null;
 
@@ -793,6 +776,10 @@ export default function App() {
         onNavClick={() => setMobileNavOpen(false)}
         pendingAdmissionsCount={pendingAdmissionsCount}
         overdueEnquiriesCount={overdueEnquiriesCount}
+        overdueFollowUpsBreakdown={{
+          overdue: enquiryBadgeStats.overdueFollowUps,
+          dueToday: enquiryBadgeStats.dueTodayFollowUps
+        }}
         dueTasksCount={dueTasksCount}
       />
 
@@ -1217,6 +1204,8 @@ export default function App() {
         onFeeStatusChanged={() => loadData(true)}
         onToast={addToast}
       />
+
+      {/* AI Operations Assistant deferred until after Phases 1–7 completion (files preserved on disk) */}
 
       {/* Toast Notifications */}
       <ToastContainer toasts={toasts} />

@@ -2,6 +2,7 @@ export const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep
 
 export const STATUSES = [
   "New Enquiry",
+  "Pending Approval",
   "In Discussion",
   "Campus Visit Booked",
   "Verification",
@@ -11,6 +12,7 @@ export const STATUSES = [
 ];
 export const OPEN_STATUSES = [
   "New Enquiry",
+  "Pending Approval",
   "In Discussion",
   "Campus Visit Booked",
   "Verification",
@@ -26,6 +28,7 @@ export function normalizeStatus(st) {
   const s = String(st).trim();
   const lower = s.toLowerCase();
   if (lower === "new" || lower === "new enquiry") return "New Enquiry";
+  if (lower === "pending approval" || lower === "awaiting approval") return "Pending Approval";
   if (lower === "in discussion" || lower === "counseling scheduled" || lower === "counseling done") return "In Discussion";
   if (lower === "campus visit booked" || lower === "visit booked") return "Campus Visit Booked";
   if (lower === "verification" || lower === "pending verification" || lower === "for verification") return "Verification";
@@ -202,6 +205,7 @@ export const FEE_MODES = ["Cash", "Online", "Card", "Cheque", "UPI"];
 
 export const SCOL = {
   "New Enquiry": "#2563eb",
+  "Pending Approval": "#ea580c",
   "In Discussion": "#7c3aed",
   "Campus Visit Booked": "#0d9488",
   "Verification": "#6366f1",
@@ -463,7 +467,11 @@ export function inRange(e, r) {
 }
 
 export function isPendingFU(e) {
-  return OPEN_STATUSES.includes(normalizeStatus(e.status)) && !!parseDate(e.followUpDate);
+  if (!e || typeof e !== 'object') return false;
+  const ns = normalizeStatus(e.status);
+  if (ns === "Admission Confirmed" || ns === "Lost / Closed" || ns === "Verification") return false;
+  const d = parseDate(e.followUpDate);
+  return !!d && d.getFullYear() >= 2020;
 }
 
 // Convert numbers to Indian Rupees Words

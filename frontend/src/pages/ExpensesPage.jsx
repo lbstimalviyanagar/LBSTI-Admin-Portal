@@ -8,6 +8,11 @@ import Icon from '../components/Icons';
 import Modal from '../components/Modal';
 import { SortableTh } from '../components/SortableHeader';
 import api from '../services/api';
+import {
+  computeMonthlyFinanceKpis,
+  isExpensePaidActual,
+  isExpenseUpcomingOrPending
+} from '../utils/kpis';
 
 const CHART_COLORS = ['#2456c8', '#0a8a5f', '#f59e0b', '#a855f7', '#06b6d4', '#ef4444', '#64748b', '#84cc16', '#ec4899', '#14b8a6', '#8b5cf6', '#f97316'];
 const MONTHS = [
@@ -147,26 +152,20 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
   const yesterday = localDate(yesterdayDate);
 
   const summary = useMemo(() => {
-    const total = expenses.reduce((sum, expense) => sum + Number(expense.amount), 0);
-    const todayTotal = expenses.filter(expense => expense.expenseDate === today)
-      .reduce((sum, expense) => sum + Number(expense.amount), 0);
-    const monthTotal = expenses.filter(expense => expense.expenseDate?.startsWith(thisMonth))
-      .reduce((sum, expense) => sum + Number(expense.amount), 0);
-    const pending = expenses.filter(expense => expense.paymentStatus === 'Pending');
-    const paid = expenses.filter(expense => expense.paymentStatus === 'Paid');
     const effectiveFees = Array.isArray(fees) && fees.length > 0 ? fees : localFees;
-    const monthIncome = effectiveFees
-      .filter(f => String(f.paymentDate || f.payment_date || '').startsWith(thisMonth))
-      .reduce((sum, f) => sum + Number(f.amount || 0), 0);
-    const netSurplus = monthIncome - monthTotal;
+    const fin = computeMonthlyFinanceKpis(effectiveFees, expenses, { todayStr: today, monthKey: thisMonth });
+    const paid = expenses.filter(expense => expense.paymentStatus === 'Paid');
     return {
-      total,
-      today: todayTotal,
-      month: monthTotal,
-      monthIncome,
-      netSurplus,
-      pending: pending.reduce((sum, expense) => sum + Number(expense.amount), 0),
-      pendingCount: pending.length,
+      total: fin.allRecordedExpenses,
+      today: fin.todayActualExpenses,
+      month: fin.monthActualExpenses,
+      monthActualCount: fin.monthActualExpenseCount,
+      monthUpcomingPending: fin.monthUpcomingPendingExpenses,
+      monthUpcomingPendingCount: fin.monthUpcomingPendingCount,
+      monthIncome: fin.monthIncome,
+      netSurplus: fin.monthNetCashflow,
+      pending: fin.allUpcomingPendingExpenses,
+      pendingCount: fin.allUpcomingPendingCount,
       paid: paid.reduce((sum, expense) => sum + Number(expense.amount), 0)
     };
   }, [expenses, fees, localFees, thisMonth, today]);
@@ -182,9 +181,9 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
   const visibleExpenses = useMemo(() => {
     const query = search.trim().toLowerCase();
     const rows = expenses.filter(expense => {
-      if (summaryFilter === 'today' && expense.expenseDate !== today) return false;
-      if (summaryFilter === 'month' && !expense.expenseDate?.startsWith(thisMonth)) return false;
-      if (summaryFilter === 'pending' && expense.paymentStatus !== 'Pending') return false;
+      if (summaryFilter === 'today' && !(expense.expenseDate === today && isExpensePaidActual(expense, today))) return false;
+      if (summaryFilter === 'month' && !(expense.expenseDate?.startsWith(thisMonth) && isExpensePaidActual(expense, today))) return false;
+      if (summaryFilter === 'pending' && !isExpenseUpcomingOrPending(expense, today)) return false;
       if (summaryFilter === 'paid' && expense.paymentStatus !== 'Paid') return false;
       if (categoryFilter !== 'all' && String(expense.categoryId) !== categoryFilter) return false;
       if (statusFilter !== 'all' && expense.paymentStatus !== statusFilter) return false;
@@ -463,8 +462,8 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
   const cards = [
     { key: 'all', label: 'Total Expenses', value: currency(summary.total), hint: `${expenses.length} recorded`, icon: 'fee', color: 'blue' },
     { key: 'today', label: "Today's Expenses", value: currency(summary.today), hint: 'Recorded today', icon: 'calendar', color: 'cyan' },
-    { key: 'month', label: 'This Month', value: currency(summary.month), hint: 'Current month', icon: 'chart', color: 'purple' },
-    { key: 'pending', label: 'Pending Payments', value: currency(summary.pending), hint: `${summary.pendingCount} unpaid`, icon: 'clock', color: 'orange' },
+    { key: 'month', label: 'This Month (Paid)', value: currency(summary.month), hint: summary.monthUpcomingPendingCount > 0 ? `${summary.monthActualCount} paid · +${currency(summary.monthUpcomingPending)} upcoming` : `${summary.monthActualCount} paid actuals`, icon: 'chart', color: 'purple' },
+    { key: 'pending', label: 'Upcoming / Pending', value: currency(summary.pending), hint: `${summary.pendingCount} pending or future`, icon: 'clock', color: 'orange' },
     { key: 'paid', label: 'Paid Expenses', value: currency(summary.paid), hint: 'Already paid', icon: 'check', color: 'green' }
   ];
 

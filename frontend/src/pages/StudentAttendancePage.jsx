@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
 import { BATCHES, fmtDay, initials, parseDate } from '../utils/helpers';
+import { computeAttendanceKpis } from '../utils/kpis';
 import AbsentAlertsPanel from '../components/AbsentAlertsPanel';
 
 // Helper to get today's date in IST (YYYY-MM-DD)
@@ -239,30 +240,39 @@ export default function StudentAttendancePage({ user, onToast }) {
     });
   }, [studentList, facultyFilter, courseFilter, batchFilter, searchQuery]);
 
-  // Status counters for the selected date
+  // Status counters for the selected date — powered by shared utils/kpis.js
+  // Rate = present / totalEnrolled (NEVER present / totalMarked)
   const dayStats = useMemo(() => {
     let present = 0;
     let absent = 0;
     let leave = 0;
-    let unmarked = 0;
 
     filteredStudents.forEach(s => {
       const record = attendanceMap[s.attendanceKey] || attendanceMap[String(s.id)];
-      if (!record || !record.status) {
-        unmarked++;
-      } else if (record.status === 'Present') {
-        present++;
-      } else if (record.status === 'Absent') {
-        absent++;
-      } else if (record.status === 'Leave') {
-        leave++;
-      }
+      if (!record || !record.status) return;
+      if (record.status === 'Present') present++;
+      else if (record.status === 'Absent') absent++;
+      else if (record.status === 'Leave') leave++;
     });
 
-    const totalMarked = present + absent + leave;
-    const rate = totalMarked > 0 ? Math.round((present / totalMarked) * 100) : 0;
+    const att = computeAttendanceKpis({
+      totalEnrolled: filteredStudents.length,
+      present,
+      absent,
+      leave
+    });
 
-    return { total: filteredStudents.length, present, absent, leave, unmarked, totalMarked, rate };
+    return {
+      total: att.totalEnrolled,
+      present: att.present,
+      absent: att.absent,
+      leave: att.leave,
+      unmarked: att.unmarked,
+      totalMarked: att.totalMarked,
+      hasMarks: att.hasMarks,
+      rate: att.attendancePct,
+      rateLabel: att.label
+    };
   }, [filteredStudents, attendanceMap]);
 
   // Set status for single student
@@ -573,9 +583,13 @@ export default function StudentAttendancePage({ user, onToast }) {
             <div className="compact-kpi-chip" style={{ borderColor: '#bbf7d0', cursor: 'default' }}>
               <div className="ck-meta">
                 <div className="ck-label">Attendance Rate</div>
-                <div className="ck-val" style={{ color: '#15803d' }}>{loadingDayRecords ? '—' : `${dayStats.rate}%`}</div>
+                <div className="ck-val" style={{ color: dayStats.hasMarks ? '#15803d' : '#64748b' }}>
+                  {loadingDayRecords ? '—' : dayStats.rateLabel}
+                </div>
                 <div className="ck-sub">
-                  {dayStats.totalMarked ? `Marked for ${attendanceDate}` : `No marks yet for ${attendanceDate}`}
+                  {dayStats.hasMarks
+                    ? `${dayStats.present}/${dayStats.total} present · ${dayStats.unmarked} unmarked`
+                    : `No marks yet for ${attendanceDate}`}
                 </div>
               </div>
               <span className="ck-ico" style={{ background: '#f0fdf4', color: '#16a34a' }}><Icon name="check" size={16} /></span>
@@ -661,11 +675,17 @@ export default function StudentAttendancePage({ user, onToast }) {
                 <span style={{ color: '#b91c1c' }}>● Absent: <b>{dayStats.absent}</b></span>
                 <span style={{ color: '#d97706' }}>● Leave: <b>{dayStats.leave}</b></span>
                 <span style={{ color: '#64748b' }}>○ Unmarked: <b>{dayStats.unmarked}</b></span>
-                {dayStats.totalMarked > 0 && (
-                  <span style={{ padding: '3px 10px', background: '#ecfdf5', color: '#047857', borderRadius: '12px', fontWeight: 600 }}>
-                    {dayStats.rate}% Attendance
-                  </span>
-                )}
+                <span style={{
+                  padding: '3px 10px',
+                  background: dayStats.hasMarks ? '#ecfdf5' : '#f1f5f9',
+                  color: dayStats.hasMarks ? '#047857' : '#475569',
+                  borderRadius: '12px',
+                  fontWeight: 600
+                }}>
+                  {dayStats.hasMarks
+                    ? `${dayStats.rate}% Attendance (${dayStats.present}/${dayStats.total})`
+                    : 'Not marked'}
+                </span>
               </div>
 
               {/* Batch Controls */}

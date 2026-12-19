@@ -114,6 +114,7 @@ jobs:
             **/.git*/**
             **/node_modules/**
             api/config.php
+            api/config.local.php
             api/uploads/**
             uploads/**
             .well-known/**
@@ -160,7 +161,7 @@ jobs:
               "set net:persist-retries 3;",
               f"open {q(host)};",
               f"user {q(user)} {q(pw)};",
-              "mirror -R --verbose --parallel=1 --no-perms --exclude '^\\.git' --exclude '^api/config\\.php$' --exclude '^api/uploads/' --exclude '^uploads/' --exclude '^\\.well-known/' ./deployment-bundle/ ./;",
+              "mirror -R --verbose --parallel=1 --no-perms --exclude '^\\.git' --exclude '^api/config\\.php$' --exclude '^api/config\\.local\\.php$' --exclude '^api/uploads/' --exclude '^uploads/' --exclude '^\\.well-known/' ./deployment-bundle/ ./;",
               "bye",
           ]
           with open(script_path, "w", encoding="utf-8") as fh:

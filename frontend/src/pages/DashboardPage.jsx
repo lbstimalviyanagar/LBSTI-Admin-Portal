@@ -19,27 +19,28 @@ import {
 import {
   rangeOf,
   inRange,
-  isPendingFU,
-  fmtDay,
-  fmtShort,
   parseDate,
-  dayDiff,
-  sod,
-  normalizeLeadSource
+  isoDay,
+  normalizeLeadSource,
+  STATUSES
 } from '../utils/helpers';
+import {
+  computeEnquiryKpis,
+  computeStudentKpis,
+  computeFeePendingKpis,
+  computeMonthlyFinanceKpis,
+  computeAttendanceKpis,
+  computeAbsentAlertState,
+  computeFacultyUtilization,
+  getFeeTransactionDate,
+  getExpenseTransactionDateStr,
+  isExpensePaidActual,
+  getTodayIsoIST
+} from '../utils/kpis';
 import { hasMenuAccess } from '../utils/permissions';
 import { getCachedRef, setCachedRef, clearCachedRef } from '../utils/refCache';
 
 const CACHE_TTL_MS = 60000;
-
-const NON_ACTIONABLE_ENQ = new Set([
-  'verification',
-  'admission confirmed',
-  'confirmed',
-  'lost / closed',
-  'dropped',
-  'closed'
-]);
 
 const CHART_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
 
@@ -206,7 +207,7 @@ export default function DashboardPage({
   const filteredFees = useMemo(() => {
     return fees.filter(f => {
       if (!matchesCourse(f.course) && courseFilter !== 'All') return false;
-      const d = parseDate(f.paymentDate || f.payment_date || f.createdAt || f.created_at);
+      const d = getFeeTransactionDate(f);
       if (!d) return localRange === 'all';
       return (!activeRange.start || d >= activeRange.start) && (!activeRange.end || d < activeRange.end);
     });
@@ -214,11 +215,23 @@ export default function DashboardPage({
 
   const filteredExpenses = useMemo(() => {
     return extraData.expenses.filter(ex => {
-      const d = parseDate(ex.expense_date || ex.date || ex.created_at);
+      if (!isExpensePaidActual(ex, todayStr)) return false;
+      const dateStr = getExpenseTransactionDateStr(ex);
+      const d = dateStr ? parseDate(dateStr) : null;
       if (!d) return localRange === 'all';
       return (!activeRange.start || d >= activeRange.start) && (!activeRange.end || d < activeRange.end);
     });
-  }, [extraData.expenses, activeRange, localRange]);
+  }, [extraData.expenses, activeRange, localRange, todayStr]);
+
+  const filteredUpcomingExpenses = useMemo(() => {
+    return extraData.expenses.filter(ex => {
+      if (isExpensePaidActual(ex, todayStr)) return false;
+      const dateStr = getExpenseTransactionDateStr(ex);
+      const d = dateStr ? parseDate(dateStr) : null;
+      if (!d) return localRange === 'all';
+      return (!activeRange.start || d >= activeRange.start) && (!activeRange.end || d < activeRange.end);
+    });
+  }, [extraData.expenses, activeRange, localRange, todayStr]);
 
   const filteredEnrollments = useMemo(() => {
     return enrollments.filter(e => matchesCourse(e.course));
@@ -237,70 +250,34 @@ export default function DashboardPage({
     return active;
   }, [extraData.batches, isTeacher, myNameLower, user]);
 
-  // Core KPIs + Business Insights
+  // Core KPIs + Business Insights — powered strictly by shared utils/kpis.js
   const metrics = useMemo(() => {
+    const curYm = todayStr.slice(0, 7);
     const totalCollected = filteredFees.reduce((s, f) => s + (Number(f.amount) || 0), 0);
     const totalExpenses = filteredExpenses.reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
+    const totalUpcomingExpenses = filteredUpcomingExpenses.reduce((s, ex) => s + (Number(ex.amount) || 0), 0);
     const netSurplus = totalCollected - totalExpenses;
 
-    // Month-over-month fee comparison (IST calendar month)
-    const curYm = todayStr.slice(0, 7);
-    const curMonthRange = rangeOf('month');
-    const prevMonthRange = rangeOf('lastmonth');
-    const thisMonthFeesTotal = fees.reduce((s, f) => {
-      const d = parseDate(f.paymentDate || f.payment_date || f.createdAt || f.created_at);
-      if (!d || !curMonthRange.start || !curMonthRange.end) return s;
-      return (d >= curMonthRange.start && d < curMonthRange.end) ? s + (Number(f.amount) || 0) : s;
-    }, 0);
-    const prevMonthFeesTotal = fees.reduce((s, f) => {
-      const d = parseDate(f.paymentDate || f.payment_date || f.createdAt || f.created_at);
-      if (!d || !prevMonthRange.start || !prevMonthRange.end) return s;
-      return (d >= prevMonthRange.start && d < prevMonthRange.end) ? s + (Number(f.amount) || 0) : s;
-    }, 0);
-    const momDeltaPct = prevMonthFeesTotal > 0
-      ? Math.round(((thisMonthFeesTotal - prevMonthFeesTotal) / prevMonthFeesTotal) * 100)
-      : (thisMonthFeesTotal > 0 ? 100 : 0);
+    const finKpis = computeMonthlyFinanceKpis(fees, extraData.expenses, { todayStr, monthKey: curYm });
+    const filteredEnqKpis = computeEnquiryKpis(filteredEnquiries, { statusList: STATUSES });
+    const allEnqKpis = computeEnquiryKpis(enquiries, { statusList: STATUSES });
+    const stuKpis = computeStudentKpis(students, enrollments);
+    const filteredStuKpis = computeStudentKpis(students, filteredEnrollments);
+    const feePendingKpis = computeFeePendingKpis(students, enrollments, enquiries);
 
-    const thisMonthExpensesTotal = extraData.expenses.reduce((s, ex) => {
-      const d = parseDate(ex.expense_date || ex.date || ex.created_at);
-      if (!d || !curMonthRange.start || !curMonthRange.end) return s;
-      return (d >= curMonthRange.start && d < curMonthRange.end) ? s + (Number(ex.amount) || 0) : s;
-    }, 0);
-
-    const totalEnq = filteredEnquiries.length;
-    const confirmedEnq = filteredEnquiries.filter(e => {
-      const st = String(e.status || '').trim().toLowerCase();
-      return st === 'confirmed' || st === 'admission confirmed';
-    }).length;
-    const activePipelineEnq = enquiries.filter(e => !NON_ACTIONABLE_ENQ.has(String(e.status || '').trim().toLowerCase())).length;
-    const conversionRate = totalEnq > 0 ? Math.round((confirmedEnq / totalEnq) * 100) : 0;
-
-    const todaySod = sod(new Date());
-    let overdueFollowUpsCount = 0;
-    let followUpsTodayCount = 0;
-    const todaysFollowUpsList = [];
-    enquiries.forEach(e => {
-      if (!isPendingFU(e) || NON_ACTIONABLE_ENQ.has(String(e.status || '').trim().toLowerCase())) return;
-      const d = parseDate(e.followUpDate);
-      if (!d || d.getFullYear() < 2020) return;
-      const diff = dayDiff(todaySod, d);
-      if (diff < 0) overdueFollowUpsCount++;
-      else if (diff === 0) {
-        followUpsTodayCount++;
-        todaysFollowUpsList.push(e);
-      }
-    });
-    const priorityFollowUps = overdueFollowUpsCount + followUpsTodayCount;
-
-    const activeEnr = filteredEnrollments.filter(e => String(e.status || 'Active').trim().toLowerCase() === 'active').length;
-    const completedEnr = filteredEnrollments.filter(e => String(e.status || '').trim().toLowerCase() === 'completed').length;
-    const droppedEnr = filteredEnrollments.filter(e => String(e.status || '').trim().toLowerCase() === 'dropped').length;
-    const activeStu = students.filter(s => String(s.status || 'Active').trim().toLowerCase() === 'active').length;
     const newAdmissionsMonth = enrollments.filter(e => String(e.doa || e.createdAt || '').slice(0, 7) === curYm).length;
 
     const todayStuAtt = extraData.studentAttendance.filter(a => String(a.date || '').slice(0, 10) === todayStr);
     const stuPresentToday = todayStuAtt.filter(a => a.status === 'Present').length;
     const stuAbsentToday = todayStuAtt.filter(a => a.status === 'Absent').length;
+    const stuLeaveToday = todayStuAtt.filter(a => a.status === 'Leave').length;
+    const attendanceKpis = computeAttendanceKpis({
+      totalEnrolled: stuKpis.activeStudents,
+      present: stuPresentToday,
+      absent: stuAbsentToday,
+      leave: stuLeaveToday
+    });
+    const absentAlertState = computeAbsentAlertState(extraData.absentAlerts, attendanceKpis);
 
     const todayStaffAtt = extraData.attendance.filter(a => String(a.date || '').slice(0, 10) === todayStr);
     const staffPresentToday = todayStaffAtt.filter(a => a.status === 'Present' || a.clock_in).length;
@@ -311,32 +288,40 @@ export default function DashboardPage({
     const feeDueTodayCount = Number(extraData.dueSummary?.dueTodayCount || 0);
     const feeOverdueCount = Number(extraData.dueSummary?.overdueCount || 0);
     const pendingOnlineAdmissionsCount = (extraData.pendingAdmissions || []).length;
-    const absent5DayCount = (extraData.absentAlerts || []).length;
 
     return {
       totalCollected,
       totalExpenses,
+      totalUpcomingExpenses,
       netSurplus,
-      thisMonthFeesTotal,
-      prevMonthFeesTotal,
-      momDeltaPct,
-      thisMonthExpensesTotal,
-      monthNetCashflow: thisMonthFeesTotal - thisMonthExpensesTotal,
-      totalEnq,
-      confirmedEnq,
-      activePipelineEnq,
-      conversionRate,
-      priorityFollowUps,
-      overdueFollowUpsCount,
-      followUpsTodayCount,
-      todaysFollowUpsList,
-      activeEnr,
-      completedEnr,
-      droppedEnr,
-      activeStu,
+      thisMonthFeesTotal: finKpis.monthIncome,
+      thisMonthFeesCount: finKpis.monthIncomeCount,
+      prevMonthFeesTotal: finKpis.prevMonthIncome,
+      momDeltaPct: finKpis.momDeltaPct,
+      thisMonthExpensesTotal: finKpis.monthActualExpenses,
+      thisMonthUpcomingExpensesTotal: finKpis.monthUpcomingPendingExpenses,
+      thisMonthUpcomingExpensesCount: finKpis.monthUpcomingPendingCount,
+      monthNetCashflow: finKpis.monthNetCashflow,
+      totalEnq: filteredEnqKpis.total,
+      confirmedEnq: filteredEnqKpis.confirmed,
+      activePipelineEnq: allEnqKpis.activePipeline,
+      conversionRate: filteredEnqKpis.conversionRate,
+      priorityFollowUps: allEnqKpis.badgeCount,
+      overdueFollowUpsCount: allEnqKpis.overdueFollowUps,
+      followUpsTodayCount: allEnqKpis.dueTodayFollowUps,
+      todaysFollowUpsList: allEnqKpis.dueTodayList,
+      activeEnr: courseFilter === 'All' ? stuKpis.activeSeats : filteredStuKpis.activeSeats,
+      completedEnr: courseFilter === 'All' ? stuKpis.completedSeats : filteredStuKpis.completedSeats,
+      droppedEnr: courseFilter === 'All' ? stuKpis.droppedSeats : filteredStuKpis.droppedSeats,
+      activeStu: stuKpis.activeStudents,
+      feePendingCount: feePendingKpis.activePendingCount,
+      feePendingTotal: feePendingKpis.activePendingTotal,
       newAdmissionsMonth,
       stuPresentToday,
       stuAbsentToday,
+      stuLeaveToday,
+      attendanceKpis,
+      absentAlertState,
       staffPresentToday,
       pendingTasks,
       pendingTasksList,
@@ -344,9 +329,9 @@ export default function DashboardPage({
       feeOverdueCount,
       outstandingFeeDueCount: feeDueTodayCount + feeOverdueCount,
       pendingOnlineAdmissionsCount,
-      absent5DayCount
+      absent5DayCount: absentAlertState.count
     };
-  }, [filteredFees, filteredExpenses, filteredEnquiries, enquiries, filteredEnrollments, enrollments, fees, students, extraData, todayStr]);
+  }, [filteredFees, filteredExpenses, filteredUpcomingExpenses, filteredEnquiries, enquiries, filteredEnrollments, enrollments, fees, students, extraData, todayStr, courseFilter]);
 
   // Course Demand & Status Breakdown
   const topCoursesData = useMemo(() => {
@@ -388,36 +373,31 @@ export default function DashboardPage({
       .sort((a, b) => b.leads - a.leads);
   }, [canSeeEnquiries, filteredEnquiries]);
 
-  // Faculty & Batch Utilization Summary
+  // Faculty & Batch Utilization Summary (deduplicated, shared with BatchesPage)
   const facultyUtilizationData = useMemo(() => {
-    const map = {};
-    visibleBatches.forEach(b => {
-      const fac = String(b.instructor_name || 'Unassigned').trim();
-      if (!map[fac]) map[fac] = { name: fac, batches: 0, activeStudents: 0 };
-      map[fac].batches += 1;
-      map[fac].activeStudents += Number(b.student_count || 0);
-    });
-    return Object.values(map).sort((a, b) => b.activeStudents - a.activeStudents);
-  }, [visibleBatches]);
+    return computeFacultyUtilization(visibleBatches, users);
+  }, [visibleBatches, users]);
 
-  // Monthly Revenue vs Expenses Chart (Admin only)
+  // Monthly Revenue vs Expenses Chart (Admin only — Paid actuals by transaction date)
   const financeChartData = useMemo(() => {
     if (!isAdmin) return [];
     const byMonth = {};
     fees.forEach(f => {
-      const m = String(f.paymentDate || f.payment_date || '').slice(0, 7);
-      if (!m) return;
+      const d = getFeeTransactionDate(f);
+      if (!d) return;
+      const m = isoDay(d).slice(0, 7);
       if (!byMonth[m]) byMonth[m] = { month: m, fees: 0, expenses: 0 };
       byMonth[m].fees += Number(f.amount || 0);
     });
     extraData.expenses.forEach(ex => {
-      const m = String(ex.expense_date || ex.date || '').slice(0, 7);
+      if (!isExpensePaidActual(ex, todayStr)) return;
+      const m = getExpenseTransactionDateStr(ex).slice(0, 7);
       if (!m) return;
       if (!byMonth[m]) byMonth[m] = { month: m, fees: 0, expenses: 0 };
       byMonth[m].expenses += Number(ex.amount || 0);
     });
     return Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month)).slice(-6);
-  }, [isAdmin, fees, extraData.expenses]);
+  }, [isAdmin, fees, extraData.expenses, todayStr]);
 
   // Payment Mode Breakdown (Admin & Counselor with payment access)
   const paymentModeData = useMemo(() => {
@@ -538,14 +518,14 @@ export default function DashboardPage({
               </span>
             </div>
             <div className="dash-kpi-sub">
-              +{metrics.newAdmissionsMonth} this month &bull; {metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped
+              +{metrics.newAdmissionsMonth} this month &bull; {metrics.feePendingCount} fee pending &bull; {metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped
             </div>
           </div>
         )}
 
         {canSeePayments && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('payments')} style={{ borderTop: '3px solid #10b981', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Monthly Fee Collection</div>
+            <div className="dash-kpi-label">{localRange === 'month' ? 'Monthly Fee Collection (This Month)' : 'Fee Collection (Selected Period)'}</div>
             <div className="dash-kpi-value" style={{ color: '#047857' }}>
               ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')}
               <span style={{
@@ -561,19 +541,22 @@ export default function DashboardPage({
               </span>
             </div>
             <div className="dash-kpi-sub">
-              {filteredFees.length} receipt(s) &bull; {metrics.outstandingFeeDueCount} fee due ({metrics.feeDueTodayCount} today)
+              {localRange === 'month' ? metrics.thisMonthFeesCount : filteredFees.length} receipt(s) &bull; {metrics.feePendingCount} active fee pending (₹{Math.round(metrics.feePendingTotal).toLocaleString('en-IN')})
             </div>
           </div>
         )}
 
         {isAdmin && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('expenses')} style={{ borderTop: '3px solid #ef4444', cursor: 'pointer' }}>
-            <div className="dash-kpi-label">Net Cashflow (This Month)</div>
+            <div className="dash-kpi-label">{localRange === 'month' ? 'Net Cashflow (This Month Actuals)' : 'Net Cashflow (Selected Period Actuals)'}</div>
             <div className="dash-kpi-value" style={{ color: (localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus) >= 0 ? '#0f172a' : '#b91c1c' }}>
               ₹{Math.round(localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus).toLocaleString('en-IN')}
             </div>
             <div className="dash-kpi-sub">
-              Income ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')} &minus; Expenses ₹{Math.round(localRange === 'month' ? metrics.thisMonthExpensesTotal : metrics.totalExpenses).toLocaleString('en-IN')}
+              Income ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')} &minus; Paid ₹{Math.round(localRange === 'month' ? metrics.thisMonthExpensesTotal : metrics.totalExpenses).toLocaleString('en-IN')}
+              {(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses) > 0 && (
+                <> &bull; Upcoming/Pending ₹{Math.round(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses).toLocaleString('en-IN')}</>
+              )}
             </div>
           </div>
         )}
@@ -600,12 +583,14 @@ export default function DashboardPage({
             <div className="dash-kpi-label">Admissions &amp; 5-Day Absent Alerts</div>
             <div className="dash-kpi-value" style={{ color: '#b45309', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'baseline' }}>
               <span>{metrics.pendingOnlineAdmissionsCount} Online</span>
-              <span style={{ fontSize: '0.92rem', color: metrics.absent5DayCount > 0 ? '#b91c1c' : '#64748b' }}>
-                &bull; {metrics.absent5DayCount} Absent 5d+
+              <span style={{ fontSize: '0.92rem', color: metrics.absentAlertState.markingIncomplete ? '#64748b' : (metrics.absent5DayCount > 0 ? '#b91c1c' : '#64748b') }}>
+                &bull; {metrics.absentAlertState.displayValue === 'Not marked' ? 'Att. not marked' : `${metrics.absent5DayCount} Absent 5d+`}
               </span>
             </div>
             <div className="dash-kpi-sub">
-              {metrics.stuPresentToday} Present today &bull; Tap to review
+              {metrics.attendanceKpis.hasMarks
+                ? `${metrics.attendanceKpis.label} (${metrics.stuPresentToday}P / ${metrics.attendanceKpis.unmarked} unmarked)`
+                : `Not marked today (${metrics.attendanceKpis.totalEnrolled} active enrolled)`}
             </div>
           </div>
         )}
@@ -749,8 +734,12 @@ export default function DashboardPage({
               style={{ padding: '12px 14px', borderRadius: '10px', border: '1px solid #fecaca', background: '#fef2f2', cursor: 'pointer' }}
             >
               <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#991b1b', textTransform: 'uppercase' }}>5-Day Absent Students</div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: '#b91c1c', marginTop: '4px' }}>{metrics.absent5DayCount}</div>
-              <div style={{ fontSize: '0.77rem', color: '#991b1b', marginTop: '2px' }}>Needs attendance follow-up call</div>
+              <div style={{ fontSize: '1.35rem', fontWeight: 800, color: metrics.absentAlertState.markingIncomplete && metrics.absent5DayCount === 0 ? '#475569' : '#b91c1c', marginTop: '4px' }}>
+                {metrics.absentAlertState.displayValue}
+              </div>
+              <div style={{ fontSize: '0.77rem', color: metrics.absentAlertState.markingIncomplete && metrics.absent5DayCount === 0 ? '#64748b' : '#991b1b', marginTop: '2px' }}>
+                {metrics.absentAlertState.subLabel}
+              </div>
             </div>
           )}
           {canSeeTasks && (
@@ -780,7 +769,7 @@ export default function DashboardPage({
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
                 {facultyUtilizationData.map(f => (
                   <span key={f.name} className="pill" style={{ background: '#f1f5f9', color: '#1e293b', border: '1px solid #cbd5e1', fontSize: '0.75rem' }}>
-                    <strong>{f.name}:</strong>&nbsp;{f.activeStudents} active ({f.batches} batch{f.batches === 1 ? '' : 'es'})
+                    <strong>{f.name}:</strong>&nbsp;{f.activeStudents} active ({f.totalActiveSeats} seats · {f.batches} batch{f.batches === 1 ? '' : 'es'})
                   </span>
                 ))}
               </div>

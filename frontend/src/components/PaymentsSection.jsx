@@ -26,6 +26,7 @@ import DailyFeeDuePanel from './DailyFeeDuePanel';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
 import Modal from './Modal';
 import { hasMenuAccess } from '../utils/permissions';
+import { computeFeePendingKpis } from '../utils/kpis';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
 
@@ -1346,84 +1347,18 @@ export default function PaymentsSection({
   const monthTotal = monthFees.reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
   const avgPayment = filteredFees.length ? Math.round(totalCollected / filteredFees.length) : 0;
 
-  // Outstanding Dues Breakdown calculation
-  const pendingDuesList = useMemo(() => {
-    const map = new Map();
+  // Outstanding Dues Breakdown calculation — powered by shared utils/kpis.js
+  // Matches Students "Fee Pending" definition: Active students with balance > 0.
+  const feePendingKpis = useMemo(
+    () => computeFeePendingKpis(students, enrollments, enquiries),
+    [students, enrollments, enquiries]
+  );
 
-    // 1. From students
-    (students || []).forEach(s => {
-      const bal = Number(s.balance);
-      if (bal > 0) {
-        const key = s.studentId || `stud-${s.id}`;
-        let course = '';
-        if (Array.isArray(s.enrolledCourses) && s.enrolledCourses.length > 0) {
-          course = typeof s.enrolledCourses[0] === 'string' ? s.enrolledCourses[0] : (s.enrolledCourses[0].course || '');
-        } else {
-          const enr = (enrollments || []).find(en => String(en.studentId) === String(s.studentId));
-          if (enr) course = enr.course;
-          else {
-            const enq = (enquiries || []).find(e => (s.phone && e.phone === s.phone) || (s.name && e.name && e.name.toLowerCase() === s.name.toLowerCase()));
-            if (enq) course = enq.course;
-          }
-        }
-        map.set(key, {
-          id: s.id,
-          studentId: s.studentId || `STU-${s.id}`,
-          name: s.name,
-          phone: s.phone || '–',
-          course: course || 'General Course',
-          balance: bal
-        });
-      }
-    });
-
-    // 2. From enrollments with feeDue or balance
-    (enrollments || []).forEach(en => {
-      const bal = Number(en.balance || en.feeDue);
-      if (bal > 0) {
-        const key = en.studentId || `enr-${en.id}`;
-        if (!map.has(key)) {
-          const student = (students || []).find(s => String(s.studentId) === String(en.studentId));
-          const enquiry = (enquiries || []).find(e => (student && student.phone && e.phone === student.phone) || (en.studentName && e.name && e.name.toLowerCase() === en.studentName.toLowerCase()));
-          map.set(key, {
-            id: en.id,
-            studentId: en.studentId || `ENR-${en.id}`,
-            name: en.studentName || student?.name || 'Enrolled Student',
-            phone: student?.phone || enquiry?.phone || '–',
-            course: en.course || 'General Course',
-            balance: bal
-          });
-        }
-      }
-    });
-
-    // 3. From enquiries with balance
-    (enquiries || []).forEach(e => {
-      const bal = Number(e.balance);
-      if (bal > 0) {
-        const key = `enq-${e.id}`;
-        const already = Array.from(map.values()).some(item => (e.phone && item.phone === e.phone) || (e.name && item.name.toLowerCase() === e.name.toLowerCase()));
-        if (!already) {
-          map.set(key, {
-            id: e.id,
-            studentId: `ENQ-${e.id}`,
-            name: e.name,
-            phone: e.phone || '–',
-            course: e.course || 'General Course',
-            balance: bal
-          });
-        }
-      }
-    });
-
-    return Array.from(map.values()).sort((a, b) => b.balance - a.balance);
-  }, [students, enrollments, enquiries]);
-
-  const totalOutstandingDues = useMemo(() => {
-    return pendingDuesList.reduce((sum, item) => sum + item.balance, 0);
-  }, [pendingDuesList]);
-
-  const pendingStudentsCount = pendingDuesList.length;
+  const pendingDuesList = feePendingKpis.activePendingList;
+  const totalOutstandingDues = feePendingKpis.activePendingTotal;
+  const pendingStudentsCount = feePendingKpis.activePendingCount;
+  const excludedDuesCount = feePendingKpis.nonActiveCount + feePendingKpis.enquiryOnlyCount;
+  const excludedDuesTotal = feePendingKpis.nonActiveTotal + feePendingKpis.enquiryOnlyTotal;
 
   const filteredPendingDues = useMemo(() => {
     if (!duesSearch.trim()) return pendingDuesList;
@@ -1802,9 +1737,12 @@ export default function PaymentsSection({
                   style={{ borderColor: '#fecaca', background: '#fef2f2' }}
                 >
                   <div className="ck-meta">
-                    <div className="ck-label" style={{ color: '#991b1b' }}>Outstanding Dues</div>
+                    <div className="ck-label" style={{ color: '#991b1b' }}>Outstanding Dues (Active)</div>
                     <div className="ck-val" style={{ color: '#b91c1c' }}>₹{totalOutstandingDues.toLocaleString('en-IN')}</div>
-                    <div className="ck-sub" style={{ color: '#dc2626', fontWeight: 700 }}>{pendingStudentsCount} pending · View →</div>
+                    <div className="ck-sub" style={{ color: '#dc2626', fontWeight: 700 }}>
+                      {pendingStudentsCount} active pending · View →
+                      {excludedDuesCount > 0 ? ` (+${excludedDuesCount} excl. ₹${Math.round(excludedDuesTotal).toLocaleString('en-IN')})` : ''}
+                    </div>
                   </div>
                   <span className="ck-ico" style={{ background: '#fee2e2', color: '#dc2626' }}><Icon name="alert" size={16} /></span>
                 </button>

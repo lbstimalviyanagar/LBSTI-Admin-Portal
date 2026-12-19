@@ -431,7 +431,7 @@ export default function NewEnquiryForm({
 
             {/* Next Follow-up Date (Phase 2.7: Skips Sunday) */}
             <div className="fld">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
                 <label htmlFor="f-follow" style={{ margin: 0 }}>Next Follow-up</label>
                 <button
                   type="button"

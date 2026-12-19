@@ -10,6 +10,12 @@ import StudentFeeLedgerModal, { FeeCompleteConfirmDialog } from "./StudentFeeLed
 import StudentMergeModal from "./StudentMergeModal";
 import Modal from "./Modal";
 import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
+import {
+  computeStudentKpis,
+  resolveStudentEffectiveStatus,
+  getStudentOutstandingBalance,
+  computeFeePendingKpis
+} from "../utils/kpis";
 import { PieChart, Pie, Cell, Tooltip as RechartsTooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
 
 const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8', '#82ca9d', '#ffc658', '#d0ed57', '#a4de6c'];
@@ -335,9 +341,13 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     return details;
   }, [enrollments]);
 
-  const activeStudentsCount = useMemo(() => (
-    students.filter(s => String(s.status || "Active").trim().toLowerCase() === "active").length
-  ), [students]);
+  const studentKpis = useMemo(() => computeStudentKpis(students, enrollments), [students, enrollments]);
+  const enrollmentsByStudentMap = studentKpis.enrollmentsByStudentMap;
+  const activeStudentsCount = studentKpis.activeStudents;
+  const feePendingKpis = useMemo(
+    () => computeFeePendingKpis(students, enrollments, [], feeStatusOverrides),
+    [students, enrollments, feeStatusOverrides]
+  );
 
   const allStatusCounts = useMemo(() => {
     const counts = { active: 0, dropped: 0, completed: 0, archived: 0 };
@@ -445,9 +455,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         if (!categoryIds?.has(String(st.studentId || "").trim().toLowerCase())) return false;
       }
       if (studentFeeStatusFilter !== "All") {
+        const effStatus = resolveStudentEffectiveStatus(st, enrollmentsByStudentMap);
+        const bal = getStudentOutstandingBalance(st, enrollmentsByStudentMap, feeStatusOverrides);
         const feeDone = !!getEffectiveStudentFeeState(st).feeCompleted;
-        if (studentFeeStatusFilter === "Completed" && !feeDone) return false;
-        if (studentFeeStatusFilter === "Pending" && feeDone) return false;
+        const isFeePending = effStatus === "Active" && bal > 0 && !feeDone;
+        if (studentFeeStatusFilter === "Completed" && !feeDone && bal > 0) return false;
+        if (studentFeeStatusFilter === "Pending" && !isFeePending) return false;
       }
       if (!q) return true;
       const idMatch = String(st.studentId || "").toLowerCase().includes(q);
@@ -462,7 +475,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       const remarksMatch = String(st.remarks || "").toLowerCase().includes(q);
       return idMatch || nameMatch || guardianMatch || phoneMatch || altPhoneMatch || emailMatch || qualMatch || addressMatch || refMatch || remarksMatch;
     });
-  }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds, studentFeeStatusFilter, feeStatusOverrides]);
+  }, [students, studentSearchQuery, studentCategoryFilter, categoryStudentIds, studentFeeStatusFilter, feeStatusOverrides, enrollmentsByStudentMap]);
 
   // Unique course & faculty options for Enrollments filter
   const enrollmentCourseOptions = useMemo(() => {
@@ -2112,10 +2125,24 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                     .slice((studentPage - 1) * studentPageSize, studentPage * studentPageSize)
                     .map(st => {
                       const stFeeState = getEffectiveStudentFeeState(st);
-                      const isStudentActive = String(st.status || "Active").toLowerCase() !== "inactive";
+                      const effStudentStatus = resolveStudentEffectiveStatus(st, enrollmentsByStudentMap);
+                      const isStudentActive = effStudentStatus === "Active";
+                      const stBalance = getStudentOutstandingBalance(st, enrollmentsByStudentMap, feeStatusOverrides);
+                      const isStudentFeePending = isStudentActive && stBalance > 0 && !stFeeState.feeCompleted;
+                      const statusChipStyle = effStudentStatus === "Active"
+                        ? { color: "#15803d", background: "#dcfce7" }
+                        : effStudentStatus === "Completed"
+                          ? { color: "#1d4ed8", background: "#dbeafe" }
+                          : effStudentStatus === "Dropped"
+                            ? { color: "#c2410c", background: "#ffedd5" }
+                            : { color: "#b91c1c", background: "#fee2e2" };
                       const feeTooltip = stFeeState.feeCompleted
                         ? `Completed${stFeeState.feeCompletedAt ? ` on ${stFeeState.feeCompletedAt}` : ""}${stFeeState.feeCompletedBy ? ` by ${stFeeState.feeCompletedBy}` : ""}${stFeeState.feeCompletedNote ? ` (${stFeeState.feeCompletedNote})` : ""}`
-                        : "Fee pending / active cycle";
+                        : isStudentFeePending
+                          ? `Active student with ₹${Math.round(stBalance).toLocaleString("en-IN")} outstanding balance`
+                          : effStudentStatus !== "Active"
+                            ? `${effStudentStatus} student (excluded from active Fee Pending)`
+                            : "No active outstanding balance";
                       return (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
@@ -2243,11 +2270,8 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                             </td>
                             <td data-label="Remarks">{st.remarks || "–"}</td>
                             <td data-label="Status">
-                              <span className="pill" style={{
-                                color: !isStudentActive ? "#b91c1c" : "#15803d",
-                                background: !isStudentActive ? "#fee2e2" : "#dcfce7"
-                              }}>
-                                {!isStudentActive ? "Inactive" : "Active"}
+                              <span className="pill" style={statusChipStyle}>
+                                {effStudentStatus}
                               </span>
                             </td>
                             <td data-label="Fee Status">
@@ -2265,19 +2289,33 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                 >
                                   ✓ Fee Completed
                                 </span>
+                              ) : isStudentFeePending ? (
+                                <span
+                                  className="pill"
+                                  title={feeTooltip}
+                                  style={{
+                                    background: "#fef3c7",
+                                    color: "#92400e",
+                                    border: "1px solid #fde68a",
+                                    fontWeight: 600,
+                                    whiteSpace: "nowrap"
+                                  }}
+                                >
+                                  Fee Pending (₹{Math.round(stBalance).toLocaleString("en-IN")})
+                                </span>
                               ) : (
                                 <span
                                   className="pill"
                                   title={feeTooltip}
                                   style={{
-                                    background: isStudentActive ? "#fef3c7" : "#f1f5f9",
-                                    color: isStudentActive ? "#92400e" : "#475569",
-                                    border: `1px solid ${isStudentActive ? "#fde68a" : "#cbd5e1"}`,
+                                    background: "#f1f5f9",
+                                    color: "#475569",
+                                    border: "1px solid #cbd5e1",
                                     fontWeight: 600,
                                     whiteSpace: "nowrap"
                                   }}
                                 >
-                                  {isStudentActive ? "Active / Fee Due" : "Inactive"}
+                                  {isStudentActive ? "No Balance Due" : effStudentStatus}
                                 </span>
                               )}
                             </td>

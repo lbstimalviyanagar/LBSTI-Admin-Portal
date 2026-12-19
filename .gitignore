@@ -18,6 +18,9 @@ backend/data/.auth-secret
 
 # PHP Backend Config & Setup
 php_backend/config.php
+php_backend/config.local.php
+api/config.local.php
+config.local.php
 php_backend/setup_admin.php
 scratch_fix_php.js
 

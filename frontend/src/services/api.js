@@ -63,7 +63,8 @@ async function request(path, options = {}) {
   }
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   let text;
   try {
@@ -75,7 +76,7 @@ async function request(path, options = {}) {
     text = await res.text();
   } catch (err) {
     const message = controller.signal.aborted
-      ? `The server did not respond within ${REQUEST_TIMEOUT_MS / 1000} seconds. Please try again.`
+      ? `The server did not respond within ${timeoutMs / 1000} seconds. Please try again.`
       : `Unable to connect to the server at ${url}. Please verify that the backend is running and allows this origin.`;
     const customErr = new Error(message);
     customErr.code = 0;
@@ -991,6 +992,53 @@ export const api = {
       }
       throw err;
     }
+  },
+
+  // Personal AI Operations Assistant
+  async aiChat(message, sessionId = "") {
+    return request("/ai_assistant.php?action=chat", {
+      method: "POST",
+      body: { message, session_id: sessionId },
+      timeoutMs: 95000
+    });
+  },
+  async aiGetHistory(sessionId = "") {
+    const qs = sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : "";
+    return request(`/ai_assistant.php?action=history${qs}`, { method: "GET" });
+  },
+  async aiGetJobs() {
+    return request("/ai_assistant.php?action=jobs", { method: "GET" });
+  },
+  async aiToggleJob(jobId, status) {
+    return request("/ai_assistant.php?action=toggle_job", {
+      method: "POST",
+      body: { job_id: jobId, status }
+    });
+  },
+  async aiDeleteJob(jobId) {
+    return request("/ai_assistant.php?action=delete_job", {
+      method: "POST",
+      body: { job_id: jobId }
+    });
+  },
+  async aiRunJobNow(jobId) {
+    return request("/ai_assistant.php?action=run_job_now", {
+      method: "POST",
+      body: { job_id: jobId },
+      timeoutMs: 45000
+    });
+  },
+  async aiApproveLog(logId) {
+    return request("/ai_assistant.php?action=approve_log", {
+      method: "POST",
+      body: { log_id: logId }
+    });
+  },
+  async aiRejectLog(logId, reason = "") {
+    return request("/ai_assistant.php?action=reject_log", {
+      method: "POST",
+      body: { log_id: logId, reason }
+    });
   }
 };
 

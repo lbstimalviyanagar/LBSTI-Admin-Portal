@@ -38,7 +38,19 @@ export default function EditLeadModal({
   onRemarkAdded,
   onToast
 }) {
-  const [formData, setFormData] = useState({});
+  const [formData, setFormData] = useState({
+    name: '',
+    phone: '',
+    city: '',
+    course: '',
+    batch: '',
+    source: '',
+    status: 'New',
+    assignedTo: '',
+    followUpDate: '',
+    inquiryDate: '',
+    notes: ''
+  });
   const [origSnapshot, setOrigSnapshot] = useState({});
   const [remarks, setRemarks] = useState([]);
   const [loadingRemarks, setLoadingRemarks] = useState(false);
@@ -416,7 +428,7 @@ export default function EditLeadModal({
       ariaLabelledBy="mTitle"
     >
       {/* Header */}
-      <header>
+      <header className="edit-modal-header">
           <div className="t">
             <h3 id="mTitle">{formData.name || "Edit lead"}</h3>
             <small>
@@ -424,7 +436,7 @@ export default function EditLeadModal({
               {lead.createdAt && <span style={{ opacity: 0.75, marginLeft: '6px' }}>(Created: {fmtDateTime(lead.createdAt)})</span>}
             </small>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div className="edit-header-actions">
             {formData.phone && (
               <>
                 <a
@@ -450,15 +462,15 @@ export default function EditLeadModal({
             <span className={`pill s-${slug(formData.status)}`}>
               {formData.status}
             </span>
-            <button
-              className="icon-btn"
-              type="button"
-              aria-label="Close"
-              onClick={onClose}
-            >
-              <span className="ic"><Icon name="x" size={18} /></span>
-            </button>
           </div>
+          <button
+            className="icon-btn edit-header-close"
+            type="button"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <span className="ic"><Icon name="x" size={18} /></span>
+          </button>
         </header>
 
         {/* Modal Body: Left column (details) + Right column (timeline & remarks) */}
@@ -594,7 +606,7 @@ export default function EditLeadModal({
                 </div>
 
                 <div className="fld">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
                     <label htmlFor="e-follow" style={{ margin: 0 }}>Next follow-up</label>
                     <button
                       type="button"
@@ -695,7 +707,7 @@ export default function EditLeadModal({
               )}
             </div>
 
-            <div className="form-foot" style={{ marginTop: '24px', display: 'flex', gap: '10px' }}>
+            <div className="form-foot" style={{ marginTop: '24px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <button className="btn" type="button" onClick={onClose}>
                 Cancel
               </button>

@@ -11,12 +11,9 @@ import {
 } from '../utils/enquiryFollowUp';
 import {
   STATUSES,
-  OPEN_STATUSES,
   normalizeStatus,
   rangeOf,
   inRange,
-  isPendingFU,
-  dayDiff,
   fmtDay,
   initials,
   avColor,
@@ -29,6 +26,7 @@ import {
   getTelUrl,
   getWhatsAppUrl
 } from '../utils/helpers';
+import { isActiveLead, isPendingFollowUp, isOverdueFollowUp } from '../utils/kpis';
 
 export default function EnquiriesTable({
   enquiries = [],
@@ -109,10 +107,10 @@ export default function EnquiriesTable({
 
   const filteredRows = enquiries.filter((e) => {
     const normalizedStatus = normalizeStatus(e.status);
-    if (dashboardCategory === 'active' && !OPEN_STATUSES.includes(normalizedStatus)) return false;
+    if (dashboardCategory === 'active' && !isActiveLead(e)) return false;
     if (dashboardCategory === 'dropped' && normalizedStatus !== 'Lost / Closed') return false;
     if (dashboardCategory === 'confirmed' && normalizedStatus !== 'Admission Confirmed') return false;
-    if (dashboardCategory === 'pending' && !isPendingFU(e)) return false;
+    if (dashboardCategory === 'pending' && !isPendingFollowUp(e)) return false;
     if (course !== "All" && e.course !== course) return false;
     if (source !== "All" && normalizeLeadSource(e.source) !== source) return false;
     if (counselor !== "All" && canonicalCounselorName(e.assignedTo) !== counselor && e.assignedTo !== counselor) return false;
@@ -492,8 +490,9 @@ export default function EnquiriesTable({
                 </tr>
               ) : (
                 paginatedRows.map((e) => {
-                  const d = parseDate(e.followUpDate);
-                  const isOverdue = d && dayDiff(new Date(), d) < 0;
+                  const rawDate = parseDate(e.followUpDate);
+                  const d = rawDate && rawDate.getFullYear() >= 2020 ? rawDate : null;
+                  const isOverdue = isOverdueFollowUp(e);
                   return (
                     <tr key={e.id}>
                       <td data-label="Student" data-card-primary>
@@ -616,7 +615,7 @@ export default function EnquiriesTable({
                               <Icon name="check" size={16} />
                               <span>Verify &amp; Confirm</span>
                             </button>
-                          ) : normalizeStatus(e.status) !== "Admission Confirmed" && isPendingFU(e) && (
+                          ) : normalizeStatus(e.status) !== "Admission Confirmed" && isPendingFollowUp(e) && (
                             <button
                               className="btn sm ok icon"
                               type="button"

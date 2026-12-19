@@ -869,7 +869,7 @@ export default function Topbar({
           className="top-user"
           onClick={() => setProfileOpen(true)}
           title="My Profile & Account Settings"
-          style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px', borderRadius: '10px' }}
+          style={{ background: 'transparent', border: 'none', cursor: 'pointer', borderRadius: '10px' }}
         >
           {userAvatar ? (
             <img src={userAvatar} alt={userName} className="avatar" style={{ objectFit: 'cover' }} />

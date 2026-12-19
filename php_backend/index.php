@@ -876,6 +876,9 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     } catch (Exception $e) {}
 
     echo json_encode($results);
+} elseif ($route === "ai-assistant" || $route === "ai_assistant") {
+    define('LBSTI_AI_ROUTED_VIA_INDEX', true);
+    require __DIR__ . '/ai_assistant.php';
 } else {
     http_response_code(404);
     echo json_encode(["message" => "Endpoint not found"]);

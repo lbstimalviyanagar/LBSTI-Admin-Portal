@@ -27,7 +27,6 @@ import {
   PALETTE,
   rangeOf,
   inRange,
-  isPendingFU,
   dayDiff,
   sod,
   addDays,
@@ -45,6 +44,7 @@ import {
   getTelUrl,
   getWhatsAppUrl
 } from '../utils/helpers';
+import { computeEnquiryKpis, isPendingFollowUp } from '../utils/kpis';
 
 export default function EnquiryDashboard({
   enquiries = [],
@@ -89,20 +89,15 @@ export default function EnquiryDashboard({
   const list = enquiries.filter(e => inRange(e, r));
   const today = sod(new Date());
 
-  const total = list.length;
-  const openLeads = list.filter(e => OPEN_STATUSES.includes(normalizeStatus(e.status)));
-  const active = openLeads.length;
-  const dropped = list.filter(e => normalizeStatus(e.status) === "Lost / Closed").length;
-  const confirmed = list.filter(e => normalizeStatus(e.status) === "Admission Confirmed").length;
-  const inCounseling = list.filter(e => {
-    const ns = normalizeStatus(e.status);
-    return ns === "In Discussion" || ns === "Campus Visit Booked";
-  }).length;
-  const pending = openLeads.filter(isPendingFU);
-  const overdue = pending.filter(e => {
-    const d = parseDate(e.followUpDate);
-    return d && sod(d) < today;
-  }).length;
+  const kpis = computeEnquiryKpis(list, { statusList: STATUSES, refDate: today });
+  const total = kpis.total;
+  const active = kpis.activePipeline;
+  const dropped = kpis.lost;
+  const confirmed = kpis.confirmed;
+  const inCounseling = kpis.inDiscussion;
+  const pending = kpis.pendingFollowUpList;
+  const overdue = kpis.overdueFollowUps;
+  const dueToday = kpis.dueTodayFollowUps;
 
   let totalSub = "All enquiries in this period";
   if (r.start && r.end) {
@@ -205,18 +200,16 @@ export default function EnquiryDashboard({
     .map(k => ({ name: k, v: byStaffMap[k] }))
     .sort((a, b) => b.v - a.v);
 
-  // Lead status breakdown
-  const byStatusMap = {};
-  STATUSES.forEach(s => { byStatusMap[s] = 0; });
-  list.forEach(e => {
-    const s = normalizeStatus(e.status);
-    byStatusMap[s] = (byStatusMap[s] || 0) + 1;
-  });
-  const statusItems = STATUSES.map(s => ({
-    name: s,
-    v: byStatusMap[s] || 0,
-    color: SCOL[s]
-  }));
+  // Lead status breakdown (includes every status present so counts always sum to total)
+  const byStatusMap = { ...kpis.statusCounts };
+  const allStatusKeys = Array.from(new Set([...STATUSES, ...Object.keys(byStatusMap)]));
+  const statusItems = allStatusKeys
+    .filter(s => STATUSES.includes(s) || (byStatusMap[s] || 0) > 0)
+    .map(s => ({
+      name: s,
+      v: byStatusMap[s] || 0,
+      color: SCOL[s] || '#64748b'
+    }));
 
   // Leads by source (strictly normalized into standardized categories: Website, Meta Ads, Google Ads, Walk-in, Referral, Phone call, Education fair, Other)
   const bySourceMap = {};
@@ -295,7 +288,7 @@ export default function EnquiryDashboard({
               <div className="ck-meta">
                 <div className="ck-label">Active</div>
                 <div className="ck-val" style={{ color: '#1d4ed8' }}>{active}</div>
-                <div className="ck-sub">{openLeads.length ? 'Open leads' : 'No open leads'}</div>
+                <div className="ck-sub">{active ? 'Open leads' : 'No open leads'}</div>
               </div>
               <span className="ck-ico" style={{ background: '#eff6ff', color: '#1d4ed8' }}><Icon name="userCheck" size={16} /></span>
             </button>
@@ -341,6 +334,7 @@ export default function EnquiryDashboard({
                 <div className="ck-val" style={{ color: overdue ? '#dc2626' : '#0f172a' }}>{pending.length}</div>
                 <div className="ck-sub">
                   {overdue ? <span className="overdue">{overdue} overdue</span> : 'None overdue'}
+                  {dueToday ? ` · ${dueToday} today` : ''}
                 </div>
               </div>
               <span className="ck-ico" style={{ background: overdue ? '#fef2f2' : '#f1f5f9', color: overdue ? '#dc2626' : '#1e3a8a' }}>
@@ -645,7 +639,7 @@ export default function EnquiryDashboard({
                           >
                             <Icon name="edit" size={15} /> Edit lead
                           </button>
-                          {isPendingFU(e) && (
+                          {isPendingFollowUp(e) && (
                             <button
                               className="btn sm ok icon"
                               type="button"

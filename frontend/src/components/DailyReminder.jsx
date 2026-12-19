@@ -1,15 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Icon from './Icons';
-import { sod, parseDate, dayDiff, isoDay, isPendingFU } from '../utils/helpers';
-
-const NON_ACTIONABLE = new Set([
-  'verification',
-  'admission confirmed',
-  'confirmed',
-  'lost / closed',
-  'dropped',
-  'closed'
-]);
+import { isoDay } from '../utils/helpers';
+import { computeEnquiryKpis } from '../utils/kpis';
 
 export default function DailyReminder({ enquiries = [], loading = false }) {
   const [dismissed, setDismissed] = useState(false);
@@ -34,20 +26,10 @@ export default function DailyReminder({ enquiries = [], loading = false }) {
 
   if (loading || dismissed) return null;
 
-  const today = sod(new Date());
-  const dueItems = enquiries
-    .filter(e =>
-      isPendingFU(e) && !['verification', 'admission confirmed', 'confirmed', 'lost / closed', 'dropped', 'closed'].includes(String(e.status || '').trim().toLowerCase()) &&
-      !NON_ACTIONABLE.has(String(e.status || '').trim().toLowerCase()) &&
-      !clearedIds.includes(e.id)
-    )
-    .map(e => ({ e, d: parseDate(e.followUpDate) }))
-    .filter(x => x.d && x.d.getFullYear() >= 2020)
-    .map(x => ({ diff: dayDiff(today, x.d) }))
-    .filter(x => x.diff <= 0);
-
-  const dueToday = dueItems.filter(x => x.diff === 0).length;
-  const overdue = dueItems.filter(x => x.diff < 0).length;
+  const visibleEnquiries = (Array.isArray(enquiries) ? enquiries : []).filter(
+    e => e && !clearedIds.includes(e.id)
+  );
+  const { dueTodayFollowUps: dueToday, overdueFollowUps: overdue } = computeEnquiryKpis(visibleEnquiries);
 
   if (!dueToday && !overdue) return null;
 
