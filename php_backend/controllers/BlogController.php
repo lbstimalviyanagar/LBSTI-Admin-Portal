@@ -54,6 +54,11 @@ function ensureBlogPostsTable($pdo) {
         $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `theme_preset` VARCHAR(50) NOT NULL DEFAULT 'lbsti-navy' AFTER `layout_type`");
     }
 
+    $colViews = $pdo->query("SHOW COLUMNS FROM `blog_posts` LIKE 'view_count'");
+    if (!$colViews->fetch(PDO::FETCH_ASSOC)) {
+        $pdo->exec("ALTER TABLE `blog_posts` ADD COLUMN `view_count` INT UNSIGNED NOT NULL DEFAULT 0");
+    }
+
     $pdo->exec("
         CREATE TABLE IF NOT EXISTS `blog_seed_sync` (
             `seed_key` VARCHAR(100) NOT NULL,
@@ -554,6 +559,13 @@ function getPublicBlogDetail($pdo, $identifier) {
             return;
         }
 
+        // Non-blocking view counter increment for live public reads
+        try {
+            $inc = $pdo->prepare("UPDATE `blog_posts` SET `view_count` = COALESCE(`view_count`, 0) + 1 WHERE `id` = ?");
+            $inc->execute([(int)$post['id']]);
+            $post['view_count'] = (int)($post['view_count'] ?? 0) + 1;
+        } catch (Exception $e) {}
+
         // Return both `{ post: {...} }` and root fields for compatibility with static blog-post.html
         echo json_encode(array_merge($post, ["post" => $post]));
     } catch (PDOException $e) {
@@ -717,32 +729,74 @@ function getPublicRssXml($pdo) {
     echo "</rss>\n";
 }
 
+function recordPublicBlogView($pdo, $slug) {
+    ensureBlogPostsTable($pdo);
+    $ident = trim((string)$slug);
+    if ($ident === '') {
+        http_response_code(400);
+        echo json_encode(["ok" => false, "message" => "Slug is required."]);
+        return;
+    }
+    try {
+        $upd = $pdo->prepare("UPDATE `blog_posts` SET `view_count` = COALESCE(`view_count`, 0) + 1 WHERE `slug` = ? OR `id` = ? LIMIT 1");
+        $upd->execute([$ident, is_numeric($ident) ? (int)$ident : 0]);
+        echo json_encode(["ok" => true]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["ok" => false, "message" => "Database error: " . $e->getMessage()]);
+    }
+}
+
 function getAdminBlogs($pdo) {
     ensureBlogPostsTable($pdo);
     try {
         $stmt = $pdo->query("
-            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, published_at, created_at, updated_at
+            SELECT id, slug, title, excerpt, content, category, cover_image_url, cover_svg, cover_alt, layout_type, theme_preset, author_name, tags, status, COALESCE(view_count, 0) AS view_count, published_at, created_at, updated_at
             FROM `blog_posts`
             ORDER BY updated_at DESC, id DESC
         ");
         $posts = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+        // Count attributed blog leads safely from enquiries if notes/source reference the post slug
+        $blogEnquiryTexts = [];
+        try {
+            $eqStmt = $pdo->query("SELECT source, notes FROM enquiries WHERE COALESCE(is_deleted, 0) = 0 AND (LOWER(COALESCE(source,'')) LIKE '%blog%' OR LOWER(COALESCE(notes,'')) LIKE '%/blog/%')");
+            $blogEnquiryTexts = $eqStmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $e) {}
+
         $publishedCount = 0;
         $draftCount = 0;
-        foreach ($posts as $p) {
+        $totalViews = 0;
+        $totalLeads = 0;
+        foreach ($posts as &$p) {
             if (($p['status'] ?? '') === 'Published') {
                 $publishedCount++;
             } else {
                 $draftCount++;
             }
+            $p['view_count'] = (int)($p['view_count'] ?? 0);
+            $totalViews += $p['view_count'];
+            $slugLower = strtolower(trim((string)($p['slug'] ?? '')));
+            $leadsForPost = 0;
+            if ($slugLower !== '' && !empty($blogEnquiryTexts)) {
+                foreach ($blogEnquiryTexts as $eq) {
+                    $hay = strtolower(((string)($eq['source'] ?? '')) . ' ' . ((string)($eq['notes'] ?? '')));
+                    if (strpos($hay, $slugLower) !== false) $leadsForPost++;
+                }
+            }
+            $p['leads_count'] = $leadsForPost;
+            $totalLeads += $leadsForPost;
         }
+        unset($p);
 
         echo json_encode([
             "posts" => $posts,
             "counts" => [
                 "total" => count($posts),
                 "published" => $publishedCount,
-                "draft" => $draftCount
+                "draft" => $draftCount,
+                "totalViews" => $totalViews,
+                "totalLeads" => $totalLeads
             ]
         ]);
     } catch (PDOException $e) {

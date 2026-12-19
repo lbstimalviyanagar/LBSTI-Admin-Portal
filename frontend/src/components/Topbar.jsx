@@ -42,6 +42,7 @@ export default function Topbar({
   pendingAdmissions = [],
   dueTodayFeesCount = 0,
   dueFeeAlerts = [],
+  unmarkedBatchesCount = 0,
   onOpenEdit,
   onNavigateHome,
   onNavigateTab,
@@ -523,13 +524,16 @@ export default function Topbar({
                   Badge counts: <b>{unreadAdmissions.length}</b> unread admissions + <b>{urgentFollowUps.length}</b> due/recent follow-ups + <b>{feeAlertsBadgeCount}</b> fee alerts.
                   {' '}Daily digest: <b>{digestKpis.dueTodayFollowUps}</b> due today, <b>{digestKpis.overdueFollowUps}</b> overdue.
                 </div>
-                {isAdmin && (unassignedActiveLeadsCount > 0 || stalePendingAdmissions.length > 0) && (
+                {isAdmin && (unassignedActiveLeadsCount > 0 || stalePendingAdmissions.length > 0 || unmarkedBatchesCount > 0) && (
                   <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '8px', padding: '7px 10px', marginBottom: '8px', fontSize: '0.74rem', color: '#92400e', display: 'grid', gap: '3px' }}>
                     {unassignedActiveLeadsCount > 0 && (
                       <div>• <b>{unassignedActiveLeadsCount}</b> unassigned active lead{unassignedActiveLeadsCount === 1 ? '' : 's'}</div>
                     )}
                     {stalePendingAdmissions.length > 0 && (
                       <div>• <b>{stalePendingAdmissions.length}</b> pending online admission{stalePendingAdmissions.length === 1 ? '' : 's'} older than 2 days</div>
+                    )}
+                    {unmarkedBatchesCount > 0 && (
+                      <div>• <b>{unmarkedBatchesCount}</b> ongoing batch{unmarkedBatchesCount === 1 ? '' : 'es'} not marked for attendance today</div>
                     )}
                   </div>
                 )}

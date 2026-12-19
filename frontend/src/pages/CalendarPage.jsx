@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from '../components/Icons';
 import Modal from '../components/Modal';
+import { KpiStripSkeleton, TableSkeleton } from '../components/PageSkeleton';
 import api from '../services/api';
+import { formatDisplayDate, formatDisplayTime12h, formatDisplayDateTime } from '../utils/constants';
 
 const EVENT_TYPES = ['Event', 'Meeting', 'Class', 'Deadline', 'Holiday'];
 const TYPE_COLORS = {
@@ -9,7 +11,11 @@ const TYPE_COLORS = {
   Meeting: { color: '#7c3aed', background: '#f5f3ff' },
   Class: { color: '#0d9488', background: '#f0fdfa' },
   Deadline: { color: '#d97706', background: '#fffbeb' },
-  Holiday: { color: '#dc2626', background: '#fef2f2' }
+  Holiday: { color: '#dc2626', background: '#fef2f2' },
+  FollowUp: { color: '#0369a1', background: '#e0f2fe' },
+  FeeDue: { color: '#b91c1c', background: '#fee2e2' },
+  Task: { color: '#6d28d9', background: '#ede9fe' },
+  BatchStart: { color: '#15803d', background: '#dcfce7' }
 };
 
 const dateKey = (date) => (
@@ -18,28 +24,11 @@ const dateKey = (date) => (
 
 const parseDate = (date) => new Date(`${String(date || '').slice(0, 10)}T12:00:00`);
 
-const formatDate = (date, options = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) => {
-  const parsed = parseDate(date);
-  return Number.isNaN(parsed.getTime()) ? 'Date unavailable' : parsed.toLocaleDateString(undefined, options);
-};
+const formatDate = (date) => formatDisplayDate(date, 'Date unavailable');
 
-const formatTime = (time) => {
-  if (!time) return '';
-  const [hours, minutes] = String(time).split(':').map(Number);
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return '';
-  return new Date(2000, 0, 1, hours, minutes).toLocaleTimeString([], {
-    hour: 'numeric',
-    minute: '2-digit'
-  });
-};
+const formatTime = (time) => formatDisplayTime12h(time, '');
 
-const formatTimestamp = (value) => {
-  if (!value) return '';
-  const parsed = new Date(String(value).replace(' ', 'T'));
-  return Number.isNaN(parsed.getTime())
-    ? ''
-    : parsed.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-};
+const formatTimestamp = (value) => formatDisplayDateTime(value, '');
 
 function EventCard({ event, isAdmin, onEdit, onDelete }) {
   const typeStyle = TYPE_COLORS[event.event_type] || TYPE_COLORS.Event;
@@ -62,7 +51,7 @@ function EventCard({ event, isAdmin, onEdit, onDelete }) {
         </div>
         {event.description && <p className="calendar-event-description">{event.description}</p>}
       </div>
-      {isAdmin && (
+      {isAdmin && !event.isExternal && (
         <div className="calendar-event-actions">
           <button type="button" className="btn sm" onClick={() => onEdit(event)} aria-label={`Edit ${event.title}`}>
             <Icon name="edit" size={14} />
@@ -76,11 +65,14 @@ function EventCard({ event, isAdmin, onEdit, onDelete }) {
   );
 }
 
-export default function CalendarPage({ user, onToast }) {
+export default function CalendarPage({ user, enquiries = [], dueFeeAlerts = [], onNavigateTab = null, onToast }) {
   const isAdmin = String(user?.role || '').toLowerCase() === 'admin';
   const today = dateKey(new Date());
   const [events, setEvents] = useState([]);
   const [updates, setUpdates] = useState([]);
+  const [tasksList, setTasksList] = useState([]);
+  const [batchesList, setBatchesList] = useState([]);
+  const [layers, setLayers] = useState({ events: true, followUps: true, feeDues: true, tasks: true, batches: true });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -104,12 +96,16 @@ export default function CalendarPage({ user, onToast }) {
   const loadCalendar = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [eventList, updateList] = await Promise.all([
+      const [eventList, updateList, taskRes, batchRes] = await Promise.all([
         api.getCalendarEvents(),
-        api.getCalendarEventUpdates()
+        api.getCalendarEventUpdates(),
+        api.getTasks().catch(() => []),
+        api.getBatches().catch(() => [])
       ]);
       setEvents(eventList);
       setUpdates(updateList);
+      setTasksList(Array.isArray(taskRes) ? taskRes : []);
+      setBatchesList(Array.isArray(batchRes) ? batchRes : []);
       setLastUpdated(new Date());
     } catch (error) {
       if (onToast) onToast(error.message || 'Failed to load calendar events.', true);
@@ -131,15 +127,88 @@ export default function CalendarPage({ user, onToast }) {
     };
   }, [loadCalendar]);
 
+  // Merge Events + Follow-ups + Fee Dues + Tasks + Batch Start Dates into one unified timeline
+  const combinedItems = useMemo(() => {
+    const out = [];
+    if (layers.events) {
+      events.forEach((ev) => out.push({ ...ev, isExternal: false }));
+    }
+    if (layers.followUps && Array.isArray(enquiries)) {
+      enquiries.forEach((eq) => {
+        const fu = String(eq?.followUpDate || '').slice(0, 10);
+        if (!fu || fu.startsWith('0000') || fu.startsWith('1899')) return;
+        const st = String(eq?.status || '').toLowerCase();
+        if (st === 'admission confirmed' || st === 'lost / closed') return;
+        out.push({
+          id: `fu-${eq.id}`,
+          event_type: 'FollowUp',
+          title: `Follow-up: ${eq.studentName || eq.name || 'Lead'}`,
+          description: `${eq.course || ''}${eq.assignedTo ? ` · Counselor: ${eq.assignedTo}` : ''}`,
+          event_date: fu,
+          isExternal: true
+        });
+      });
+    }
+    if (layers.feeDues && Array.isArray(dueFeeAlerts)) {
+      dueFeeAlerts.forEach((fd, idx) => {
+        const dd = String(fd?.dueDate || '').slice(0, 10);
+        if (!dd) return;
+        out.push({
+          id: `fee-${fd.installmentId || fd.enrollmentId || fd.studentId || idx}`,
+          event_type: 'FeeDue',
+          title: `Fee Due: ${fd.studentName || 'Student'}`,
+          description: `${fd.course || ''} · ₹${Number(fd.amountDue ?? fd.balance ?? 0).toLocaleString('en-IN')}`,
+          event_date: dd,
+          isExternal: true
+        });
+      });
+    }
+    if (layers.tasks && Array.isArray(tasksList)) {
+      tasksList.forEach((t) => {
+        const dd = String(t?.due_date || '').slice(0, 10);
+        if (!dd) return;
+        const st = String(t?.status || '').toLowerCase();
+        if (st === 'completed' || st === 'submitted') return;
+        out.push({
+          id: `task-${t.id}`,
+          event_type: 'Task',
+          title: `Task: ${t.title}`,
+          description: `${t.assigned_to_name || 'Assignee'} · ${t.priority || 'Medium'} priority`,
+          event_date: dd,
+          start_time: String(t.due_date || '').slice(11, 16),
+          end_time: '',
+          isExternal: true
+        });
+      });
+    }
+    if (layers.batches && Array.isArray(batchesList)) {
+      batchesList.forEach((b) => {
+        const bd = String(b?.date || '').slice(0, 10);
+        if (!bd) return;
+        const st = String(b?.status || '').toLowerCase();
+        if (['completed', 'cancelled', 'inactive', 'draft'].includes(st)) return;
+        out.push({
+          id: `batch-${b.id}`,
+          event_type: 'BatchStart',
+          title: `Batch: ${b.batch_name || b.course_name}`,
+          description: `${b.batch_time || ''}${b.instructor_name ? ` · ${b.instructor_name}` : ''}`,
+          event_date: bd,
+          isExternal: true
+        });
+      });
+    }
+    return out;
+  }, [events, enquiries, dueFeeAlerts, tasksList, batchesList, layers]);
+
   const eventsByDate = useMemo(() => {
     const grouped = new Map();
-    events.forEach(event => {
+    combinedItems.forEach(event => {
       const key = String(event.event_date || '').slice(0, 10);
       if (!grouped.has(key)) grouped.set(key, []);
       grouped.get(key).push(event);
     });
     return grouped;
-  }, [events]);
+  }, [combinedItems]);
 
   const monthCells = useMemo(() => {
     const firstDay = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
@@ -154,20 +223,20 @@ export default function CalendarPage({ user, onToast }) {
 
   const selectedEvents = eventsByDate.get(selectedDate) || [];
   const upcomingEvents = useMemo(() => (
-    events
+    combinedItems
       .filter(event => String(event.event_date || '').slice(0, 10) >= today)
       .sort((a, b) => {
         const dateComparison = String(a.event_date).localeCompare(String(b.event_date));
         return dateComparison || String(a.start_time || '').localeCompare(String(b.start_time || ''));
       })
-      .slice(0, 8)
-  ), [events, today]);
+      .slice(0, 10)
+  ), [combinedItems, today]);
 
   const stats = useMemo(() => ({
-    upcoming: events.filter(event => String(event.event_date || '').slice(0, 10) >= today).length,
+    upcoming: combinedItems.filter(event => String(event.event_date || '').slice(0, 10) >= today).length,
     today: eventsByDate.get(today)?.length || 0,
     updates: updates.length
-  }), [events, eventsByDate, today, updates]);
+  }), [combinedItems, eventsByDate, today, updates]);
 
   const changeMonth = (amount) => {
     const nextMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + amount, 1);
@@ -278,39 +347,64 @@ export default function CalendarPage({ user, onToast }) {
         </div>
       </div>
 
-      <div className="compact-kpi-strip" role="region" aria-label="Calendar stats">
-        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
-          <div className="ck-meta">
-            <div className="ck-label">Upcoming Items</div>
-            <div className="ck-val">{stats.upcoming}</div>
-            <div className="ck-sub">From today onward</div>
+      {loading && events.length === 0 ? (
+        <KpiStripSkeleton count={3} />
+      ) : (
+        <div className="compact-kpi-strip" role="region" aria-label="Calendar stats">
+          <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+            <div className="ck-meta">
+              <div className="ck-label">Upcoming Items</div>
+              <div className="ck-val">{stats.upcoming}</div>
+              <div className="ck-sub">Events, follow-ups, dues &amp; tasks</div>
+            </div>
+            <span className="ck-ico"><Icon name="calendar" size={16} /></span>
           </div>
-          <span className="ck-ico"><Icon name="calendar" size={16} /></span>
-        </div>
-        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
-          <div className="ck-meta">
-            <div className="ck-label">Today</div>
-            <div className="ck-val" style={{ color: '#2563eb' }}>{stats.today}</div>
-            <div className="ck-sub">{formatDate(today, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+          <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+            <div className="ck-meta">
+              <div className="ck-label">Today</div>
+              <div className="ck-val" style={{ color: '#2563eb' }}>{stats.today}</div>
+              <div className="ck-sub">{formatDate(today)}</div>
+            </div>
+            <span className="ck-ico" style={{ background: '#eff6ff', color: '#2563eb' }}><Icon name="clock" size={16} /></span>
           </div>
-          <span className="ck-ico" style={{ background: '#eff6ff', color: '#2563eb' }}><Icon name="clock" size={16} /></span>
-        </div>
-        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
-          <div className="ck-meta">
-            <div className="ck-label">Recent Updates</div>
-            <div className="ck-val" style={{ color: '#7c3aed' }}>{stats.updates}</div>
-            <div className="ck-sub">In-app event updates</div>
+          <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+            <div className="ck-meta">
+              <div className="ck-label">Recent Updates</div>
+              <div className="ck-val" style={{ color: '#7c3aed' }}>{stats.updates}</div>
+              <div className="ck-sub">In-app event updates</div>
+            </div>
+            <span className="ck-ico" style={{ background: '#f5f3ff', color: '#7c3aed' }}><Icon name="bell" size={16} /></span>
           </div>
-          <span className="ck-ico" style={{ background: '#f5f3ff', color: '#7c3aed' }}><Icon name="bell" size={16} /></span>
         </div>
+      )}
+
+      {/* Daily planning layer toggles */}
+      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginBottom: '12px' }}>
+        {[
+          { key: 'events', label: 'Events', color: TYPE_COLORS.Event.color },
+          { key: 'followUps', label: 'Follow-ups', color: TYPE_COLORS.FollowUp.color },
+          { key: 'feeDues', label: 'Fee Dues', color: TYPE_COLORS.FeeDue.color },
+          { key: 'tasks', label: 'Tasks', color: TYPE_COLORS.Task.color },
+          { key: 'batches', label: 'Batch Dates', color: TYPE_COLORS.BatchStart.color }
+        ].map((ly) => (
+          <button
+            key={ly.key}
+            type="button"
+            className={`btn sm ${layers[ly.key] ? 'primary' : ''}`}
+            onClick={() => setLayers((prev) => ({ ...prev, [ly.key]: !prev[ly.key] }))}
+            aria-pressed={layers[ly.key]}
+          >
+            {layers[ly.key] ? '● ' : '○ '}{ly.label}
+          </button>
+        ))}
       </div>
 
       <div className="calendar-layout">
         <section className="card section calendar-month-panel">
           <div className="calendar-month-heading">
             <div>
-              <h3>{currentMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h3>
-              {lastUpdated && <span>Refreshed {lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
+              <h3>{currentMonth.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}</h3>
+              {lastUpdated && <span>Refreshed {formatDisplayTime12h(lastUpdated)}</span>}
             </div>
             <div className="calendar-month-controls">
               <button type="button" className="btn sm" aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
@@ -375,7 +469,7 @@ export default function CalendarPage({ user, onToast }) {
             {isAdmin && <button type="button" className="btn sm" onClick={() => openNewEvent(selectedDate)}>Add on this date</button>}
           </div>
           {loading && events.length === 0 ? (
-            <div className="calendar-empty">Loading calendar events…</div>
+            <TableSkeleton rows={3} cols={2} />
           ) : selectedEvents.length ? (
             <div className="calendar-event-list">
               {selectedEvents.map(event => (
@@ -383,7 +477,14 @@ export default function CalendarPage({ user, onToast }) {
               ))}
             </div>
           ) : (
-            <div className="calendar-empty">No events scheduled for this date.</div>
+            <div className="calendar-empty" style={{ display: 'grid', gap: '8px', justifyItems: 'center' }}>
+              <span>Nothing scheduled for {formatDate(selectedDate)}. Use Calendar as your daily hub combining institute events, counselor follow-ups, fee dues, tasks, and batch start dates.</span>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {isAdmin && <button type="button" className="btn sm primary" onClick={() => openNewEvent(selectedDate)}>+ Add Event</button>}
+                {onNavigateTab && <button type="button" className="btn sm" onClick={() => onNavigateTab('my-day')}>Open My Day</button>}
+                {onNavigateTab && <button type="button" className="btn sm" onClick={() => onNavigateTab('payments')}>View Fee Dues</button>}
+              </div>
+            </div>
           )}
         </section>
 

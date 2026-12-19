@@ -539,7 +539,7 @@ export default function DashboardPage({
         </div>
       )}
       {canSeeStudentAttendance && <AbsentAlertsPanel onToast={onToast} minDays={5} />}
-      {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} />}
+      {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} students={students} enrollments={enrollments} />}
 
       {/* 3. EXECUTIVE KPI ROW (CLICKABLE CARDS) */}
       <div className="dash-kpi-grid-v2">

@@ -409,6 +409,9 @@ export const api = {
       body: { paymentId }
     });
   },
+  async getReceiptSequenceAudit() {
+    return request("/receipts/audit", { method: "GET" });
+  },
 
   
   // Students
@@ -898,12 +901,16 @@ export const api = {
     return request("/students/merge", { method: "POST", body: payload });
   },
 
-  // 5-Day Consecutive Student Absence Alerts
+  // 5-Day Consecutive Student Absence Alerts & Unmarked Batches (Phase 5)
   async getStudentAbsentAlerts(minDays = 5) {
     return request(`/student-attendance/absent-alerts?min_days=${encodeURIComponent(minDays)}`, { method: "GET" });
   },
   async sendStudentAbsentAlert(payload) {
     return request("/student-attendance/send-absent-alert", { method: "POST", body: payload });
+  },
+  async getUnmarkedBatches(date = "") {
+    const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+    return request(`/student-attendance/unmarked-batches${qs}`, { method: "GET" });
   },
 
   // Staff Monthly Attendance Report

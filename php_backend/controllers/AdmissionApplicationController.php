@@ -63,7 +63,9 @@ function ensureAdmissionApplicationsTable($pdo) {
             `course` VARCHAR(255) NOT NULL,
             `preferred_batch_time` VARCHAR(100) DEFAULT NULL,
             `payment_mode` VARCHAR(80) DEFAULT 'Pay at Campus',
+            `payment_amount` DECIMAL(12,2) DEFAULT NULL,
             `utr_number` VARCHAR(120) DEFAULT NULL,
+            `payment_status` VARCHAR(30) NOT NULL DEFAULT 'Pending',
             `payment_screenshot_name` VARCHAR(255) DEFAULT NULL,
             `payment_screenshot_data` LONGTEXT DEFAULT NULL,
             `status` ENUM('Pending Approval','Approved','Rejected') NOT NULL DEFAULT 'Pending Approval',
@@ -78,6 +80,16 @@ function ensureAdmissionApplicationsTable($pdo) {
             KEY `idx_app_status` (`status`, `created_at`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     ");
+    try {
+        $chkAmt = $pdo->query("SHOW COLUMNS FROM `admission_applications` LIKE 'payment_amount'");
+        if (!$chkAmt || $chkAmt->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `admission_applications` ADD COLUMN `payment_amount` DECIMAL(12,2) DEFAULT NULL AFTER `payment_mode`");
+        }
+        $chkSt = $pdo->query("SHOW COLUMNS FROM `admission_applications` LIKE 'payment_status'");
+        if (!$chkSt || $chkSt->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `admission_applications` ADD COLUMN `payment_status` VARCHAR(30) NOT NULL DEFAULT 'Pending' AFTER `utr_number`");
+        }
+    } catch (Exception $e) {}
 }
 
 function checkAdmissionPublicRateLimit($actionKey, $maxRequests = 12, $windowSec = 600) {
@@ -135,7 +147,13 @@ function submitPublicAdmission($pdo, $body) {
     $qual = trim((string)($body['qualification'] ?? ''));
     $batchTime = trim((string)($body['preferredBatchTime'] ?? ($body['preferred_batch_time'] ?? '')));
     $payMode = trim((string)($body['paymentMode'] ?? ($body['payment_mode'] ?? 'Pay at Campus'))) ?: 'Pay at Campus';
+    $rawPayAmt = $body['paymentAmount'] ?? ($body['payment_amount'] ?? ($body['amount'] ?? null));
+    $payAmt = ($rawPayAmt !== null && $rawPayAmt !== '' && is_numeric($rawPayAmt) && (float)$rawPayAmt >= 0) ? round((float)$rawPayAmt, 2) : null;
     $utr = trim((string)($body['utrNumber'] ?? ($body['utr_number'] ?? '')));
+    $payStatus = trim((string)($body['paymentStatus'] ?? ($body['payment_status'] ?? '')));
+    if ($payStatus === '') {
+        $payStatus = $utr !== '' ? 'Submitted (Verify)' : 'Pending';
+    }
     $ssName = trim((string)($body['paymentScreenshotName'] ?? ($body['payment_screenshot_name'] ?? '')));
     $ssData = (string)($body['paymentScreenshotData'] ?? ($body['payment_screenshot_data'] ?? ''));
     // Cap inline base64 screenshot to ~3MB
@@ -143,15 +161,15 @@ function submitPublicAdmission($pdo, $body) {
 
     $stmt = $pdo->prepare("
         INSERT INTO admission_applications
-        (application_ref, student_name, guardian_name, dob, gender, phone, alt_phone, email, address, qualification, course, preferred_batch_time, payment_mode, utr_number, payment_screenshot_name, payment_screenshot_data, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?)
+        (application_ref, student_name, guardian_name, dob, gender, phone, alt_phone, email, address, qualification, course, preferred_batch_time, payment_mode, payment_amount, utr_number, payment_status, payment_screenshot_name, payment_screenshot_data, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending Approval', ?)
     ");
     $stmt->execute([
         $ref, $name, $guardian, $dob !== '' ? $dob : null, $gender !== '' ? $gender : null,
         substr($phone, -10), $altPhone !== '' ? substr($altPhone, -10) : null,
         $email !== '' ? $email : null, $address !== '' ? $address : null,
         $qual !== '' ? $qual : null, $course, $batchTime !== '' ? $batchTime : null,
-        $payMode, $utr !== '' ? $utr : null, $ssName !== '' ? $ssName : null,
+        $payMode, $payAmt, $utr !== '' ? $utr : null, $payStatus, $ssName !== '' ? $ssName : null,
         $ssData !== '' ? $ssData : null, $nowIst
     ]);
 
@@ -206,7 +224,9 @@ function getAdminAdmissions($pdo) {
             course,
             preferred_batch_time,
             payment_mode,
+            payment_amount,
             utr_number,
+            payment_status,
             payment_screenshot_name,
             (payment_screenshot_data IS NOT NULL AND payment_screenshot_data <> '') AS has_screenshot,
             status,
@@ -483,14 +503,34 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
         ");
         $uStmt->execute([$newStuId, $enrId, $reviewer, $nowIst, (int)$id]);
 
-        // Best-effort sync of the linked Online Admission enquiry notification
+        // Link & close ALL matching enquiries by application_ref OR last 10 phone digits (never delete!)
         try {
-            $syncEnq = $pdo->prepare("
-                UPDATE enquiries
-                SET status = 'Admission Confirmed', updated_at = ?
-                WHERE source = 'Online Admission Form' AND notes LIKE ?
+            $last10 = substr(preg_replace('/\D+/', '', (string)($app['phone'] ?? '')), -10);
+            $findEnq = $pdo->prepare("
+                SELECT id FROM enquiries
+                WHERE COALESCE(is_deleted, 0) = 0
+                  AND (notes LIKE ? OR (? <> '' AND phone LIKE ?))
             ");
-            $syncEnq->execute([$nowIst, '%' . $app['application_ref'] . '%']);
+            $findEnq->execute(['%' . $app['application_ref'] . '%', $last10, '%' . $last10]);
+            $matchedIds = $findEnq->fetchAll(PDO::FETCH_COLUMN);
+            if (!empty($matchedIds)) {
+                $updEnq = $pdo->prepare("UPDATE enquiries SET status = 'Admission Confirmed', updated_at = ? WHERE id = ?");
+                $remEnq = $pdo->prepare("INSERT INTO remarks (enquiry_id, text, author, created_at) VALUES (?, ?, ?, ?)");
+                foreach ($matchedIds as $eid) {
+                    $updEnq->execute([$nowIst, (int)$eid]);
+                    try {
+                        $remEnq->execute([
+                            (int)$eid,
+                            "Linked & closed via approved Online Admission {$app['application_ref']} (Student ID: {$newStuId}, Enrollment: {$enrId}).",
+                            $reviewer,
+                            $nowIst
+                        ]);
+                    } catch (Exception $e) {}
+                }
+            }
+            if ($initialPaymentRecorded) {
+                $pdo->prepare("UPDATE admission_applications SET payment_status = 'Verified' WHERE id = ?")->execute([(int)$id]);
+            }
         } catch (Exception $e) {}
 
         $pdo->commit();
@@ -636,14 +676,15 @@ function deleteAdminAdmission($pdo, $id, $user) {
     $del = $pdo->prepare("DELETE FROM admission_applications WHERE id = ?");
     $del->execute([(int)$id]);
 
-    // Remove the paired enquiry alert only when it was an unapproved/test entry
+    // Soft-delete paired enquiry alert only when it was an unapproved/test entry (never hard-delete)
     if (($app['status'] ?? '') !== 'Approved' && !empty($app['application_ref'])) {
         try {
-            $delEnq = $pdo->prepare("
-                DELETE FROM enquiries
-                WHERE source = 'Online Admission Form' AND notes LIKE ?
+            $softEnq = $pdo->prepare("
+                UPDATE enquiries
+                SET is_deleted = 1, deleted_at = NOW(), deleted_by = ?
+                WHERE source = 'Online Admission Form' AND notes LIKE ? AND COALESCE(is_deleted, 0) = 0
             ");
-            $delEnq->execute(['%' . $app['application_ref'] . '%']);
+            $softEnq->execute([$user['name'] ?? ($user['username'] ?? 'Admin'), '%' . $app['application_ref'] . '%']);
         } catch (Exception $e) {}
     }
 

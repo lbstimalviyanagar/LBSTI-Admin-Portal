@@ -3,8 +3,9 @@ import api from '../services/api';
 import Icon from './Icons';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
 import { getWhatsAppUrl, getTelUrl } from '../utils/helpers';
+import { computeActiveStudentDuesBuckets } from '../utils/kpis';
 
-export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPayment, onRefresh }) {
+export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPayment, onRefresh, students = null, enrollments = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -99,6 +100,10 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
   }
 
   const summary = data?.summary || { dueTodayCount: 0, overdueCount: 0, dueSoonCount: 0, upcomingCount: 0, feeCompletedCount: 0, totalActionable: 0 };
+  const reconciledBuckets = useMemo(() => {
+    if (!Array.isArray(students) || students.length === 0) return null;
+    return computeActiveStudentDuesBuckets(students, enrollments || [], data);
+  }, [students, enrollments, data]);
 
   return (
     <div className="card" style={{ padding: '16px 20px', borderLeft: '4px solid #d97706', background: '#fffdf7' }}>
@@ -125,6 +130,17 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
           <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
             Cycle Rule: DOA 1–10 &amp; 16–20 on exact date &bull; DOA 11–15 by 10th &bull; DOA 21–31 by 20th (Active only)
           </div>
+          {reconciledBuckets && (
+            <div style={{ fontSize: '0.75rem', color: '#334155', marginTop: '4px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <b>Active Student Buckets ({reconciledBuckets.bucketSum}/{reconciledBuckets.totalActiveStudents}):</b>
+              <span>Overdue {reconciledBuckets.overdue}</span>
+              <span>· Due Today {reconciledBuckets.dueToday}</span>
+              <span>· Next 7d {reconciledBuckets.dueIn7Days}</span>
+              <span>· Upcoming {reconciledBuckets.upcoming}</span>
+              <span>· No Due Date {reconciledBuckets.noDueDateSet}</span>
+              <span>· Settled ₹0 {reconciledBuckets.settled}</span>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>

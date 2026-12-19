@@ -50,6 +50,9 @@ function ensureTaskTables($pdo) {
         if (!in_array('submission_notes', $cols)) {
             $pdo->exec("ALTER TABLE `staff_tasks` ADD COLUMN `submission_notes` TEXT DEFAULT NULL");
         }
+        if (!in_array('priority', $cols)) {
+            $pdo->exec("ALTER TABLE `staff_tasks` ADD COLUMN `priority` VARCHAR(20) NOT NULL DEFAULT 'Medium' AFTER `status`");
+        }
 
         // Safely relax foreign key constraint on assigned_to if it exists, to allow student IDs
         try {
@@ -505,6 +508,10 @@ function createTask($pdo, $user, $body) {
         $assigneePhone = trim($body['assigneePhone'] ?? '');
         $assigneeStudentId = $body['assigneeStudentId'] ?? null;
         $status = $body['status'] ?? 'Pending';
+        $priority = ucfirst(strtolower(trim((string)($body['priority'] ?? 'Medium'))));
+        if (!in_array($priority, ['Low', 'Medium', 'High', 'Urgent'], true)) {
+            $priority = 'Medium';
+        }
         $remarks = trim($body['remarks'] ?? '');
 
         if (!$assignedTo || !$title) {
@@ -544,8 +551,8 @@ function createTask($pdo, $user, $body) {
 
         $stmt = $pdo->prepare("
             INSERT INTO staff_tasks 
-            (assigned_to, assigned_by, title, description, due_date, status, remarks, assignee_type, assignee_name, assignee_email, assignee_phone, assignee_student_id, approaching_alert_sent, overdue_alert_sent) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
+            (assigned_to, assigned_by, title, description, due_date, status, priority, remarks, assignee_type, assignee_name, assignee_email, assignee_phone, assignee_student_id, approaching_alert_sent, overdue_alert_sent) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)
         ");
         $stmt->execute([
             $assignedTo,
@@ -554,6 +561,7 @@ function createTask($pdo, $user, $body) {
             $description,
             $formattedDueDate,
             $status,
+            $priority,
             $remarks,
             $assigneeType,
             $assigneeName,
@@ -648,6 +656,12 @@ function updateTask($pdo, $user, $id, $body) {
             $description = $body['description'] ?? $task['description'];
             $rawDueDate = $body['submissionDeadline'] ?? ($body['dueDate'] ?? $task['due_date']);
             $status = $body['status'] ?? $task['status'];
+            $priority = array_key_exists('priority', $body)
+                ? ucfirst(strtolower(trim((string)$body['priority'])))
+                : ($task['priority'] ?? 'Medium');
+            if (!in_array($priority, ['Low', 'Medium', 'High', 'Urgent'], true)) {
+                $priority = $task['priority'] ?? 'Medium';
+            }
             $remarks = $body['remarks'] ?? $task['remarks'];
             $assigneeType = $body['assigneeType'] ?? ($task['assignee_type'] ?? 'user');
             $assigneeName = $body['assigneeName'] ?? $task['assignee_name'];
@@ -669,7 +683,7 @@ function updateTask($pdo, $user, $id, $body) {
 
             $stmt = $pdo->prepare("
                 UPDATE staff_tasks 
-                SET assigned_to = ?, title = ?, description = ?, due_date = ?, status = ?, remarks = ?, 
+                SET assigned_to = ?, title = ?, description = ?, due_date = ?, status = ?, priority = ?, remarks = ?, 
                     assignee_type = ?, assignee_name = ?, assignee_email = ?, assignee_phone = ?, assignee_student_id = ? 
                     {$resetAlerts} {$submittedAtClause}
                 WHERE id = ?
@@ -680,6 +694,7 @@ function updateTask($pdo, $user, $id, $body) {
                 $description,
                 $formattedDueDate,
                 $status,
+                $priority,
                 $remarks,
                 $assigneeType,
                 $assigneeName,
@@ -698,6 +713,12 @@ function updateTask($pdo, $user, $id, $body) {
             }
 
             $status = $body['status'] ?? $task['status'];
+            $priority = array_key_exists('priority', $body)
+                ? ucfirst(strtolower(trim((string)$body['priority'])))
+                : ($task['priority'] ?? 'Medium');
+            if (!in_array($priority, ['Low', 'Medium', 'High', 'Urgent'], true)) {
+                $priority = $task['priority'] ?? 'Medium';
+            }
             $remarks = $body['remarks'] ?? $task['remarks'];
             $submittedAtClause = (strtolower($status) === 'submitted' && empty($task['submitted_at'])) ? ", submitted_at = NOW()" : "";
 

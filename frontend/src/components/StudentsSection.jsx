@@ -9,7 +9,8 @@ import { SortableTh } from "./SortableHeader";
 import StudentFeeLedgerModal, { FeeCompleteConfirmDialog } from "./StudentFeeLedgerModal";
 import StudentMergeModal from "./StudentMergeModal";
 import Modal from "./Modal";
-import { SOURCES, COURSES, BATCHES, rangeOf, parseDate } from "../utils/helpers";
+import { SOURCES, COURSES, BATCHES, rangeOf, parseDate, validateIndianMobile } from "../utils/helpers";
+import { validateOptionalEmail } from "../utils/batchNaming";
 import {
   computeStudentKpis,
   resolveStudentEffectiveStatus,
@@ -404,10 +405,19 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   }, [summaryEnrollments]);
 
   const categoryStudentIds = useMemo(() => {
-    const ids = { enrolled: new Set(), active: new Set(), dropped: new Set(), completed: new Set() };
+    const ids = { enrolled: new Set(), active: new Set(), dropped: new Set(), completed: new Set(), unassigned_faculty: new Set() };
     students.forEach(s => {
       if (String(s.status || "Active").trim().toLowerCase() === "active" && s.studentId) {
-        ids.active.add(String(s.studentId).trim().toLowerCase());
+        const sidKey = String(s.studentId).trim().toLowerCase();
+        ids.active.add(sidKey);
+        const linked = enrollments.filter(en =>
+          String(en.studentId || "").trim().toLowerCase() === sidKey &&
+          normalizeEnrollmentStatus(en.status).toLowerCase() === "active"
+        );
+        const hasFaculty = linked.some(en =>
+          Boolean(en.assignedFacultyId || String(en.assignedFacultyName || "").trim())
+        );
+        if (!hasFaculty) ids.unassigned_faculty.add(sidKey);
       }
     });
     summaryEnrollments.forEach(enrollment => {
@@ -423,7 +433,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       if (status === "completed") ids.completed.add(studentId);
     });
     return ids;
-  }, [students, summaryEnrollments, currentMonthEnrollments]);
+  }, [students, enrollments, summaryEnrollments, currentMonthEnrollments]);
 
   const getEffectiveStudentFeeState = (st) => {
     const key = `STU::${String(st.studentId || st.id).toLowerCase()}`;
@@ -600,7 +610,8 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     enrolled: 'New enrollments (period)',
     active: 'Active students',
     dropped: 'Dropped enrollments',
-    completed: 'Completed enrollments'
+    completed: 'Completed enrollments',
+    unassigned_faculty: 'Unassigned faculty (active)'
   };
   const openStudentCategory = (category) => {
     setStudentCategoryFilter(category);
@@ -650,8 +661,22 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     if (!newStudent.name || !newStudent.name.trim()) {
       return addToast("Student Name is required.", true);
     }
+    const phoneCheck = validateIndianMobile(newStudent.phone);
+    if (!phoneCheck.ok) {
+      return addToast(phoneCheck.error || "Please enter a valid 10-digit Indian mobile number.", true);
+    }
+    const emailCheck = validateOptionalEmail(newStudent.email);
+    if (!emailCheck.valid) {
+      return addToast(emailCheck.error || "Please enter a valid email address.", true);
+    }
     if (!newStudent.course) {
       return addToast("Course Selection is required.", true);
+    }
+    const chosenBatchObj = newStudent.batchId
+      ? batchOptions.find(b => String(b.id) === String(newStudent.batchId))
+      : null;
+    if (!newStudent.facultyId && !chosenBatchObj?.instructor_id) {
+      return addToast("Faculty assignment is required for active student enrollments.", true);
     }
 
     const cleanName = newStudent.name.trim().toLowerCase();
@@ -1718,10 +1743,11 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 />
               </div>
               <div className="fld">
-                <label htmlFor="st-phone">Phone</label>
+                <label htmlFor="st-phone">Phone <em>*</em></label>
                 <input
                   id="st-phone"
                   className="input"
+                  required
                   placeholder="10-digit mobile number"
                   value={newStudent.phone}
                   onChange={e => {
@@ -1731,7 +1757,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 />
               </div>
               <div className="fld">
-                <label htmlFor="st-email">Email</label>
+                <label htmlFor="st-email">Email <span style={{ fontSize: "0.78rem", color: "var(--muted)", fontWeight: "normal" }}>(Optional)</span></label>
                 <input
                   id="st-email"
                   className="input"
@@ -1875,7 +1901,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 </select>
               </div>
               <div className="fld">
-                <label htmlFor="st-faculty">Faculty / Teacher</label>
+                <label htmlFor="st-faculty">Faculty / Teacher <em>*</em></label>
                 <select
                   id="st-faculty"
                   className="select"
@@ -1979,6 +2005,17 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 <option value="Completed">Fee Completed</option>
                 <option value="Pending">Fee Pending</option>
               </select>
+              <button
+                type="button"
+                className={`btn sm ${studentCategoryFilter === "unassigned_faculty" ? "primary" : ""}`}
+                onClick={() => {
+                  setStudentCategoryFilter(prev => prev === "unassigned_faculty" ? "all" : "unassigned_faculty");
+                  setStudentPage(1);
+                }}
+                title="Show active students with no faculty assigned (historical audit)"
+              >
+                Unassigned Faculty ({categoryStudentIds.unassigned_faculty.size})
+              </button>
               {canManageStudents && (
                 <button
                   type="button"

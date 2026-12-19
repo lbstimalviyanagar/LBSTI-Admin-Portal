@@ -571,6 +571,31 @@ function generateNextEnrollmentId($pdo) {
     return $newEnrId;
 }
 
+function validateStudentPhonePhp($phone) {
+    $digits = preg_replace('/\D+/', '', (string)$phone);
+    if (strlen($digits) === 12 && strpos($digits, '91') === 0) {
+        $digits = substr($digits, 2);
+    }
+    if (strlen($digits) !== 10 || !preg_match('/^[6-9]\d{9}$/', $digits)) {
+        return ['valid' => false, 'phone' => '', 'error' => 'Please enter a valid 10-digit Indian mobile number starting with 6–9.'];
+    }
+    if (preg_match('/^(\d)\1{9}$/', $digits)
+        || preg_match('/^(\d{2})\1{4}$/', $digits)
+        || in_array($digits, ['9876543210', '9876543223', '9999999999', '9898989898', '9123456789', '9000000000'], true)) {
+        return ['valid' => false, 'phone' => '', 'error' => 'Placeholder mobile numbers are not allowed. Please enter the student\'s real mobile number.'];
+    }
+    return ['valid' => true, 'phone' => $digits, 'error' => ''];
+}
+
+function validateStudentEmailPhp($email) {
+    $trimmed = trim((string)$email);
+    if ($trimmed === '') return ['valid' => true, 'email' => '', 'error' => ''];
+    if (!filter_var($trimmed, FILTER_VALIDATE_EMAIL)) {
+        return ['valid' => false, 'email' => '', 'error' => 'Please enter a valid email address (or leave Email blank).'];
+    }
+    return ['valid' => true, 'email' => $trimmed, 'error' => ''];
+}
+
 function createStudent($pdo, $body) {
     ensureStudentsAndEnrollmentsTables($pdo);
 
@@ -591,6 +616,40 @@ function createStudent($pdo, $body) {
     if (!$name) {
         http_response_code(400);
         die(json_encode(["error" => true, "message" => "Student Name is required."]));
+    }
+
+    $phoneCheck = validateStudentPhonePhp($phone);
+    if (!$phoneCheck['valid']) {
+        http_response_code(400);
+        echo json_encode(["error" => true, "field" => "phone", "message" => $phoneCheck['error']]);
+        return;
+    }
+    $phone = $phoneCheck['phone'];
+
+    $emailCheck = validateStudentEmailPhp($email);
+    if (!$emailCheck['valid']) {
+        http_response_code(400);
+        echo json_encode(["error" => true, "field" => "email", "message" => $emailCheck['error']]);
+        return;
+    }
+    $email = $emailCheck['email'];
+
+    // Require faculty assignment for new active student enrollments (historical records untouched)
+    if ($course !== '') {
+        $reqFacultyId = (int)($body['facultyId'] ?? ($body['assignedFacultyId'] ?? 0));
+        $reqBatchForFac = (int)($body['batchId'] ?? ($body['batchRecordId'] ?? 0));
+        if ($reqFacultyId <= 0 && $reqBatchForFac > 0) {
+            try {
+                $bfStmt = $pdo->prepare("SELECT instructor_id FROM institute_batches WHERE id = ? LIMIT 1");
+                $bfStmt->execute([$reqBatchForFac]);
+                $reqFacultyId = (int)($bfStmt->fetchColumn() ?: 0);
+            } catch (Exception $e) {}
+        }
+        if ($reqFacultyId <= 0) {
+            http_response_code(400);
+            echo json_encode(["error" => true, "field" => "facultyId", "message" => "Faculty assignment is required for active student enrollments."]);
+            return;
+        }
     }
 
     $cleanName = normalizeStudentIdentityName($name);
@@ -915,6 +974,24 @@ function updateStudent($pdo, $id, $body) {
     }
 
     $nextName = array_key_exists("name", $body) ? trim((string)$body["name"]) : (string)$current["name"];
+    if (array_key_exists("phone", $body)) {
+        $phoneCheck = validateStudentPhonePhp($body["phone"]);
+        if (!$phoneCheck['valid']) {
+            http_response_code(400);
+            echo json_encode(["error" => true, "field" => "phone", "message" => $phoneCheck['error']]);
+            return;
+        }
+        $body["phone"] = $phoneCheck['phone'];
+    }
+    if (array_key_exists("email", $body)) {
+        $emailCheck = validateStudentEmailPhp($body["email"]);
+        if (!$emailCheck['valid']) {
+            http_response_code(400);
+            echo json_encode(["error" => true, "field" => "email", "message" => $emailCheck['error']]);
+            return;
+        }
+        $body["email"] = $emailCheck['email'];
+    }
     $nextPhone = array_key_exists("phone", $body) ? trim((string)$body["phone"]) : (string)($current["phone"] ?? "");
     $identityChanged = normalizeStudentIdentityName($nextName) !== normalizeStudentIdentityName($current["name"])
         || normalizeStudentIdentityPhone($nextPhone) !== normalizeStudentIdentityPhone($current["phone"] ?? "");
@@ -1546,10 +1623,13 @@ function findPossibleDuplicateStudents($pdo) {
         }
     } catch (Exception $e) {}
 
+    $groupsByNamePhone = [];
+    $groupsByPhone = [];
     $groupsByName = [];
     foreach ($students as $srow) {
         $normName = preg_replace('/\s+/', ' ', strtolower(trim((string)($srow["name"] ?? ""))));
-        if ($normName === "") continue;
+        $normPhone = normalizeStudentIdentityPhone($srow["phone"] ?? "");
+        if ($normName === "" && $normPhone === "") continue;
         $sidKey = strtolower(trim((string)($srow["student_id"] ?? "")));
         $enrs = $enrBySid[$sidKey] ?? [];
         $feeStat = $feesBySid[$sidKey] ?? ["feesCount" => 0, "totalPaid" => 0.0, "lastPaymentDate" => null];
@@ -1564,30 +1644,66 @@ function findPossibleDuplicateStudents($pdo) {
         $item["totalPaid"] = $feeStat["totalPaid"];
         $item["lastPaymentDate"] = $feeStat["lastPaymentDate"];
 
-        $groupsByName[$normName][] = $item;
+        if ($normName !== "" && strlen($normPhone) === 10) {
+            $groupsByNamePhone[$normName . '||' . $normPhone][] = $item;
+        }
+        if (strlen($normPhone) === 10) {
+            $groupsByPhone[$normPhone][] = $item;
+        }
+        if ($normName !== "") {
+            $groupsByName[$normName][] = $item;
+        }
     }
 
     $groups = [];
+    $seenSignatures = [];
     $totalDuplicateRecords = 0;
-    foreach ($groupsByName as $normName => $members) {
-        if (count($members) < 2) continue;
-        $totalDuplicateRecords += count($members);
-        $groups[] = [
-            "normalizedName" => $normName,
-            "displayName" => $members[0]["name"] ?? $normName,
-            "count" => count($members),
-            "records" => $members
-        ];
-    }
+    $counts = [
+        "sameNamePhoneGroups" => 0,
+        "samePhoneGroups" => 0,
+        "sameNameGroups" => 0
+    ];
+
+    $pushGroups = function($map, $reason, $label, $priority, $countKey) use (&$groups, &$seenSignatures, &$totalDuplicateRecords, &$counts) {
+        foreach ($map as $key => $members) {
+            if (count($members) < 2) continue;
+            $ids = array_map(function($m) { return (string)($m["studentId"] ?? $m["id"] ?? ""); }, $members);
+            sort($ids);
+            $sig = implode('|', $ids);
+            if (isset($seenSignatures[$sig])) continue;
+            $seenSignatures[$sig] = true;
+            $totalDuplicateRecords += count($members);
+            $counts[$countKey]++;
+            $groups[] = [
+                "groupKey" => "{$reason}:{$key}",
+                "matchReason" => $reason,
+                "matchLabel" => $label,
+                "priority" => $priority,
+                "normalizedName" => ($members[0]["name"] ?? $key),
+                "displayName" => $reason === 'same_phone'
+                    ? "Phone: {$key}"
+                    : ($members[0]["name"] ?? $key),
+                "count" => count($members),
+                "records" => $members
+            ];
+        }
+    };
+
+    $pushGroups($groupsByNamePhone, 'same_name_phone', 'Same Name + Phone', 1, 'sameNamePhoneGroups');
+    $pushGroups($groupsByPhone, 'same_phone', 'Same Phone', 2, 'samePhoneGroups');
+    $pushGroups($groupsByName, 'same_name', 'Same Name', 3, 'sameNameGroups');
 
     usort($groups, function($a, $b) {
-        return strcmp($a["normalizedName"], $b["normalizedName"]);
+        if ($a["priority"] !== $b["priority"]) return $a["priority"] <=> $b["priority"];
+        return strcmp($a["displayName"], $b["displayName"]);
     });
 
     echo json_encode([
         "ok" => true,
+        "autoMerge" => false,
         "totalGroups" => count($groups),
         "totalDuplicateRecords" => $totalDuplicateRecords,
+        "summary" => $counts,
         "groups" => $groups
     ]);
 }

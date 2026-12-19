@@ -3,6 +3,8 @@ import api from '../services/api';
 import Icon from '../components/Icons';
 import Modal from '../components/Modal';
 import { getTimeLeft, formatDeadline } from '../utils/helpers';
+import { TASK_PRIORITIES, getPriorityChipMeta } from '../utils/constants';
+import { TableSkeleton } from '../components/PageSkeleton';
 
 export default function TasksPage({ user, users = [], students = [], onToast }) {
   const [tasks, setTasks] = useState([]);
@@ -27,6 +29,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
   const [searchQuery, setSearchQuery] = useState('');
   const [facultyFilter, setFacultyFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [priorityFilter, setPriorityFilter] = useState('All');
   const [filtersOpen, setFiltersOpen] = useState(false);
   
   // Role checks: Teachers, Faculty, and Admins have full access to assign tasks and view the modal
@@ -59,6 +62,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
     assigneeStudentId: '',
     submissionDeadline: '',
     status: 'Pending',
+    priority: 'Medium',
     remarks: ''
   });
 
@@ -209,7 +213,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
   }, [tasks, nowTick]);
 
   // Detect whether any filter is active
-  const hasActiveFilters = Boolean(searchQuery.trim() || facultyFilter !== 'All' || statusFilter !== 'All' || activeTab === 'my_tasks');
+  const hasActiveFilters = Boolean(searchQuery.trim() || facultyFilter !== 'All' || statusFilter !== 'All' || priorityFilter !== 'All' || activeTab === 'my_tasks');
 
   // Filter tasks dynamically
   const filteredTasks = useMemo(() => {
@@ -229,6 +233,11 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
       // 2. Status Filter
       if (statusFilter !== 'All') {
         if (task.status?.toLowerCase() !== statusFilter.toLowerCase()) return false;
+      }
+
+      // 2b. Priority Filter
+      if (priorityFilter !== 'All') {
+        if (String(task.priority || 'Medium').toLowerCase() !== priorityFilter.toLowerCase()) return false;
       }
 
       // 3. Faculty/Assignee Filter
@@ -257,12 +266,13 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
 
       return true;
     });
-  }, [tasks, activeTab, statusFilter, facultyFilter, searchQuery, user]);
+  }, [tasks, activeTab, statusFilter, priorityFilter, facultyFilter, searchQuery, user]);
 
   const clearFilters = () => {
     setSearchQuery('');
     setFacultyFilter('All');
     setStatusFilter('All');
+    setPriorityFilter('All');
     setActiveTab('all');
   };
 
@@ -297,6 +307,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
       assigneeStudentId: '',
       submissionDeadline: deadlineVal,
       status: 'Pending',
+      priority: 'Medium',
       remarks: ''
     });
     setIsModalOpen(true);
@@ -317,6 +328,7 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
       assigneeStudentId: task.assignee_student_id || '',
       submissionDeadline: deadlineVal,
       status: task.status || 'Pending',
+      priority: task.priority || 'Medium',
       remarks: task.remarks || ''
     });
     setIsModalOpen(true);
@@ -531,25 +543,35 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
               {task.title}
             </h4>
 
-            {/* Dynamic Time Left Countdown Badge */}
-            {tl && (
-              <span 
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  fontSize: '0.74rem',
-                  fontWeight: 700,
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  ...activeBadgeStyle
-                }}
-                title={`Due: ${formatDeadline(task.due_date)}`}
-              >
-                <Icon name={tl.isOverdue ? 'alert' : 'calendar'} size={12} />
-                <span>{tl.text}</span>
-              </span>
-            )}
+            {/* Dynamic Time Left Countdown & Priority Badges */}
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+              {(() => {
+                const pm = getPriorityChipMeta(task.priority || 'Medium');
+                return (
+                  <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: pm.bg, color: pm.color, border: `1px solid ${pm.border}` }}>
+                    {pm.label}
+                  </span>
+                );
+              })()}
+              {tl && (
+                <span 
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    fontSize: '0.74rem',
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: '12px',
+                    ...activeBadgeStyle
+                  }}
+                  title={`Due: ${formatDeadline(task.due_date)}`}
+                >
+                  <Icon name={tl.isOverdue ? 'alert' : 'calendar'} size={12} />
+                  <span>{tl.text}</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
@@ -868,12 +890,42 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
                 <option value="Completed">Completed</option>
               </select>
             </div>
+            <div className="fl">
+              <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>Priority</label>
+              <select
+                className="select"
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value)}
+                aria-label="Filter by priority"
+              >
+                <option value="All">All Priorities</option>
+                {TASK_PRIORITIES.map(p => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </div>
           </div>
         )}
       </div>
 
       {loading ? (
-        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--muted)' }}>Loading tasks and deadlines...</div>
+        <div className="card" style={{ padding: 0 }}><TableSkeleton rows={5} cols={4} /></div>
+      ) : tasks.length === 0 ? (
+        <div className="card" style={{ padding: '48px 16px', textAlign: 'center' }}>
+          <div className="ei" style={{ margin: '0 auto 12px' }}><Icon name="check" size={26} /></div>
+          <b style={{ fontSize: '1.05rem', color: 'var(--text)', display: 'block', marginBottom: '4px' }}>
+            Assign Tasks with Automated Reminders
+          </b>
+          <span style={{ color: '#475569', display: 'block', maxWidth: '460px', margin: '0 auto 16px', fontSize: '0.9rem' }}>
+            Track lab exercises, follow-up checklists, and staff deadlines in one place. Every task supports priority levels and automated approaching/overdue alerts.
+          </span>
+          {isFacultyOrAdmin && (
+            <button className="btn primary" type="button" onClick={openNewTask}>
+              <span className="ic"><Icon name="plus" size={15} /></span>
+              Assign First Task
+            </button>
+          )}
+        </div>
       ) : hasActiveFilters && filteredTasks.length === 0 ? (
         <div className="card" style={{ padding: '48px 16px', textAlign: 'center' }}>
           <div className="ei" style={{ margin: '0 auto 12px' }}>
@@ -1070,6 +1122,21 @@ export default function TasksPage({ user, users = [], students = [], onToast }) 
                         {formData.assigneeEmail && <div>• Notification Email: <strong>{formData.assigneeEmail}</strong></div>}
                       </div>
                     )}
+
+                    {/* Priority Field */}
+                    <div className="fld">
+                      <label htmlFor="task-priority">Priority</label>
+                      <select
+                        id="task-priority"
+                        className="select"
+                        value={formData.priority || 'Medium'}
+                        onChange={e => setFormData({ ...formData, priority: e.target.value })}
+                      >
+                        {TASK_PRIORITIES.map(p => (
+                          <option key={p} value={p}>{p}</option>
+                        ))}
+                      </select>
+                    </div>
 
                     {/* Exact Submission Deadline Field (datetime-local) */}
                     <div className="fld">

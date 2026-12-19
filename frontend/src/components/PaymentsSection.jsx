@@ -1638,6 +1638,8 @@ export default function PaymentsSection({
             compact={false}
             onRecordPayment={handleOpenRecordPaymentFromLedger}
             onRefresh={handleRefresh}
+            students={students}
+            enrollments={enrollments}
           />
         </div>
       )}

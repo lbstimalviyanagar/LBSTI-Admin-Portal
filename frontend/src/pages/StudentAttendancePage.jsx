@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import api from '../services/api';
 import Icon from '../components/Icons';
-import { BATCHES, fmtDay, initials, parseDate } from '../utils/helpers';
+import { BATCHES, fmtDay, initials, parseDate, getTelUrl, getWhatsAppUrl } from '../utils/helpers';
 import { computeAttendanceKpis } from '../utils/kpis';
+import { formatMarkedTimestamp } from '../utils/batchNaming';
 import AbsentAlertsPanel from '../components/AbsentAlertsPanel';
 
 // Helper to get today's date in IST (YYYY-MM-DD)
@@ -24,7 +25,7 @@ const getAttendanceRowKey = (studentId, batchId, batchTime) => batchId
   ? `${studentId}::batch:${batchId}`
   : `${studentId}::time:${normalizeAttendanceValue(batchTime)}`;
 
-export default function StudentAttendancePage({ user, onToast }) {
+export default function StudentAttendancePage({ user, onToast, onAttendanceSaved = null }) {
   const [activeTab, setActiveTab] = useState('record'); // 'record' | 'history' | 'summary'
 
   // Global student data
@@ -35,13 +36,21 @@ export default function StudentAttendancePage({ user, onToast }) {
   const [loading, setLoading] = useState(true);
 
   // Filters for recording
-  const isTeacherRole = ['teacher', 'faculty'].includes(String(user?.role || '').toLowerCase());
+  const roleStr = String(user?.role || '').toLowerCase();
+  const isAdminRole = roleStr === 'admin';
+  const isTeacherRole = ['teacher', 'faculty'].includes(roleStr);
+  const currentUserId = user?.id != null ? String(user.id) : '';
   const defaultFaculty = isTeacherRole ? String(user?.name || user?.fullName || user?.username || 'All').trim() : 'All';
   const [facultyFilter, setFacultyFilter] = useState(defaultFaculty || 'All');
   const [attendanceDate, setAttendanceDate] = useState(getTodayIST);
+  const [selectedBatchId, setSelectedBatchId] = useState('All');
   const [batchFilter, setBatchFilter] = useState('All');
   const [courseFilter, setCourseFilter] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [unmarkedData, setUnmarkedData] = useState(null);
+  const [unmarkedOpen, setUnmarkedOpen] = useState(true);
+  const [absentTodayOpen, setAbsentTodayOpen] = useState(true);
+  const [lastSavedMeta, setLastSavedMeta] = useState(null);
 
   // Daily attendance state: map studentId -> { status: 'Present'|'Absent'|'Leave', remarks: '' }
   const [attendanceMap, setAttendanceMap] = useState({});
@@ -117,10 +126,17 @@ export default function StudentAttendancePage({ user, onToast }) {
           batchId: r.batch_id,
           batchTime: r.batch_time || '',
           course: r.course || r.course_name || '',
-          batchName: r.batch_name || ''
+          batchName: r.batch_name || '',
+          markedBy: r.marked_by || r.recorded_by || '',
+          markedAt: r.marked_at || r.updated_at || r.created_at || ''
         };
       });
       setAttendanceMap(newMap);
+      const savedTimes = list
+        .map((r) => ({ by: r.marked_by || r.recorded_by || 'Staff', at: r.marked_at || r.updated_at || r.created_at || '' }))
+        .filter((x) => x.at)
+        .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+      setLastSavedMeta(savedTimes[0] || null);
     } catch (err) {
       console.error(err);
       if (onToast) onToast(err.message || 'Failed to load attendance records.', true);
@@ -129,11 +145,22 @@ export default function StudentAttendancePage({ user, onToast }) {
     }
   }, [onToast, students]);
 
+  const loadUnmarkedBatches = useCallback(async (date) => {
+    if (!date || typeof api.getUnmarkedBatches !== 'function') return;
+    try {
+      const res = await api.getUnmarkedBatches(date);
+      setUnmarkedData(res || null);
+    } catch {
+      setUnmarkedData(null);
+    }
+  }, []);
+
   useEffect(() => {
     if (attendanceDate) {
       loadDateAttendance(attendanceDate);
+      loadUnmarkedBatches(attendanceDate);
     }
-  }, [attendanceDate, loadDateAttendance]);
+  }, [attendanceDate, loadDateAttendance, loadUnmarkedBatches]);
 
   // Keep the original all-student list and enrich it with saved enrollment and batch data.
   const studentList = useMemo(() => {
@@ -218,10 +245,35 @@ export default function StudentAttendancePage({ user, onToast }) {
     return ['All', ...Array.from(set).sort()];
   }, [facultyList, studentList]);
 
-  // Filtered students for recording table (Active only + Faculty + Batch Time)
+  // Teacher-scoped batch picker options (teachers see ONLY their own batches)
+  const scopedBatches = useMemo(() => {
+    const activeList = batches.filter((b) => {
+      const st = String(b.status || '').trim().toLowerCase();
+      return !['completed', 'cancelled', 'closed', 'archived', 'draft', 'inactive'].includes(st);
+    });
+    if (!isTeacherRole) return activeList;
+    return activeList.filter((b) => {
+      if (currentUserId && String(b.instructor_id || '') === currentUserId) return true;
+      const bName = String(b.instructor_name || '').trim().toLowerCase();
+      const myName = defaultFaculty.toLowerCase();
+      return myName && myName !== 'all' && bName && (bName === myName || bName.includes(myName) || myName.includes(bName));
+    });
+  }, [batches, isTeacherRole, currentUserId, defaultFaculty]);
+
+  const markedBatchIdsSet = useMemo(() => {
+    const set = new Set();
+    (unmarkedData?.markedBatches || []).forEach((b) => set.add(String(b.id)));
+    Object.values(attendanceMap).forEach((rec) => {
+      if (rec?.batchId) set.add(String(rec.batchId));
+    });
+    return set;
+  }, [unmarkedData, attendanceMap]);
+
+  // Filtered students for recording table (Active only + Batch ID + Faculty + Batch Time)
   const filteredStudents = useMemo(() => {
     return studentList.filter(s => {
       if (String(s.status || 'Active').trim().toLowerCase() !== 'active') return false;
+      if (selectedBatchId !== 'All' && String(s.batchId || '') !== String(selectedBatchId)) return false;
       if (facultyFilter !== 'All') {
         const sf = String(s.facultyName || '').trim().toLowerCase();
         const ff = String(facultyFilter || '').trim().toLowerCase();
@@ -238,7 +290,7 @@ export default function StudentAttendancePage({ user, onToast }) {
       }
       return true;
     });
-  }, [studentList, facultyFilter, courseFilter, batchFilter, searchQuery]);
+  }, [studentList, selectedBatchId, facultyFilter, courseFilter, batchFilter, searchQuery]);
 
   // Status counters for the selected date — powered by shared utils/kpis.js
   // Rate = present / totalEnrolled (NEVER present / totalMarked)
@@ -352,9 +404,18 @@ export default function StudentAttendancePage({ user, onToast }) {
 
     setSavingAttendance(true);
     try {
-      await api.recordStudentAttendance(recordsToSave);
-      if (onToast) onToast(`Attendance saved for ${recordsToSave.length} students (${attendanceDate})`);
-      await loadDateAttendance(attendanceDate);
+      const res = await api.recordStudentAttendance(recordsToSave);
+      const savedBy = res?.markedBy || user?.name || user?.fullName || user?.username || 'Staff';
+      const savedAt = res?.markedAt || new Date().toISOString();
+      setLastSavedMeta({ by: savedBy, at: savedAt });
+      if (onToast) onToast(`Attendance saved for ${recordsToSave.length} student(s) by ${savedBy} (${attendanceDate})`);
+      await Promise.all([
+        loadDateAttendance(attendanceDate),
+        loadUnmarkedBatches(attendanceDate)
+      ]);
+      if (typeof onAttendanceSaved === 'function') {
+        onAttendanceSaved();
+      }
     } catch (err) {
       console.error(err);
       if (onToast) onToast(err.message || 'Failed to save attendance', true);
@@ -611,18 +672,39 @@ export default function StudentAttendancePage({ user, onToast }) {
               </div>
 
               <div>
-                <label className="label">Faculty</label>
+                <label className="label">{isTeacherRole ? 'My Batch' : 'Batch'}</label>
                 <select
                   className="select"
-                  value={facultyFilter}
-                  onChange={(e) => setFacultyFilter(e.target.value)}
+                  value={selectedBatchId}
+                  onChange={(e) => setSelectedBatchId(e.target.value)}
                   style={{ width: '100%' }}
                 >
-                  {facultyOptions.map(f => (
-                    <option key={f} value={f}>{f === 'All' ? 'All Faculty' : f}</option>
-                  ))}
+                  <option value="All">{isTeacherRole ? 'All My Batches' : 'All Batches'}</option>
+                  {scopedBatches.map((b) => {
+                    const isMarked = markedBatchIdsSet.has(String(b.id));
+                    const lbl = `${isMarked ? '✓' : '○'} ${b.batch_name || b.topic || b.course_name} · ${b.batch_time || ''}`;
+                    return (
+                      <option key={b.id} value={String(b.id)}>{lbl}</option>
+                    );
+                  })}
                 </select>
               </div>
+
+              {!isTeacherRole && (
+                <div>
+                  <label className="label">Faculty</label>
+                  <select
+                    className="select"
+                    value={facultyFilter}
+                    onChange={(e) => setFacultyFilter(e.target.value)}
+                    style={{ width: '100%' }}
+                  >
+                    {facultyOptions.map(f => (
+                      <option key={f} value={f}>{f === 'All' ? 'All Faculty' : f}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="label">Course</label>
@@ -719,7 +801,106 @@ export default function StudentAttendancePage({ user, onToast }) {
             </div>
           </div>
 
-          <AbsentAlertsPanel onToast={onToast} minDays={5} />
+          {lastSavedMeta && (
+            <div style={{ fontSize: '0.8rem', color: '#475569', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '7px 12px' }}>
+              Last saved by <b>{lastSavedMeta.by}</b> at <b>{formatMarkedTimestamp(lastSavedMeta.at)}</b> IST
+            </div>
+          )}
+
+          {isAdminRole && unmarkedData && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '12px' }}>
+              <div className="card" style={{ margin: 0, padding: '12px 14px', borderLeft: `4px solid ${unmarkedData.unmarkedBatchCount > 0 ? '#d97706' : '#16a34a'}` }}>
+                <button
+                  type="button"
+                  onClick={() => setUnmarkedOpen((v) => !v)}
+                  style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+                >
+                  <b style={{ fontSize: '0.9rem', color: '#0f172a' }}>
+                    Unmarked Batches Today ({unmarkedData.unmarkedBatchCount || 0} of {unmarkedData.totalOngoingWithRoster || 0})
+                  </b>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b' }}>{unmarkedOpen ? 'Hide' : 'Show'}</span>
+                </button>
+                {unmarkedOpen && (
+                  <div style={{ marginTop: '8px', display: 'grid', gap: '6px', maxHeight: '210px', overflowY: 'auto' }}>
+                    {(unmarkedData.byTeacher || []).length === 0 ? (
+                      <div style={{ fontSize: '0.82rem', color: '#15803d' }}>All ongoing batches with a roster are marked for {attendanceDate}.</div>
+                    ) : (
+                      unmarkedData.byTeacher.map((group) => (
+                        <div key={group.teacherId ?? group.teacherName} style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '7px 10px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.83rem', fontWeight: 700, color: '#92400e' }}>
+                            <span>{group.teacherName}</span>
+                            <span>{group.unmarkedCount} unmarked</span>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '5px' }}>
+                            {group.batches.map((b) => (
+                              <button
+                                key={b.id}
+                                type="button"
+                                className="btn sm"
+                                style={{ fontSize: '0.74rem', padding: '2px 7px' }}
+                                onClick={() => {
+                                  setSelectedBatchId(String(b.id));
+                                  setFacultyFilter('All');
+                                }}
+                              >
+                                {b.batch_code || b.batch_name} ({b.batch_time})
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                    {(unmarkedData.unmarkedEmptyRosterCount || 0) > 0 && (
+                      <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                        +{unmarkedData.unmarkedEmptyRosterCount} ongoing batch(es) excluded because they have an empty roster (see Batches).
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="card" style={{ margin: 0, padding: '12px 14px', borderLeft: `4px solid ${(unmarkedData.absentToday || []).length > 0 ? '#dc2626' : '#64748b'}` }}>
+                <button
+                  type="button"
+                  onClick={() => setAbsentTodayOpen((v) => !v)}
+                  style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+                >
+                  <b style={{ fontSize: '0.9rem', color: '#0f172a' }}>
+                    Absent Today — Counselor Follow-up ({(unmarkedData.absentToday || []).length})
+                  </b>
+                  <span style={{ fontSize: '0.78rem', color: '#64748b' }}>{absentTodayOpen ? 'Hide' : 'Show'}</span>
+                </button>
+                {absentTodayOpen && (
+                  <div style={{ marginTop: '8px', display: 'grid', gap: '6px', maxHeight: '210px', overflowY: 'auto' }}>
+                    {(unmarkedData.absentToday || []).length === 0 ? (
+                      <div style={{ fontSize: '0.82rem', color: '#64748b' }}>No students marked absent on {attendanceDate}.</div>
+                    ) : (
+                      unmarkedData.absentToday.map((st) => {
+                        const wa = getWhatsAppUrl(st.phone, `Hello ${st.student_name}, we noticed you were absent for your ${st.course || 'class'} batch (${st.batch_time || ''}) on ${attendanceDate} at LBSTI Malviya Nagar. Everything okay? Let us know when you will resume.`);
+                        const tel = getTelUrl(st.phone);
+                        return (
+                          <div key={`${st.id}-${st.student_id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', padding: '7px 10px' }}>
+                            <div style={{ minWidth: 0 }}>
+                              <b style={{ fontSize: '0.83rem', color: '#0f172a' }}>{st.student_name}</b>
+                              <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                                {st.course || '—'} · {st.batch_time || '—'} {st.instructor_name ? `· ${st.instructor_name}` : ''}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', gap: '5px' }}>
+                              {tel && <a href={tel} className="btn sm" style={{ fontSize: '0.74rem', padding: '2px 8px', textDecoration: 'none' }}>Call</a>}
+                              {wa && <a href={wa} target="_blank" rel="noopener noreferrer" className="btn sm" style={{ fontSize: '0.74rem', padding: '2px 8px', background: '#dcfce7', color: '#15803d', borderColor: '#86efac', textDecoration: 'none' }}>WhatsApp</a>}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <AbsentAlertsPanel onToast={onToast} minDays={5} unmarkedBatchesCount={unmarkedData?.unmarkedBatchCount || 0} />
 
           {/* Student Attendance Table */}
           <div className="card section" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
@@ -1128,7 +1309,7 @@ export default function StudentAttendancePage({ user, onToast }) {
                 <span style={{ color: '#16a34a' }}><b>Present:</b> {summaryStats.presentCount || 0}</span>
                 <span style={{ color: '#dc2626' }}><b>Absent:</b> {summaryStats.absentCount || 0}</span>
                 <span style={{ color: '#d97706' }}><b>Leave:</b> {summaryStats.leaveCount || 0}</span>
-                <span><b>Overall Rate:</b> {summaryStats.percentage || 0}%</span>
+                <span><b>Overall Rate:</b> {summaryStats.totalSessions > 0 && summaryStats.percentage != null ? `${summaryStats.percentage}%` : 'Not marked'}</span>
               </div>
             )}
           </div>

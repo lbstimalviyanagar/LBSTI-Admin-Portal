@@ -475,12 +475,35 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                       </div>
                     </td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{app.payment_mode || 'Pay at Campus'}</div>
+                      <div style={{ fontWeight: 700, color: app.payment_amount != null ? '#0f172a' : '#64748b' }}>
+                        {app.payment_amount != null && Number(app.payment_amount) > 0
+                          ? `₹${Number(app.payment_amount).toLocaleString('en-IN')}`
+                          : 'Amount not entered'}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: '#334155' }}>
+                        {app.payment_mode || 'Pay at Campus'}
+                      </div>
                       {app.utr_number && (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
                           UTR: {app.utr_number}
                         </div>
                       )}
+                      <span
+                        className="pill"
+                        style={{
+                          marginTop: '3px',
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          background: String(app.payment_status || '').toLowerCase() === 'verified'
+                            ? '#dcfce7'
+                            : (app.utr_number ? '#fef3c7' : '#f1f5f9'),
+                          color: String(app.payment_status || '').toLowerCase() === 'verified'
+                            ? '#15803d'
+                            : (app.utr_number ? '#92400e' : '#475569')
+                        }}
+                      >
+                        {app.payment_status || (app.utr_number ? 'Submitted (Verify)' : 'Pending')}
+                      </span>
                     </td>
                     <td>
                       <span className={statusPillClass(app.status)}>{app.status}</span>

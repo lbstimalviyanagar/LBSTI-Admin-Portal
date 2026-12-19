@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { getWhatsAppUrl, getTelUrl } from '../utils/helpers';
 
-export default function AbsentAlertsPanel({ onToast, minDays = 5 }) {
+export default function AbsentAlertsPanel({ onToast, minDays = 5, unmarkedBatchesCount = 0 }) {
   const [alerts, setAlerts] = useState([]);
+  const [meta, setMeta] = useState({ markedStudentsCount: 0, activeStudentsCount: 0 });
   const [loading, setLoading] = useState(true);
   const [sendingId, setSendingId] = useState(null);
 
@@ -12,8 +13,13 @@ export default function AbsentAlertsPanel({ onToast, minDays = 5 }) {
     try {
       const res = await api.getStudentAbsentAlerts(minDays);
       setAlerts(Array.isArray(res?.alerts) ? res.alerts : []);
+      setMeta({
+        markedStudentsCount: Number(res?.markedStudentsCount || 0),
+        activeStudentsCount: Number(res?.activeStudentsCount || 0)
+      });
     } catch {
       setAlerts([]);
+      setMeta({ markedStudentsCount: 0, activeStudentsCount: 0 });
     } finally {
       setLoading(false);
     }
@@ -44,7 +50,36 @@ export default function AbsentAlertsPanel({ onToast, minDays = 5 }) {
     }
   };
 
-  if (loading || alerts.length === 0) return null;
+  if (loading) return null;
+
+  if (alerts.length === 0) {
+    const incomplete = unmarkedBatchesCount > 0 || (meta.activeStudentsCount > 0 && meta.markedStudentsCount === 0);
+    return (
+      <div
+        className="card"
+        style={{
+          padding: '10px 14px',
+          borderLeft: `4px solid ${incomplete ? '#d97706' : '#16a34a'}`,
+          background: incomplete ? '#fffbeb' : '#f0fdf4',
+          marginBottom: '0.5rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px',
+          flexWrap: 'wrap',
+          fontSize: '0.84rem',
+          color: incomplete ? '#92400e' : '#166534'
+        }}
+      >
+        <span>
+          {incomplete
+            ? `Attendance marking incomplete (${unmarkedBatchesCount > 0 ? `${unmarkedBatchesCount} batch(es) unmarked today` : 'no real marked attendance yet'}). 5-day absent alerts only evaluate real marked records.`
+            : `No active students with ${minDays}+ consecutive absent days in marked attendance (${meta.markedStudentsCount} marked student(s) evaluated).`}
+        </span>
+        <button type="button" className="btn sm" onClick={loadAlerts}>Refresh</button>
+      </div>
+    );
+  }
 
   return (
     <div className="card" style={{ padding: '14px 18px', borderLeft: '4px solid #dc2626', background: '#fef2f2', marginBottom: '1rem' }}>

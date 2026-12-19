@@ -78,20 +78,56 @@ function issueReceipt($pdo, $body) {
     $receiptNumber = trim((string)($payment["receipt_number"] ?? ""));
     if ($receiptNumber === "") {
         $paymentYear = !empty($payment["payment_date"]) && preg_match('/^\d{4}/', $payment["payment_date"], $matches)
-            ? $matches[0]
-            : date("Y");
-        $receiptNumber = "LBSTI-" . $paymentYear . "-" . str_pad((string)$paymentId, 6, "0", STR_PAD_LEFT);
+            ? (int)$matches[0]
+            : (int)date("Y");
 
-        $update = $pdo->prepare(
-            "UPDATE fees SET receipt_number = ? WHERE id = ? AND (receipt_number IS NULL OR TRIM(receipt_number) = '')"
-        );
-        $update->execute([$receiptNumber, $paymentId]);
+        $pdo->exec("CREATE TABLE IF NOT EXISTS `receipt_sequences` (
+            `receipt_year` SMALLINT UNSIGNED NOT NULL,
+            `last_number` INT UNSIGNED NOT NULL DEFAULT 0,
+            `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (`receipt_year`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
-        $recheck = $pdo->prepare("SELECT receipt_number, transaction_id FROM fees WHERE id = ?");
-        $recheck->execute([$paymentId]);
-        $issued = $recheck->fetch(PDO::FETCH_ASSOC);
-        $receiptNumber = trim((string)($issued["receipt_number"] ?? ""));
-        $payment["transaction_id"] = $issued["transaction_id"] ?? $payment["transaction_id"];
+        $pdo->beginTransaction();
+        try {
+            $lockFee = $pdo->prepare("SELECT receipt_number FROM fees WHERE id = ? FOR UPDATE");
+            $lockFee->execute([$paymentId]);
+            $currentRec = trim((string)($lockFee->fetchColumn() ?: ""));
+
+            if ($currentRec !== "") {
+                $receiptNumber = $currentRec;
+            } else {
+                $seqRow = $pdo->prepare("SELECT last_number FROM receipt_sequences WHERE receipt_year = ? FOR UPDATE");
+                $seqRow->execute([$paymentYear]);
+                $lastNum = $seqRow->fetchColumn();
+                if ($lastNum === false) {
+                    $maxStmt = $pdo->prepare("
+                        SELECT MAX(CAST(SUBSTRING_INDEX(receipt_number, '-', -1) AS UNSIGNED))
+                        FROM fees
+                        WHERE receipt_number LIKE ?
+                    ");
+                    $maxStmt->execute(["LBSTI-{$paymentYear}-%"]);
+                    $lastNum = (int)($maxStmt->fetchColumn() ?: 0);
+                    $pdo->prepare("INSERT INTO receipt_sequences (receipt_year, last_number) VALUES (?, ?)")
+                        ->execute([$paymentYear, $lastNum]);
+                } else {
+                    $lastNum = (int)$lastNum;
+                }
+
+                $nextNum = $lastNum + 1;
+                $receiptNumber = "LBSTI-" . $paymentYear . "-" . str_pad((string)$nextNum, 6, "0", STR_PAD_LEFT);
+                $pdo->prepare("UPDATE receipt_sequences SET last_number = ? WHERE receipt_year = ?")
+                    ->execute([$nextNum, $paymentYear]);
+                $pdo->prepare("UPDATE fees SET receipt_number = ? WHERE id = ?")
+                    ->execute([$receiptNumber, $paymentId]);
+            }
+            $pdo->commit();
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(["message" => "Failed to allocate sequential receipt number: " . $e->getMessage()]);
+            return;
+        }
     }
 
     if ($receiptNumber === "") {
@@ -114,5 +150,62 @@ function issueReceipt($pdo, $body) {
         "studentPhone" => $resolvedPhone,
         "studentAltPhone" => $resolvedAltPhone,
         "studentName" => $resolvedName
+    ]);
+}
+
+function getReceiptSequenceAudit($pdo) {
+    ensureFeesTable($pdo);
+    $rows = $pdo->query("
+        SELECT id, receipt_number, payment_date, amount, COALESCE(status, 'Completed') AS status,
+               COALESCE(is_deleted, 0) AS is_deleted, cancelled_at, cancelled_by, cancelled_reason
+        FROM fees
+        WHERE receipt_number IS NOT NULL AND TRIM(receipt_number) <> ''
+        ORDER BY receipt_number ASC
+    ")->fetchAll(PDO::FETCH_ASSOC);
+
+    $byYear = [];
+    $cancelled = [];
+    foreach ($rows as $r) {
+        if ((int)$r['is_deleted'] === 1 || strtolower($r['status']) === 'cancelled') {
+            $cancelled[] = [
+                'id' => (int)$r['id'],
+                'receiptNumber' => $r['receipt_number'],
+                'amount' => (float)$r['amount'],
+                'paymentDate' => $r['payment_date'],
+                'cancelledAt' => $r['cancelled_at'],
+                'cancelledBy' => $r['cancelled_by'],
+                'cancelledReason' => $r['cancelled_reason']
+            ];
+        }
+        if (preg_match('/^LBSTI-(\d{4})-(\d+)$/', trim($r['receipt_number']), $m)) {
+            $byYear[$m[1]][] = (int)$m[2];
+        }
+    }
+
+    $years = [];
+    foreach ($byYear as $yr => $nums) {
+        sort($nums);
+        $gaps = [];
+        for ($i = 1; $i < count($nums); $i++) {
+            $prev = $nums[$i - 1];
+            $curr = $nums[$i];
+            if ($curr - $prev > 1) {
+                $gaps[] = ($prev + 1) === ($curr - 1) ? (string)($prev + 1) : ($prev + 1) . '-' . ($curr - 1);
+            }
+        }
+        $years[] = [
+            'year' => $yr,
+            'count' => count($nums),
+            'min' => $nums[0],
+            'max' => end($nums),
+            'gapCount' => count($gaps),
+            'gaps' => $gaps
+        ];
+    }
+
+    echo json_encode([
+        'years' => $years,
+        'cancelledCount' => count($cancelled),
+        'cancelledReceipts' => $cancelled
     ]);
 }

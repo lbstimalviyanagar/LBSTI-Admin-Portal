@@ -312,9 +312,9 @@ export default function NewEnquiryForm({
           )}
 
           <div className="fgrid new-lead-grid">
-            {/* Inquiry Date (Editable, Phase 2.1) */}
+            {/* Enquiry Date (Editable, Phase 2.1) */}
             <div className={`fld ${errors.date ? 'bad' : ''}`}>
-              <label htmlFor="f-date">Inquiry Date <em>*</em></label>
+              <label htmlFor="f-date">Enquiry Date <em>*</em></label>
               <input
                 className="input"
                 id="f-date"
@@ -495,7 +495,7 @@ export default function NewEnquiryForm({
                 id="f-notes"
                 name="notes"
                 rows="3"
-                placeholder="Initial student inquiry notes or counseling conversation..."
+                placeholder="Initial student enquiry notes or counseling conversation..."
                 value={formData.notes}
                 onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               />
@@ -518,7 +518,7 @@ export default function NewEnquiryForm({
           {/* Form Actions */}
           <div className="form-actions" style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
             <button className="btn primary" type="submit" disabled={submitting}>
-              {submitting ? 'Saving…' : (allowRepeatContact ? 'Add Additional Inquiry' : 'Save Enquiry')}
+              {submitting ? 'Saving…' : (allowRepeatContact ? 'Add Additional Enquiry' : 'Save Enquiry')}
             </button>
             <button className="btn" type="button" onClick={handleClear} disabled={submitting}>
               Clear

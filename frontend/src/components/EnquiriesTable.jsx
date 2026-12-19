@@ -804,8 +804,8 @@ export default function EnquiriesTable({
         <div className="pager">
           <span>
             {sortedRows.length
-              ? `Showing ${startIndex + 1}–${Math.min(startIndex + size, sortedRows.length)} of ${sortedRows.length}`
-              : '0 results'}
+              ? `Showing ${startIndex + 1}–${Math.min(startIndex + size, sortedRows.length)} of ${sortedRows.length} leads`
+              : 'Showing 0 of 0 leads'}
           </span>
           <div className="btns">
             <span className="rows">

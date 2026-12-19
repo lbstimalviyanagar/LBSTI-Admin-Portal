@@ -253,6 +253,17 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif ($route === 'public/rss' && $method === 'GET') {
     require 'controllers/BlogController.php';
     getPublicRssXml($pdo);
+} elseif (strpos($route, 'public/blogs') === 0 && $method === 'POST') {
+    require 'controllers/BlogController.php';
+    $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
+    $identifier = $parts[2] ?? '';
+    $sub = $parts[3] ?? '';
+    if ($identifier !== '' && $sub === 'view') {
+        recordPublicBlogView($pdo, $identifier);
+    } else {
+        http_response_code(404);
+        echo json_encode(["message" => "Blog public endpoint not found."]);
+    }
 } elseif (strpos($route, 'public/blogs') === 0 && $method === 'GET') {
     require 'controllers/BlogController.php';
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));
@@ -444,7 +455,7 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
         elseif ($method === 'GET') getFees($pdo, $id);
         elseif ($method === 'POST') createFee($pdo, $body, $user);
         elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
-        elseif ($method === 'DELETE') deleteFee($pdo, $id);
+        elseif ($method === 'DELETE') deleteFee($pdo, $id, $user, is_array($body) ? $body : []);
     }
 } elseif (strpos($route, 'installments') === 0) {
     require 'controllers/FeeController.php';
@@ -468,7 +479,8 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     $parts = explode('/', $route);
     $id = isset($parts[1]) ? $parts[1] : null;
     
-    if ($method === 'GET') getReceipt($pdo, $id);
+    if ($id === 'audit' && $method === 'GET') getReceiptSequenceAudit($pdo);
+    elseif ($method === 'GET') getReceipt($pdo, $id);
     elseif ($method === 'POST') issueReceipt($pdo, $body);
 
 } elseif (strpos($route, 'expenses') === 0) {
@@ -718,13 +730,14 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
     $parts = explode("/", $route);
     $id = isset($parts[1]) ? $parts[1] : null;
     if ($method === "GET" && $id === "roster") getStudentAttendanceRoster($pdo);
+    elseif ($method === "GET" && $id === "unmarked-batches") getUnmarkedBatchesToday($pdo, $user);
     elseif ($method === "GET" && $id === "absent-alerts") getConsecutiveAbsentAlerts($pdo);
     elseif ($method === "POST" && $id === "send-absent-alert") sendAbsentAlertNotification($pdo, is_array($body) ? $body : []);
     elseif ($method === "GET" && $id === "history") getStudentAttendanceHistory($pdo);
     elseif ($method === "GET" && $id === "summary") getStudentAttendanceSummary($pdo);
     elseif ($method === "GET") getStudentAttendance($pdo);
     elseif ($method === "POST") recordStudentAttendance($pdo, $body, $user);
-    elseif ($method === "PUT" || $method === "PATCH") updateStudentAttendance($pdo, $id, $body);
+    elseif ($method === "PUT" || $method === "PATCH") updateStudentAttendance($pdo, $id, $body, $user);
 } elseif (strpos($route, "social-planner") === 0) {
     require "controllers/SocialPlannerController.php";
     $user = requireAuth($authSecret);

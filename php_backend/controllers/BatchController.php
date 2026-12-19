@@ -63,6 +63,18 @@ function ensureBatchesTable($pdo) {
         try {
             $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `students` TEXT DEFAULT NULL AFTER `student_count`;");
         } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `batch_level` VARCHAR(60) DEFAULT NULL AFTER `course_name`;");
+        } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0;");
+        } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `archived_at` DATETIME DEFAULT NULL;");
+        } catch (Exception $e) {}
+        try {
+            $pdo->exec("ALTER TABLE `institute_batches` ADD COLUMN `archived_by` VARCHAR(190) DEFAULT NULL;");
+        } catch (Exception $e) {}
 
         // Backfill missing batch_code for existing batches deterministically by id ASC
         try {
@@ -91,7 +103,7 @@ function getBatches($pdo) {
         $status = $_GET['status'] ?? null;
         $q = $_GET['q'] ?? null;
 
-        $conditions = [];
+        $conditions = ["COALESCE(b.is_deleted, 0) = 0"];
         $params = [];
 
         if (!empty($date)) {
@@ -237,6 +249,15 @@ function getBatches($pdo) {
             }
         } catch (Exception $e) {}
 
+        // Count attendance records per batch so the UI knows when a batch has history
+        $attendanceCountByBatch = [];
+        try {
+            $attCntStmt = $pdo->query("SELECT batch_id, COUNT(*) AS cnt FROM student_attendance WHERE batch_id IS NOT NULL GROUP BY batch_id");
+            while ($ar = $attCntStmt->fetch(PDO::FETCH_ASSOC)) {
+                $attendanceCountByBatch[(int)$ar['batch_id']] = (int)$ar['cnt'];
+            }
+        } catch (Exception $e) {}
+
         foreach ($batches as &$batch) {
             $bid = (string)$batch['id'];
             $dbRoster = $activeStudentsMap[$bid] ?? [];
@@ -275,6 +296,8 @@ function getBatches($pdo) {
             }
             $batch['active_student_count'] = $activeCount;
             $batch['student_count'] = $activeCount;
+            $batch['attendance_count'] = $attendanceCountByBatch[(int)$batch['id']] ?? 0;
+            $batch['empty_roster'] = strtolower(trim((string)($batch['status'] ?? ''))) === 'ongoing' && $activeCount === 0;
         }
         unset($batch);
 
@@ -363,8 +386,17 @@ function getBatchFilterOptions($pdo) {
             }
         } catch (Exception $e) {}
 
+        $canonicalCourses = [];
+        try {
+            $stmt = $pdo->query("SELECT DISTINCT name FROM courses WHERE is_active = 1 AND name IS NOT NULL AND TRIM(name) != '' ORDER BY name ASC");
+            while ($row = $stmt->fetchColumn()) {
+                if ($row) $canonicalCourses[] = trim($row);
+            }
+        } catch (Exception $e) {}
+
         echo json_encode([
             "courses" => $courses,
+            "canonicalCourses" => $canonicalCourses,
             "faculty" => $faculty
         ]);
     } catch (PDOException $e) {
@@ -385,9 +417,14 @@ function createBatch($pdo, $user, $body) {
 
         $batchTime = trim($body['batchTime'] ?? $body['batch_time'] ?? '');
         $courseName = trim($body['courseName'] ?? $body['course_name'] ?? '');
+        $batchLevel = trim($body['batchLevel'] ?? $body['batch_level'] ?? '');
         $batchName = trim($body['batchName'] ?? $body['batch_name'] ?? '');
         $topic = trim($body['topic'] ?? '');
         $status = trim($body['status'] ?? 'Upcoming');
+        $allowedStatuses = ['Upcoming', 'Ongoing', 'Completed', 'Draft', 'Inactive', 'Cancelled'];
+        if (!in_array($status, $allowedStatuses, true)) {
+            $status = 'Upcoming';
+        }
         $date = trim($body['date'] ?? date('Y-m-d'));
         $students = trim($body['students'] ?? '');
 
@@ -420,7 +457,8 @@ function createBatch($pdo, $user, $body) {
         }
 
         if (empty($batchName)) {
-            $batchName = $topic ?: "{$courseName} ({$batchTime})";
+            $parts = array_filter([$courseName, $batchLevel, $batchTime], function($v) { return trim((string)$v) !== ''; });
+            $batchName = $topic ?: implode(' · ', $parts);
         }
         if (empty($topic)) {
             $topic = $batchName;
@@ -429,9 +467,9 @@ function createBatch($pdo, $user, $body) {
         $batchCode = generateNextBatchCode($pdo);
         $stmt = $pdo->prepare("
             INSERT INTO institute_batches 
-                (batch_code, batch_name, batch_time, instructor_id, course_name, topic, student_count, students, status, `date`) 
+                (batch_code, batch_name, batch_time, instructor_id, course_name, batch_level, topic, student_count, students, status, `date`) 
             VALUES 
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
             $batchCode,
@@ -439,6 +477,7 @@ function createBatch($pdo, $user, $body) {
             $batchTime,
             $instructorId,
             $courseName,
+            $batchLevel !== '' ? $batchLevel : null,
             $topic,
             $studentCount,
             $students,
@@ -492,8 +531,15 @@ function updateBatch($pdo, $user, $id, $body) {
 
         $batchTime = trim($body['batchTime'] ?? $body['batch_time'] ?? $batch['batch_time']);
         $courseName = trim($body['courseName'] ?? $body['course_name'] ?? $batch['course_name']);
+        $batchLevel = array_key_exists('batchLevel', $body)
+            ? trim((string)$body['batchLevel'])
+            : (array_key_exists('batch_level', $body) ? trim((string)$body['batch_level']) : (string)($batch['batch_level'] ?? ''));
         $topic = array_key_exists('topic', $body) ? trim($body['topic']) : $batch['topic'];
         $status = trim($body['status'] ?? $batch['status']);
+        $allowedStatuses = ['Upcoming', 'Ongoing', 'Completed', 'Draft', 'Inactive', 'Cancelled'];
+        if (!in_array($status, $allowedStatuses, true)) {
+            $status = $batch['status'] ?: 'Upcoming';
+        }
         $date = trim($body['date'] ?? $batch['date'] ?? date('Y-m-d'));
         $students = array_key_exists('students', $body) ? trim($body['students']) : ($batch['students'] ?? '');
 
@@ -528,6 +574,7 @@ function updateBatch($pdo, $user, $id, $body) {
                 batch_time = ?, 
                 instructor_id = ?, 
                 course_name = ?, 
+                batch_level = ?,
                 topic = ?, 
                 student_count = ?, 
                 students = ?, 
@@ -541,6 +588,7 @@ function updateBatch($pdo, $user, $id, $body) {
             $batchTime, 
             $instructorId, 
             $courseName, 
+            $batchLevel !== '' ? $batchLevel : null,
             $topic, 
             $studentCount, 
             $students, 
@@ -583,12 +631,45 @@ function deleteBatch($pdo, $user, $id) {
             return;
         }
 
-// Authorized teachers and admin can delete all batches
+        $archivedBy = !empty($user['name']) ? $user['name'] : (!empty($user['fullName']) ? $user['fullName'] : (!empty($user['username']) ? $user['username'] : 'Admin'));
 
-        $stmt = $pdo->prepare("DELETE FROM institute_batches WHERE id = ?");
-        $stmt->execute([$id]);
+        // Never hard-delete batches (Golden Rule #4 & Phase 5 Task 4).
+        // If batch has linked attendance or enrollments, keep row visible under 'Inactive' so history stays intact.
+        $attCnt = 0;
+        $enrCnt = 0;
+        try {
+            $chkAtt = $pdo->prepare("SELECT COUNT(*) FROM student_attendance WHERE batch_id = ?");
+            $chkAtt->execute([$id]);
+            $attCnt = (int)$chkAtt->fetchColumn();
+        } catch (Exception $e) {}
+        try {
+            $chkEnr = $pdo->prepare("SELECT COUNT(*) FROM enrollments WHERE batch_id = ?");
+            $chkEnr->execute([$id]);
+            $enrCnt = (int)$chkEnr->fetchColumn();
+        } catch (Exception $e) {}
 
-        echo json_encode(["ok" => true, "message" => "Batch deleted successfully.", "deletedId" => $id]);
+        $hasHistory = ($attCnt > 0 || $enrCnt > 0);
+        if ($hasHistory) {
+            $stmt = $pdo->prepare("UPDATE institute_batches SET status = 'Inactive', archived_at = NOW(), archived_by = ?, updated_at = NOW() WHERE id = ?");
+            $stmt->execute([$archivedBy, $id]);
+            echo json_encode([
+                "ok" => true,
+                "archived" => true,
+                "hasHistory" => true,
+                "message" => "Batch moved to Inactive instead of deleting because it has linked history ({$attCnt} attendance row(s), {$enrCnt} enrollment(s)).",
+                "archivedId" => $id
+            ]);
+        } else {
+            $stmt = $pdo->prepare("UPDATE institute_batches SET status = 'Inactive', is_deleted = 1, archived_at = NOW(), archived_by = ?, updated_at = NOW() WHERE id = ?");
+            $stmt->execute([$archivedBy, $id]);
+            echo json_encode([
+                "ok" => true,
+                "archived" => true,
+                "hasHistory" => false,
+                "message" => "Batch soft-archived (moved to Inactive) and preserved in database.",
+                "archivedId" => $id
+            ]);
+        }
     } catch (PDOException $e) {
         http_response_code(500);
         echo json_encode(["message" => "Database error: " . $e->getMessage()]);

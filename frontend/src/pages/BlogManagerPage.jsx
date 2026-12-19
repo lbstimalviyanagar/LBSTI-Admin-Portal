@@ -3,6 +3,8 @@ import api from '../services/api';
 import Icon from '../components/Icons';
 import ConfirmDialog from '../components/ConfirmDialog';
 import Modal from '../components/Modal';
+import { TableSkeleton } from '../components/PageSkeleton';
+import { formatDisplayDate } from '../utils/constants';
 
 const BLOG_CATEGORIES = [
   'Career Guide',
@@ -161,15 +163,7 @@ function slugifyTitle(text) {
 }
 
 function formatDateTime(value) {
-  if (!value) return '—';
-  const normalized = String(value).trim().replace(' ', 'T');
-  const dt = new Date(normalized);
-  if (Number.isNaN(dt.getTime())) return String(value);
-  return dt.toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric'
-  });
+  return formatDisplayDate(value, '—');
 }
 
 function toDateTimeLocalInput(value) {
@@ -278,7 +272,9 @@ export default function BlogManagerPage({ user, onToast, quickAction = null, onC
     if (posts.length === 0 && counts.total === 0) return counts;
     const published = posts.filter((p) => p.status === 'Published').length;
     const draft = posts.filter((p) => p.status !== 'Published').length;
-    return { total: posts.length, published, draft };
+    const totalViews = posts.reduce((s, p) => s + Number(p.view_count || 0), 0);
+    const totalLeads = posts.reduce((s, p) => s + Number(p.leads_count || 0), 0);
+    return { total: posts.length, published, draft, totalViews, totalLeads };
   }, [posts, counts]);
 
   const filteredPosts = useMemo(() => {
@@ -805,6 +801,24 @@ export default function BlogManagerPage({ user, onToast, quickAction = null, onC
           </div>
           <span className="ck-ico" style={{ background: '#fffbeb', color: '#d97706' }}><Icon name="edit" size={16} /></span>
         </button>
+
+        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+          <div className="ck-meta">
+            <div className="ck-label">Total Views</div>
+            <div className="ck-val" style={{ color: '#1d4ed8' }}>{loading ? '—' : Number(computedCounts.totalViews || 0).toLocaleString('en-IN')}</div>
+            <div className="ck-sub">Public article reads</div>
+          </div>
+          <span className="ck-ico" style={{ background: '#eff6ff', color: '#1d4ed8' }}><Icon name="eye" size={16} /></span>
+        </div>
+
+        <div className="compact-kpi-chip" style={{ cursor: 'default' }}>
+          <div className="ck-meta">
+            <div className="ck-label">Blog Leads</div>
+            <div className="ck-val" style={{ color: '#0f766e' }}>{loading ? '—' : Number(computedCounts.totalLeads || 0).toLocaleString('en-IN')}</div>
+            <div className="ck-sub">Attributed enquiries</div>
+          </div>
+          <span className="ck-ico" style={{ background: '#f0fdfa', color: '#0f766e' }}><Icon name="users" size={16} /></span>
+        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -864,10 +878,7 @@ export default function BlogManagerPage({ user, onToast, quickAction = null, onC
       {/* Articles Table */}
       <div className="card section" style={{ margin: 0, padding: 0, overflow: 'hidden' }}>
         {loading ? (
-          <div style={{ padding: '3.5rem', textAlign: 'center', color: '#64748b' }}>
-            <div className="spinner" style={{ margin: '0 auto 0.65rem' }} />
-            <span>Loading blog articles...</span>
-          </div>
+          <TableSkeleton rows={6} cols={6} />
         ) : loadError ? (
           <div role="alert" style={{ padding: '2.5rem', textAlign: 'center', color: '#b91c1c' }}>
             <p style={{ marginBottom: '0.75rem' }}>{loadError}</p>
@@ -916,6 +927,7 @@ export default function BlogManagerPage({ user, onToast, quickAction = null, onC
                   <th style={{ padding: '0.85rem 1rem' }}>Category</th>
                   <th style={{ padding: '0.85rem 1rem' }}>Author</th>
                   <th style={{ padding: '0.85rem 1rem' }}>Status</th>
+                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Views / Leads</th>
                   <th style={{ padding: '0.85rem 1rem' }}>Updated</th>
                   <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
                 </tr>
@@ -1039,6 +1051,11 @@ export default function BlogManagerPage({ user, onToast, quickAction = null, onC
                             Go live: {formatDateTime(post.published_at)}
                           </div>
                         )}
+                      </td>
+
+                      <td data-label="Views / Leads" style={{ padding: '0.9rem 1rem', fontSize: '0.84rem', color: '#334155', whiteSpace: 'nowrap', textAlign: 'right', verticalAlign: 'middle' }}>
+                        <b>{Number(post.view_count || 0).toLocaleString('en-IN')}</b> views
+                        <div style={{ fontSize: '0.73rem', color: '#0f766e' }}>{Number(post.leads_count || 0)} lead{Number(post.leads_count || 0) === 1 ? '' : 's'}</div>
                       </td>
 
                       <td data-label="Updated" style={{ padding: '0.9rem 1rem', fontSize: '0.84rem', color: '#475569', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>

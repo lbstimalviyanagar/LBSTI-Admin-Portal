@@ -35,6 +35,7 @@ export default function StudentMergeModal({
   const [error, setError] = useState('');
   const [groups, setGroups] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [matchFilter, setMatchFilter] = useState('all'); // 'all' | 'same_name_phone' | 'same_phone' | 'same_name'
   const [primaryId, setPrimaryId] = useState('');
   const [duplicateId, setDuplicateId] = useState('');
   const [candidateSearch, setCandidateSearch] = useState('');
@@ -107,9 +108,11 @@ export default function StudentMergeModal({
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return groups;
     return groups.filter(g => {
+      if (matchFilter !== 'all' && (g.matchReason || 'same_name') !== matchFilter) return false;
+      if (!q) return true;
       if (String(g.displayName || '').toLowerCase().includes(q)) return true;
+      if (String(g.matchLabel || '').toLowerCase().includes(q)) return true;
       return (g.records || []).some(r =>
         String(r.studentId || '').toLowerCase().includes(q) ||
         String(r.phone || '').toLowerCase().includes(q) ||
@@ -117,7 +120,7 @@ export default function StudentMergeModal({
         String(r.guardianName || '').toLowerCase().includes(q)
       );
     });
-  }, [groups, searchQuery]);
+  }, [groups, searchQuery, matchFilter]);
 
   const searchableCandidates = useMemo(() => {
     const q = candidateSearch.trim().toLowerCase();
@@ -264,12 +267,36 @@ export default function StudentMergeModal({
             </div>
           )}
 
+          <div style={{ padding: '8px 12px', borderRadius: '8px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e3a8a', fontSize: '0.8rem' }}>
+            Manual approval required per pair — no student records are ever merged automatically. Both enrollment and payment histories are preserved.
+          </div>
+
+          {/* Match reason filter chips */}
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {[
+              { key: 'all', label: `All (${groups.length})` },
+              { key: 'same_name_phone', label: `Name + Phone (${groups.filter(g => g.matchReason === 'same_name_phone').length})` },
+              { key: 'same_phone', label: `Same Phone (${groups.filter(g => g.matchReason === 'same_phone').length})` },
+              { key: 'same_name', label: `Same Name (${groups.filter(g => (g.matchReason || 'same_name') === 'same_name').length})` }
+            ].map(chip => (
+              <button
+                key={chip.key}
+                type="button"
+                className={`btn sm ${matchFilter === chip.key ? 'primary' : ''}`}
+                style={{ fontSize: '0.76rem', padding: '3px 10px' }}
+                onClick={() => setMatchFilter(chip.key)}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
           {/* Duplicate Groups List */}
           {!loading && filteredGroups.length > 0 && (
             <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', maxHeight: '190px', overflowY: 'auto', background: '#fff' }}>
               {filteredGroups.map((g) => (
                 <div
-                  key={g.normalizedName}
+                  key={g.groupKey || g.normalizedName}
                   style={{
                     padding: '10px 14px',
                     borderBottom: '1px solid #f1f5f9',
@@ -282,7 +309,19 @@ export default function StudentMergeModal({
                 >
                   <div>
                     <strong style={{ color: '#0f172a' }}>{g.displayName}</strong>{' '}
-                    <span className="pill" style={{ background: '#fef3c7', color: '#92400e', fontSize: '0.73rem', fontWeight: 700 }}>
+                    <span
+                      className="pill"
+                      style={{
+                        background: g.matchReason === 'same_name_phone' ? '#fee2e2' : g.matchReason === 'same_phone' ? '#ffedd5' : '#fef3c7',
+                        color: g.matchReason === 'same_name_phone' ? '#b91c1c' : g.matchReason === 'same_phone' ? '#c2410c' : '#92400e',
+                        fontSize: '0.72rem',
+                        fontWeight: 700,
+                        marginRight: '4px'
+                      }}
+                    >
+                      {g.matchLabel || 'Same Name'}
+                    </span>
+                    <span className="pill" style={{ background: '#f1f5f9', color: '#475569', fontSize: '0.72rem', fontWeight: 700 }}>
                       {g.count} records
                     </span>
                     <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px' }}>

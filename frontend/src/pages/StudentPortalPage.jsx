@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from '../components/Icons';
 import api from '../services/api';
+import { formatDisplayDate, formatDisplayTime12h } from '../utils/constants';
 
-const formatDate = (value) => {
-  if (!value) return '—';
-  const parsed = new Date(`${String(value).slice(0, 10)}T12:00:00`);
-  return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleDateString();
-};
+const formatDate = (value) => formatDisplayDate(value, '—');
 
 const formatMoney = (value) => new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -60,7 +57,7 @@ export default function StudentPortalPage() {
           <p>View your profile, course enrollments, attendance, and recorded payments.</p>
         </div>
         <div className="student-portal-refresh">
-          {lastUpdated && <small>Updated {lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</small>}
+          {lastUpdated && <small>Updated {formatDisplayTime12h(lastUpdated)}</small>}
           <button type="button" className="btn" onClick={loadPortal} disabled={loading}>
             <span className={`ic ${loading ? 'spin' : ''}`}><Icon name="refresh" size={16} /></span>
             Refresh

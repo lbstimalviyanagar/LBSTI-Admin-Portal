@@ -26,6 +26,10 @@ function ensureSocialPlannerTable($pdo) {
             KEY `idx_status` (`status`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 
+        $cols = $pdo->query("SHOW COLUMNS FROM `social_media_planner`")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('cta', $cols, true)) {
+            $pdo->exec("ALTER TABLE `social_media_planner` ADD COLUMN `cta` VARCHAR(255) DEFAULT NULL AFTER `hashtags`");
+        }
     } catch (Exception $e) {}
 }
 
@@ -83,7 +87,18 @@ function getSocialPosts($pdo) {
 function createSocialPost($pdo, $body, $user = null) {
     ensureSocialPlannerTable($pdo);
     $title = trim($body['title'] ?? '');
-    $date = trim($body['scheduled_date'] ?? $body['scheduledDate'] ?? date('Y-m-d'));
+    $rawScheduledAt = trim($body['scheduled_at'] ?? $body['scheduledAt'] ?? '');
+    $date = trim($body['scheduled_date'] ?? $body['scheduledDate'] ?? '');
+    $time = trim($body['scheduled_time'] ?? $body['scheduledTime'] ?? '');
+    if ($rawScheduledAt !== '' && ($date === '' || $time === '')) {
+        $ts = strtotime(str_replace('T', ' ', $rawScheduledAt));
+        if ($ts !== false) {
+            if ($date === '') $date = date('Y-m-d', $ts);
+            if ($time === '') $time = date('g:i A', $ts);
+        }
+    }
+    if ($date === '') $date = date('Y-m-d');
+    if ($time === '') $time = '10:00 AM';
 
     if (!$title) {
         http_response_code(400);
@@ -93,10 +108,12 @@ function createSocialPost($pdo, $body, $user = null) {
 
     $platform = trim($body['platform'] ?? 'Instagram');
     $contentType = trim($body['content_type'] ?? $body['contentType'] ?? 'Post');
-    $time = trim($body['scheduled_time'] ?? $body['scheduledTime'] ?? '10:00 AM');
-    $status = trim($body['status'] ?? 'Draft');
-    $caption = trim($body['caption_text'] ?? $body['captionText'] ?? '');
+    $status = trim($body['status'] ?? 'Idea');
+    $allowedStatuses = ['Idea', 'Draft', 'Scheduled', 'Published', 'Archived'];
+    if (!in_array($status, $allowedStatuses, true)) $status = 'Draft';
+    $caption = trim($body['caption_text'] ?? $body['captionText'] ?? $body['caption'] ?? '');
     $hashtags = trim($body['hashtags'] ?? '');
+    $cta = trim($body['cta'] ?? '');
     $mediaUrl = trim($body['media_url'] ?? $body['mediaUrl'] ?? '');
     $assignedTo = trim($body['assigned_to'] ?? $body['assignedTo'] ?? '');
     $notes = trim($body['notes'] ?? '');
@@ -104,9 +121,9 @@ function createSocialPost($pdo, $body, $user = null) {
 
     try {
         $stmt = $pdo->prepare("INSERT INTO social_media_planner 
-            (title, platform, content_type, scheduled_date, scheduled_time, status, caption_text, hashtags, media_url, assigned_to, notes, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->execute([$title, $platform, $contentType, $date, $time, $status, $caption, $hashtags, $mediaUrl, $assignedTo, $notes, $createdBy]);
+            (title, platform, content_type, scheduled_date, scheduled_time, status, caption_text, hashtags, cta, media_url, assigned_to, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->execute([$title, $platform, $contentType, $date, $time, $status, $caption, $hashtags, $cta !== '' ? $cta : null, $mediaUrl, $assignedTo, $notes, $createdBy]);
         $id = $pdo->lastInsertId();
 
         $fetchStmt = $pdo->prepare("SELECT * FROM social_media_planner WHERE id = ?");
@@ -150,17 +167,38 @@ function updateSocialPost($pdo, $id, $body) {
         $fields[] = "scheduled_time = ?";
         $params[] = trim($body['scheduled_time'] ?? $body['scheduledTime']);
     }
-    if (isset($body['status'])) {
-        $fields[] = "status = ?";
-        $params[] = trim($body['status']);
+    if (isset($body['scheduled_at']) || isset($body['scheduledAt'])) {
+        $ts = strtotime(str_replace('T', ' ', trim($body['scheduled_at'] ?? $body['scheduledAt'])));
+        if ($ts !== false) {
+            if (!isset($body['scheduled_date']) && !isset($body['scheduledDate'])) {
+                $fields[] = "scheduled_date = ?";
+                $params[] = date('Y-m-d', $ts);
+            }
+            if (!isset($body['scheduled_time']) && !isset($body['scheduledTime'])) {
+                $fields[] = "scheduled_time = ?";
+                $params[] = date('g:i A', $ts);
+            }
+        }
     }
-    if (isset($body['caption_text']) || isset($body['captionText'])) {
+    if (isset($body['status'])) {
+        $st = trim($body['status']);
+        if (in_array($st, ['Idea', 'Draft', 'Scheduled', 'Published', 'Archived'], true)) {
+            $fields[] = "status = ?";
+            $params[] = $st;
+        }
+    }
+    if (isset($body['caption_text']) || isset($body['captionText']) || isset($body['caption'])) {
         $fields[] = "caption_text = ?";
-        $params[] = trim($body['caption_text'] ?? $body['captionText']);
+        $params[] = trim($body['caption_text'] ?? $body['captionText'] ?? $body['caption']);
     }
     if (isset($body['hashtags'])) {
         $fields[] = "hashtags = ?";
         $params[] = trim($body['hashtags']);
+    }
+    if (isset($body['cta'])) {
+        $ctaVal = trim($body['cta']);
+        $fields[] = "cta = ?";
+        $params[] = $ctaVal !== '' ? $ctaVal : null;
     }
     if (isset($body['media_url']) || isset($body['mediaUrl'])) {
         $fields[] = "media_url = ?";

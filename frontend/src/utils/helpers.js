@@ -281,14 +281,14 @@ export const parseDate = (v) => {
 
 export const fmtDate = (v) => {
   const d = parseDate(v);
-  return d ? `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}` : "Not set";
+  if (!d) return "Not set";
+  return `${String(d.getDate()).padStart(2, "0")} ${MON[d.getMonth()]} ${d.getFullYear()}`;
 };
 
 export const fmtDay = (v) => {
   const d = parseDate(v);
   if (!d) return "Not set";
-  const curYear = new Date().getFullYear();
-  return `${d.getDate()} ${MON[d.getMonth()]}${d.getFullYear() === curYear ? "" : ` ${d.getFullYear()}`}`;
+  return `${String(d.getDate()).padStart(2, "0")} ${MON[d.getMonth()]} ${d.getFullYear()}`;
 };
 
 export const fmtShort = (value) => {
@@ -303,7 +303,7 @@ export const fmtDateTime = (v) => {
   const m = String(d.getMinutes()).padStart(2, "0");
   const ampm = h < 12 ? "AM" : "PM";
   const displayHour = h % 12 || 12;
-  return `${d.getDate()} ${MON[d.getMonth()]} ${d.getFullYear()}, ${displayHour}:${m} ${ampm}`;
+  return `${String(d.getDate()).padStart(2, "0")} ${MON[d.getMonth()]} ${d.getFullYear()}, ${displayHour}:${m} ${ampm}`;
 };
 
 export const formatDeadline = (v) => {

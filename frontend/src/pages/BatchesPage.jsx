@@ -10,6 +10,12 @@ import {
   getBatchRosterTokensShared,
   computeFacultyUtilization
 } from '../utils/kpis';
+import {
+  BATCH_LEVELS,
+  composeBatchName,
+  isPlaceholderBatchName,
+  getBatchStatusMeta
+} from '../utils/batchNaming';
 
 /**
  * Parses any time slot string into minutes from midnight (0 - 1439).
@@ -143,6 +149,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     batchTime: '',
     instructorId: '',
     courseName: '',
+    batchLevel: 'Foundation',
+    customBatchName: false,
     topic: '',
     studentCount: 0,
     students: '',
@@ -320,6 +328,15 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   }, [batches, users, filterOptions]);
 
+  // Canonical Course Master options for Create/Edit naming consistency
+  const canonicalCourseOptions = useMemo(() => {
+    const canon = Array.isArray(filterOptions?.canonicalCourses)
+      ? filterOptions.canonicalCourses.filter(c => c && typeof c === 'string' && c.trim()).map(c => c.trim())
+      : [];
+    if (canon.length > 0) return Array.from(new Set(canon)).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    return courseOptions;
+  }, [filterOptions, courseOptions]);
+
   // Detect whether any search/filter is active
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
@@ -371,9 +388,12 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         }
       }
 
-      // 4. Status Filter
+      // 4. Status Filter (supports EmptyRoster special audit filter)
       if (statusFilter !== 'All') {
-        if ((batch.status || '').toLowerCase() !== statusFilter.toLowerCase()) {
+        if (statusFilter === 'EmptyRoster') {
+          const isOngoingEmpty = String(batch.status || '').trim().toLowerCase() === 'ongoing' && getBatchStudentCount(batch) === 0;
+          if (!isOngoingEmpty) return false;
+        } else if ((batch.status || '').toLowerCase() !== statusFilter.toLowerCase()) {
           return false;
         }
       }
@@ -442,11 +462,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
   const statusCounts = useMemo(() => batches.reduce((counts, batch) => {
     const status = String(batch.status || '').trim().toLowerCase();
-    if (status === 'ongoing') counts.ongoing += 1;
+    if (status === 'ongoing') {
+      counts.ongoing += 1;
+      if (getBatchStudentCount(batch) === 0) counts.emptyRoster += 1;
+    }
     if (status === 'upcoming') counts.upcoming += 1;
     if (status === 'completed') counts.completed += 1;
+    if (status === 'draft') counts.draft += 1;
+    if (status === 'inactive') counts.inactive += 1;
     return counts;
-  }, { ongoing: 0, upcoming: 0, completed: 0 }), [batches]);
+  }, { ongoing: 0, upcoming: 0, completed: 0, draft: 0, inactive: 0, emptyRoster: 0 }), [batches]);
 
   const teacherCards = useMemo(() => {
     return computeFacultyUtilization(filteredBatches, users)
@@ -512,11 +537,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
   const openNewBatch = (timeSlot = '') => {
     setEditingBatch(null);
     setIsViewOnly(false);
+    const defaultCourse = canonicalCourseOptions[0] || '';
+    const defaultTime = timeSlot || (timeSlots[0] || '09:00 AM - 10:00 AM');
+    const defaultLevel = 'Foundation';
     setFormData({
-      batchName: '',
-      batchTime: timeSlot || (timeSlots[0] || '09:00 AM - 10:00 AM'),
+      batchName: composeBatchName({ courseName: defaultCourse, batchLevel: defaultLevel, batchTime: defaultTime }),
+      batchTime: defaultTime,
       instructorId: isAdmin ? '' : (user?.id || ''),
-      courseName: courseOptions[0] || '',
+      courseName: defaultCourse,
+      batchLevel: defaultLevel,
+      customBatchName: false,
       topic: '',
       studentCount: 0,
       students: '',
@@ -566,6 +596,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       batchTime: batch.batch_time || '',
       instructorId: batch.instructor_id != null ? String(batch.instructor_id) : '',
       courseName: batch.course_name || '',
+      batchLevel: batch.batch_level || '',
+      customBatchName: true,
       topic: batch.topic || '',
       studentCount: batch.student_count != null ? batch.student_count : 0,
       students: batch.students || '',
@@ -591,6 +623,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
       batchTime: batch.batch_time || '',
       instructorId: batch.instructor_id != null ? String(batch.instructor_id) : '',
       courseName: batch.course_name || '',
+      batchLevel: batch.batch_level || '',
+      customBatchName: Boolean(batch.batch_name),
       topic: batch.topic || '',
       studentCount: batch.student_count != null ? batch.student_count : 0,
       students: batch.students || '',
@@ -622,11 +656,20 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
     setSavingBatch(true);
     try {
+      const composed = composeBatchName({
+        courseName: formData.courseName,
+        batchLevel: formData.batchLevel,
+        batchTime: formData.batchTime
+      });
+      const resolvedBatchName = formData.customBatchName && formData.batchName.trim()
+        ? formData.batchName.trim()
+        : (composed || formData.batchName.trim() || formData.topic.trim() || `${formData.courseName} (${formData.batchTime})`);
       const payload = {
-        batchName: formData.batchName.trim() || formData.topic.trim() || `${formData.courseName} (${formData.batchTime})`,
+        batchName: resolvedBatchName,
         batchTime: formData.batchTime.trim(),
         courseName: formData.courseName.trim(),
-        topic: formData.topic.trim() || formData.batchName.trim(),
+        batchLevel: (formData.batchLevel || '').trim(),
+        topic: formData.topic.trim() || resolvedBatchName,
         instructorId: formData.instructorId ? Number(formData.instructorId) : null,
         studentCount: getBatchStudentCount({ students: formData.students, student_count: formData.studentCount }),
         students: formData.students.trim(),
@@ -660,12 +703,12 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
     if (!batchToDelete) return;
     setDeletingBatch(true);
     try {
-      await api.deleteBatch(batchToDelete.id);
-      onToast('Batch deleted permanently.');
+      const res = await api.deleteBatch(batchToDelete.id);
+      onToast(res?.message || 'Batch moved to Inactive (history preserved).');
       setBatchToDelete(null);
       await loadBatches();
     } catch (err) {
-      onToast(err.message || 'Failed to delete batch.', true);
+      onToast(err.message || 'Failed to archive batch.', true);
     } finally {
       setDeletingBatch(false);
     }
@@ -786,7 +829,12 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         {[
           { status: 'Ongoing', label: 'Ongoing Batches', count: statusCounts.ongoing, color: '#15803d', bg: '#f0fdf4', border: '#bbf7d0' },
           { status: 'Upcoming', label: 'Upcoming Batches', count: statusCounts.upcoming, color: '#a16207', bg: '#fffbeb', border: '#fde68a' },
-          { status: 'Completed', label: 'Completed Batches', count: statusCounts.completed, color: '#475569', bg: '#f8fafc', border: '#cbd5e1' }
+          { status: 'Completed', label: 'Completed Batches', count: statusCounts.completed, color: '#475569', bg: '#f8fafc', border: '#cbd5e1' },
+          { status: 'Draft', label: 'Draft / Placeholder', count: statusCounts.draft, color: '#6b21a8', bg: '#faf5ff', border: '#d8b4fe' },
+          { status: 'Inactive', label: 'Inactive / Archived', count: statusCounts.inactive, color: '#64748b', bg: '#f1f5f9', border: '#cbd5e1' },
+          ...(statusCounts.emptyRoster > 0
+            ? [{ status: 'EmptyRoster', label: 'Empty Roster (Ongoing)', count: statusCounts.emptyRoster, color: '#b91c1c', bg: '#fef2f2', border: '#fecaca' }]
+            : [])
         ].map(card => {
           const isSelected = statusFilter === card.status;
           return (
@@ -1055,6 +1103,9 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                   <option value="Ongoing">Ongoing</option>
                   <option value="Upcoming">Upcoming</option>
                   <option value="Completed">Completed</option>
+                  <option value="Draft">Draft</option>
+                  <option value="Inactive">Inactive</option>
+                  <option value="EmptyRoster">Empty Roster (Ongoing)</option>
                 </select>
               </div>
               {!isCustomView && viewMode === 'routine' && (
@@ -1114,8 +1165,11 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 {sortedBatches.slice(startIndex, startIndex + pageSize).map((b) => {
                   const canEdit = canEditBatch(b);
                   const canDelete = canDeleteBatch(b);
-                  const statusColor = b.status === 'Ongoing' ? '#16a34a' : b.status === 'Completed' ? '#64748b' : '#ca8a04';
-                  const statusBg = b.status === 'Ongoing' ? '#dcfce7' : b.status === 'Completed' ? '#f1f5f9' : '#fef9c3';
+                  const statusMeta = getBatchStatusMeta(b.status);
+                  const statusColor = statusMeta.color;
+                  const statusBg = statusMeta.bg;
+                  const isEmptyOngoing = String(b.status || '').trim().toLowerCase() === 'ongoing' && getBatchStudentCount(b) === 0;
+                  const isPlaceholder = isPlaceholderBatchName(b.batch_name || b.topic || '') && !['draft', 'inactive', 'completed'].includes(String(b.status || '').trim().toLowerCase());
 
                   return (
                     <div
@@ -1212,6 +1266,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                           </div>
                           <div>
                             <b>Enrolled Students:</b> {b.student_count || 0} students
+                            {isEmptyOngoing && (
+                              <span style={{ marginLeft: '6px', background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: '999px', padding: '1px 7px', fontSize: '0.71rem', fontWeight: 700 }}>
+                                Empty Roster
+                              </span>
+                            )}
+                            {isPlaceholder && (
+                              <span style={{ marginLeft: '6px', background: '#faf5ff', color: '#6b21a8', border: '1px solid #d8b4fe', borderRadius: '999px', padding: '1px 7px', fontSize: '0.71rem', fontWeight: 700 }}>
+                                Draft Candidate
+                              </span>
+                            )}
                           </div>
                           {b.students && (
                             <div style={{ color: 'var(--muted)', fontSize: '0.78rem' }}>
@@ -1442,26 +1506,29 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                                 </button>
                               </td>
                               <td data-label="Status" style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                                <span style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '6px',
-                                  padding: '3px 10px',
-                                  borderRadius: '12px',
-                                  fontSize: '0.8rem',
-                                  fontWeight: '700',
-                                  background: batch.status === 'Completed' ? '#f1f5f9' : batch.status === 'Ongoing' ? '#dcfce7' : '#fef9c3',
-                                  color: batch.status === 'Completed' ? '#475569' : batch.status === 'Ongoing' ? '#15803d' : '#854d0e',
-                                  border: `1px solid ${batch.status === 'Completed' ? '#e2e8f0' : batch.status === 'Ongoing' ? '#bbf7d0' : '#fef08a'}`
-                                }}>
-                                  <span style={{
-                                    width: '6px',
-                                    height: '6px',
-                                    borderRadius: '50%',
-                                    background: batch.status === 'Completed' ? '#64748b' : batch.status === 'Ongoing' ? '#16a34a' : '#ca8a04'
-                                  }} />
-                                  {batch.status}
-                                </span>
+                                {(() => {
+                                  const sm = getBatchStatusMeta(batch.status);
+                                  const isEmpty = String(batch.status || '').trim().toLowerCase() === 'ongoing' && getBatchStudentCount(batch) === 0;
+                                  const isPl = isPlaceholderBatchName(batch.batch_name || batch.topic || '') && !['draft', 'inactive', 'completed'].includes(String(batch.status || '').trim().toLowerCase());
+                                  return (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 10px', borderRadius: '12px', fontSize: '0.8rem', fontWeight: '700', background: sm.bg, color: sm.color, border: `1px solid ${sm.border}` }}>
+                                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: sm.dot }} />
+                                        {sm.label}
+                                      </span>
+                                      {isEmpty && (
+                                        <span style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                          Empty Roster
+                                        </span>
+                                      )}
+                                      {isPl && (
+                                        <span style={{ background: '#faf5ff', color: '#6b21a8', border: '1px solid #d8b4fe', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                          Draft Candidate
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               </td>
                               <td data-label="Actions" data-card-actions style={{ verticalAlign: 'middle', padding: '12px 14px', textAlign: 'center' }}>
                                 <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
@@ -1653,26 +1720,29 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                               <span style={{ fontWeight: '600', color: '#1e293b' }}>{batch.student_count || 0}</span>
                             </td>
                             <td data-label="Status" style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                              <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                padding: '3px 10px',
-                                borderRadius: '12px',
-                                fontSize: '0.8rem',
-                                fontWeight: '700',
-                                background: batch.status === 'Completed' ? '#f1f5f9' : batch.status === 'Ongoing' ? '#dcfce7' : '#fef9c3',
-                                color: batch.status === 'Completed' ? '#475569' : batch.status === 'Ongoing' ? '#15803d' : '#854d0e',
-                                border: `1px solid ${batch.status === 'Completed' ? '#e2e8f0' : batch.status === 'Ongoing' ? '#bbf7d0' : '#fef08a'}`
-                              }}>
-                                <span style={{
-                                  width: '6px',
-                                  height: '6px',
-                                  borderRadius: '50%',
-                                  background: batch.status === 'Completed' ? '#64748b' : batch.status === 'Ongoing' ? '#16a34a' : '#ca8a04'
-                                }} />
-                                {batch.status}
-                              </span>
+                              {(() => {
+                                const sm = getBatchStatusMeta(batch.status);
+                                const isEmpty = String(batch.status || '').trim().toLowerCase() === 'ongoing' && getBatchStudentCount(batch) === 0;
+                                const isPl = isPlaceholderBatchName(batch.batch_name || batch.topic || '') && !['draft', 'inactive', 'completed'].includes(String(batch.status || '').trim().toLowerCase());
+                                return (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 10px', borderRadius: '12px', fontSize: '0.8rem', fontWeight: '700', background: sm.bg, color: sm.color, border: `1px solid ${sm.border}` }}>
+                                      <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: sm.dot }} />
+                                      {sm.label}
+                                    </span>
+                                    {isEmpty && (
+                                      <span style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                        Empty Roster
+                                      </span>
+                                    )}
+                                    {isPl && (
+                                      <span style={{ background: '#faf5ff', color: '#6b21a8', border: '1px solid #d8b4fe', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                        Draft Candidate
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td data-label="Actions" data-card-actions style={{ verticalAlign: 'middle', padding: '12px 14px', textAlign: 'center' }}>
                                 <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
@@ -1762,26 +1832,29 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                             <span style={{ fontWeight: '600', color: '#1e293b' }}>{batch.student_count || 0}</span>
                           </td>
                           <td data-label="Status" style={{ verticalAlign: 'middle', padding: '12px 14px' }}>
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '6px',
-                              padding: '3px 10px',
-                              borderRadius: '12px',
-                              fontSize: '0.8rem',
-                              fontWeight: '700',
-                              background: batch.status === 'Completed' ? '#f1f5f9' : batch.status === 'Ongoing' ? '#dcfce7' : '#fef9c3',
-                              color: batch.status === 'Completed' ? '#475569' : batch.status === 'Ongoing' ? '#15803d' : '#854d0e',
-                              border: `1px solid ${batch.status === 'Completed' ? '#e2e8f0' : batch.status === 'Ongoing' ? '#bbf7d0' : '#fef08a'}`
-                            }}>
-                              <span style={{
-                                width: '6px',
-                                height: '6px',
-                                borderRadius: '50%',
-                                background: batch.status === 'Completed' ? '#64748b' : batch.status === 'Ongoing' ? '#16a34a' : '#ca8a04'
-                              }} />
-                              {batch.status}
-                            </span>
+                            {(() => {
+                              const sm = getBatchStatusMeta(batch.status);
+                              const isEmpty = String(batch.status || '').trim().toLowerCase() === 'ongoing' && getBatchStudentCount(batch) === 0;
+                              const isPl = isPlaceholderBatchName(batch.batch_name || batch.topic || '') && !['draft', 'inactive', 'completed'].includes(String(batch.status || '').trim().toLowerCase());
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 10px', borderRadius: '12px', fontSize: '0.8rem', fontWeight: '700', background: sm.bg, color: sm.color, border: `1px solid ${sm.border}` }}>
+                                    <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: sm.dot }} />
+                                    {sm.label}
+                                  </span>
+                                  {isEmpty && (
+                                    <span style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                      Empty Roster
+                                    </span>
+                                  )}
+                                  {isPl && (
+                                    <span style={{ background: '#faf5ff', color: '#6b21a8', border: '1px solid #d8b4fe', borderRadius: '999px', padding: '1px 7px', fontSize: '0.7rem', fontWeight: 700 }}>
+                                      Draft Candidate
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td data-label="Actions" data-card-actions style={{ verticalAlign: 'middle', padding: '12px 14px', textAlign: 'center' }}>
                                 <div style={{ display: 'inline-flex', gap: '6px', alignItems: 'center', justifyContent: 'center' }}>
@@ -1829,8 +1902,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
         <div className="pager" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <span>
             {totalCount > 0
-              ? `Showing ${startIndex + 1}–${Math.min(startIndex + pageSize, totalCount)} of ${totalCount}${hasActiveFilters ? ` (filtered from ${batches.length} total)` : ''}`
-              : '0 results'}
+              ? `Showing ${startIndex + 1}–${Math.min(startIndex + pageSize, totalCount)} of ${totalCount} ${isCustomView ? 'batches' : 'slots'}${hasActiveFilters ? ` (filtered from ${batches.length} total)` : ''}`
+              : 'Showing 0 of 0 batches'}
           </span>
           <div className="btns">
             <span className="rows">
@@ -1913,45 +1986,64 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
             <div className="modal-body">
                 <form onSubmit={handleSubmit} style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {/* Batch Name */}
-                  <div className="fld">
-                    <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
-                      Batch Name *
-                    </label>
-                    <input
-                      required
-                      disabled={isReadOnly}
-                      className="input"
-                      value={formData.batchName}
-                      onChange={e => setFormData({ ...formData, batchName: e.target.value })}
-                      placeholder="e.g. Morning Advance Excel Batch A"
-                      style={{ width: '100%' }}
-                    />
-                  </div>
-
-                  {/* Course & Timing Grid */}
+                  {/* Structured Batch Naming: Course (Master) + Level + Timing */}
                   <div className="responsive-two-col">
                     <div className="fld">
                       <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
-                        Course Name *
+                        Course (from Master) *
                       </label>
-                      <input
+                      <select
                         required
                         disabled={isReadOnly}
-                        className="input"
-                        list="batchCourseOptions"
+                        className="select"
                         value={formData.courseName}
-                        onChange={e => setFormData({ ...formData, courseName: e.target.value })}
-                        placeholder="Select or enter course"
+                        onChange={e => {
+                          const courseName = e.target.value;
+                          const nextName = formData.customBatchName
+                            ? formData.batchName
+                            : composeBatchName({ courseName, batchLevel: formData.batchLevel, batchTime: formData.batchTime });
+                          setFormData({ ...formData, courseName, batchName: nextName });
+                        }}
                         style={{ width: '100%' }}
-                      />
-                      <datalist id="batchCourseOptions">
-                        {courseOptions.map(c => (
-                          <option key={c} value={c} />
+                      >
+                        <option value="">-- Select Course --</option>
+                        {formData.courseName && !canonicalCourseOptions.includes(formData.courseName) && (
+                          <option value={formData.courseName}>{formData.courseName} (legacy)</option>
+                        )}
+                        {canonicalCourseOptions.map(c => (
+                          <option key={c} value={c}>{c}</option>
                         ))}
-                      </datalist>
+                      </select>
                     </div>
 
+                    <div className="fld">
+                      <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
+                        Batch Level *
+                      </label>
+                      <select
+                        required={!formData.customBatchName}
+                        disabled={isReadOnly}
+                        className="select"
+                        value={formData.batchLevel || ''}
+                        onChange={e => {
+                          const batchLevel = e.target.value;
+                          const nextName = formData.customBatchName
+                            ? formData.batchName
+                            : composeBatchName({ courseName: formData.courseName, batchLevel, batchTime: formData.batchTime });
+                          setFormData({ ...formData, batchLevel, batchName: nextName });
+                        }}
+                        style={{ width: '100%' }}
+                      >
+                        <option value="">-- Select Level --</option>
+                        {BATCH_LEVELS.map(lv => (
+                          <option key={lv} value={lv}>{lv}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Timing Slot & Auto-Composed Batch Name */}
+                  <div className="responsive-two-col">
                     <div className="fld">
                       <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
                         Timing / Time Slot *
@@ -1963,7 +2055,11 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         value={timeSlots.includes(formData.batchTime) ? formData.batchTime : (formData.batchTime ? 'Other' : '')}
                         onChange={e => {
                           const val = e.target.value;
-                          setFormData({ ...formData, batchTime: val === 'Other' ? (formData.batchTime || '07:00 AM - 08:00 AM') : val });
+                          const batchTime = val === 'Other' ? (formData.batchTime || '07:00 AM - 08:00 AM') : val;
+                          const nextName = formData.customBatchName
+                            ? formData.batchName
+                            : composeBatchName({ courseName: formData.courseName, batchLevel: formData.batchLevel, batchTime });
+                          setFormData({ ...formData, batchTime, batchName: nextName });
                         }}
                         style={{ width: '100%' }}
                       >
@@ -1973,6 +2069,39 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         ))}
                         <option value="Other">Custom Time Slot...</option>
                       </select>
+                    </div>
+
+                    <div className="fld">
+                      <label style={{ fontWeight: 600, fontSize: '0.85rem', display: 'block', marginBottom: '4px' }}>
+                        Batch Name (Structured)
+                      </label>
+                      <input
+                        disabled
+                        className="input"
+                        value={
+                          formData.customBatchName && formData.batchName
+                            ? formData.batchName
+                            : composeBatchName({ courseName: formData.courseName, batchLevel: formData.batchLevel, batchTime: formData.batchTime })
+                        }
+                        placeholder="Course · Level · Timing"
+                        style={{ width: '100%', background: '#f8fafc', fontWeight: 600, color: '#1e293b' }}
+                      />
+                      {editingBatch && !isReadOnly && (
+                        <button
+                          type="button"
+                          className="btn link sm"
+                          style={{ padding: '2px 0', fontSize: '0.74rem' }}
+                          onClick={() => setFormData({
+                            ...formData,
+                            customBatchName: !formData.customBatchName,
+                            batchName: formData.customBatchName
+                              ? composeBatchName({ courseName: formData.courseName, batchLevel: formData.batchLevel, batchTime: formData.batchTime })
+                              : (editingBatch.batch_name || formData.batchName)
+                          })}
+                        >
+                          {formData.customBatchName ? 'Switch to standard Course · Level · Timing name' : 'Keep legacy batch name'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2030,6 +2159,8 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         <option value="Upcoming">Upcoming</option>
                         <option value="Ongoing">Ongoing</option>
                         <option value="Completed">Completed</option>
+                        <option value="Draft">Draft (Not Active Yet)</option>
+                        <option value="Inactive">Inactive / Archived</option>
                       </select>
                     </div>
                   </div>
@@ -2177,10 +2308,10 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
 
               <div style={{ flex: 1 }}>
                 <h4 style={{ margin: '0 0 6px', fontSize: '1.1rem', color: '#0f172a' }}>
-                  Delete Batch Confirmation
+                  Move Batch to Inactive?
                 </h4>
                 <p style={{ margin: '0 0 12px', fontSize: '0.86rem', color: '#64748b', lineHeight: 1.5 }}>
-                  Are you sure you want to permanently delete this batch? This action will remove the batch from the routine schedule.
+                  Batches are never hard-deleted. This batch will be marked <b>Inactive</b>; if it has linked attendance or enrollment history, all historical records remain safely preserved.
                 </p>
 
                 {/* Batch Summary Card */}
@@ -2209,7 +2340,7 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                 disabled={deletingBatch}
                 style={{ background: '#dc2626', color: '#fff' }}
               >
-                {deletingBatch ? 'Deleting...' : 'Yes, Delete Batch'}
+                {deletingBatch ? 'Archiving...' : 'Move to Inactive'}
               </button>
             </div>
           </>

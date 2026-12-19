@@ -536,17 +536,30 @@ export function isExpenseUpcomingOrPending(expense, todayStr = getTodayIsoIST())
   return status === 'pending' || (!!dateStr && dateStr > todayStr);
 }
 
+export function isFeeCancelled(fee) {
+  if (!fee || typeof fee !== 'object') return false;
+  const st = String(fee.status || '').trim().toLowerCase();
+  return st === 'cancelled' || Number(fee.is_deleted || 0) === 1 || fee.isDeleted === true;
+}
+
+export function isExpenseDeleted(ex) {
+  if (!ex || typeof ex !== 'object') return false;
+  return Number(ex.is_deleted || 0) === 1 || ex.isDeleted === true;
+}
+
 export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}) {
   const todayStr = options.todayStr || getTodayIsoIST();
   const monthKey = options.monthKey || todayStr.slice(0, 7);
   const safeFees = Array.isArray(fees) ? fees.filter(Boolean) : [];
-  const safeExpenses = Array.isArray(expenses) ? expenses.filter(Boolean) : [];
+  const safeExpenses = Array.isArray(expenses) ? expenses.filter((ex) => ex && !isExpenseDeleted(ex)) : [];
 
   const curMonthRange = rangeOf('month');
   const prevMonthRange = rangeOf('lastmonth');
 
   let monthIncome = 0;
   let monthIncomeCount = 0;
+  let monthCancelledCount = 0;
+  let monthCancelledAmount = 0;
   let prevMonthIncome = 0;
 
   safeFees.forEach((f) => {
@@ -554,6 +567,13 @@ export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}
     if (!d) return;
     const amt = Number(f.amount || 0);
     const fKey = isoDay(d).slice(0, 7);
+    if (isFeeCancelled(f)) {
+      if (fKey === monthKey) {
+        monthCancelledCount += 1;
+        monthCancelledAmount += amt;
+      }
+      return;
+    }
     if (fKey === monthKey) {
       monthIncome += amt;
       monthIncomeCount += 1;
@@ -569,6 +589,10 @@ export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}
 
   let monthActualExpenses = 0;
   let monthActualExpenseCount = 0;
+  let monthPendingOnlyExpenses = 0;
+  let monthPendingOnlyCount = 0;
+  let monthFutureDatedExpenses = 0;
+  let monthFutureDatedCount = 0;
   let monthUpcomingPendingExpenses = 0;
   let monthUpcomingPendingCount = 0;
   let allActualExpenses = 0;
@@ -580,6 +604,7 @@ export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}
   safeExpenses.forEach((ex) => {
     const amt = Number(ex.amount || 0);
     const dateStr = getExpenseTransactionDateStr(ex);
+    const statusLower = String(ex.paymentStatus || ex.payment_status || '').trim().toLowerCase();
     const actual = isExpensePaidActual(ex, todayStr);
     const upcomingOrPending = isExpenseUpcomingOrPending(ex, todayStr);
 
@@ -600,6 +625,13 @@ export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}
       } else if (upcomingOrPending) {
         monthUpcomingPendingExpenses += amt;
         monthUpcomingPendingCount += 1;
+        if (dateStr > todayStr) {
+          monthFutureDatedExpenses += amt;
+          monthFutureDatedCount += 1;
+        } else if (statusLower === 'pending') {
+          monthPendingOnlyExpenses += amt;
+          monthPendingOnlyCount += 1;
+        }
       }
     }
   });
@@ -614,6 +646,10 @@ export function computeMonthlyFinanceKpis(fees = [], expenses = [], options = {}
     momDeltaPct,
     monthActualExpenses,
     monthActualExpenseCount,
+    monthPendingOnlyExpenses,
+    monthPendingOnlyCount,
+    monthFutureDatedExpenses,
+    monthFutureDatedCount,
     monthUpcomingPendingExpenses,
     monthUpcomingPendingCount,
     monthNetCashflow: monthIncome - monthActualExpenses,
@@ -824,4 +860,80 @@ export function computeCounselorConversionReport(enquiries = []) {
       convPct: row.leads > 0 ? Math.round((row.admissions / row.leads) * 100) : 0
     }))
     .sort((a, b) => b.leads - a.leads || b.admissions - a.admissions);
+}
+
+// =========================================================================
+// ACTIVE STUDENT DUES BUCKETS (Phase 4 — 100% mutually exclusive coverage)
+// =========================================================================
+
+/**
+ * Guarantees every ACTIVE student appears in EXACTLY ONE bucket:
+ *   overdue + dueToday + dueIn7Days + upcoming + noDueDateSet + settled === totalActiveStudents
+ */
+export function computeActiveStudentDuesBuckets(students = [], enrollments = [], dueData = null, refDate = new Date()) {
+  const stuKpis = computeStudentKpis(students, enrollments);
+  const byStu = stuKpis.enrollmentsByStudentMap;
+  const activeStudents = (Array.isArray(students) ? students : []).filter(
+    (s) => s && resolveStudentEffectiveStatus(s, byStu) === 'Active'
+  );
+
+  // Build earliest priority bucket map from FeeController due reminders payload
+  const rank = { overdue: 1, dueToday: 2, dueIn7Days: 3, upcoming: 4 };
+  const reminderBucketByStuId = new Map();
+  const assignBucket = (items, bucketName) => {
+    (Array.isArray(items) ? items : []).forEach((item) => {
+      const sid = String(item?.studentId || '').trim().toLowerCase();
+      if (!sid) return;
+      const existing = reminderBucketByStuId.get(sid);
+      if (!existing || rank[bucketName] < rank[existing]) {
+        reminderBucketByStuId.set(sid, bucketName);
+      }
+    });
+  };
+  assignBucket(dueData?.overdue, 'overdue');
+  assignBucket(dueData?.dueToday, 'dueToday');
+  assignBucket(dueData?.dueSoon, 'dueIn7Days');
+  assignBucket(dueData?.upcoming, 'upcoming');
+
+  const counts = {
+    overdue: 0,
+    dueToday: 0,
+    dueIn7Days: 0,
+    upcoming: 0,
+    noDueDateSet: 0,
+    settled: 0
+  };
+  const todayStart = sod(refDate);
+
+  activeStudents.forEach((st) => {
+    const sid = String(st.studentId || '').trim().toLowerCase();
+    const bal = getStudentOutstandingBalance(st, byStu, null);
+    if (bal <= 0 || st.feeCompleted) {
+      counts.settled += 1;
+      return;
+    }
+    const rBucket = sid ? reminderBucketByStuId.get(sid) : null;
+    if (rBucket) {
+      counts[rBucket] += 1;
+      return;
+    }
+    const dueDate = parseDate(st.nextDueDate || st.dueDate);
+    if (dueDate && dueDate.getFullYear() >= 2020) {
+      const diff = dayDiff(todayStart, sod(dueDate));
+      if (diff < 0) counts.overdue += 1;
+      else if (diff === 0) counts.dueToday += 1;
+      else if (diff <= 7) counts.dueIn7Days += 1;
+      else counts.upcoming += 1;
+    } else {
+      counts.noDueDateSet += 1;
+    }
+  });
+
+  const bucketSum = counts.overdue + counts.dueToday + counts.dueIn7Days + counts.upcoming + counts.noDueDateSet + counts.settled;
+  return {
+    totalActiveStudents: activeStudents.length,
+    bucketSum,
+    reconciled: bucketSum === activeStudents.length,
+    ...counts
+  };
 }

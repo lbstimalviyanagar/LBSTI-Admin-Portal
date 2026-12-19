@@ -538,10 +538,37 @@ function updateFee($pdo, $id, $body) {
     echo json_encode(normalizeFee($row));
 }
 
-function deleteFee($pdo, $id) {
-    $stmt = $pdo->prepare("DELETE FROM fees WHERE id = ?");
-    $stmt->execute([$id]);
-    echo json_encode(["message" => "Fee payment deleted."]);
+function deleteFee($pdo, $id, $user = null, $body = null) {
+    ensureFeesTable($pdo);
+    $id = (int)$id;
+    $reason = trim((string)($body['reason'] ?? 'Cancelled by admin'));
+    $actor = trim((string)($user['name'] ?? $user['username'] ?? 'Admin'));
+    $now = date('Y-m-d H:i:s');
+
+    // Guard soft-cancel columns if migration hasn't executed yet
+    try {
+        $chk = $pdo->query("SHOW COLUMNS FROM `fees` LIKE 'is_deleted'");
+        if (!$chk || $chk->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0");
+            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_at` DATETIME DEFAULT NULL");
+            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_by` VARCHAR(190) DEFAULT NULL");
+            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_reason` VARCHAR(255) DEFAULT NULL");
+        }
+    } catch (Exception $e) {}
+
+    // Golden Rule: NEVER hard-delete financial receipts — soft-cancel preserves receipt number & audit trail
+    $stmt = $pdo->prepare("
+        UPDATE fees
+        SET status = 'Cancelled', is_deleted = 1, cancelled_at = ?, cancelled_by = ?, cancelled_reason = ?
+        WHERE id = ? AND COALESCE(is_deleted, 0) = 0
+    ");
+    $stmt->execute([$now, $actor, $reason !== '' ? $reason : 'Cancelled by admin', $id]);
+    if ($stmt->rowCount() === 0) {
+        http_response_code(404);
+        echo json_encode(["message" => "Fee payment not found or already cancelled."]);
+        return;
+    }
+    echo json_encode(["message" => "Fee payment cancelled (receipt preserved for audit).", "cancelled" => true]);
 }
 
 function normalizeFee($row) {
@@ -584,6 +611,11 @@ function normalizeFee($row) {
         "othersDescription" => $row["others_description"]  ?? ($receiptDetails["othersDescription"] ?? ""),
         "receiptDetails"    => $receiptDetails,
         "receiptNumber"     => $row["receipt_number"]      ?? null,
+        "status"            => $row["status"]              ?? "Paid",
+        "isDeleted"         => (int)($row["is_deleted"]    ?? 0) === 1,
+        "cancelledAt"       => $row["cancelled_at"]        ?? null,
+        "cancelledBy"       => $row["cancelled_by"]        ?? null,
+        "cancelledReason"   => $row["cancelled_reason"]    ?? null,
         "createdAt"         => $row["created_at"]          ?? "",
         "updatedAt"         => $row["updated_at"]          ?? ""
     ];

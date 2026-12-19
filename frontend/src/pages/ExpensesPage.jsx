@@ -160,6 +160,10 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
       today: fin.todayActualExpenses,
       month: fin.monthActualExpenses,
       monthActualCount: fin.monthActualExpenseCount,
+      monthPendingOnly: fin.monthPendingOnlyExpenses,
+      monthPendingOnlyCount: fin.monthPendingOnlyCount,
+      monthFutureDated: fin.monthFutureDatedExpenses,
+      monthFutureDatedCount: fin.monthFutureDatedCount,
       monthUpcomingPending: fin.monthUpcomingPendingExpenses,
       monthUpcomingPendingCount: fin.monthUpcomingPendingCount,
       monthIncome: fin.monthIncome,
@@ -462,7 +466,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
   const cards = [
     { key: 'all', label: 'Total Expenses', value: currency(summary.total), hint: `${expenses.length} recorded`, icon: 'fee', color: 'blue' },
     { key: 'today', label: "Today's Expenses", value: currency(summary.today), hint: 'Recorded today', icon: 'calendar', color: 'cyan' },
-    { key: 'month', label: 'This Month (Paid)', value: currency(summary.month), hint: summary.monthUpcomingPendingCount > 0 ? `${summary.monthActualCount} paid · +${currency(summary.monthUpcomingPending)} upcoming` : `${summary.monthActualCount} paid actuals`, icon: 'chart', color: 'purple' },
+    { key: 'month', label: 'This Month (Paid)', value: currency(summary.month), hint: summary.monthUpcomingPendingCount > 0 ? `${summary.monthActualCount} paid · +${currency(summary.monthPendingOnly)} pend · +${currency(summary.monthFutureDated)} future` : `${summary.monthActualCount} paid actuals`, icon: 'chart', color: 'purple' },
     { key: 'pending', label: 'Upcoming / Pending', value: currency(summary.pending), hint: `${summary.pendingCount} pending or future`, icon: 'clock', color: 'orange' },
     { key: 'paid', label: 'Paid Expenses', value: currency(summary.paid), hint: 'Already paid', icon: 'check', color: 'green' }
   ];
@@ -521,7 +525,7 @@ export default function ExpensesPage({ user, fees = [], onToast }) {
           }}
         >
           <div className="ck-meta">
-            <div className="ck-label">{thisMonth} {summary.netSurplus >= 0 ? 'Surplus' : 'Deficit'}</div>
+            <div className="ck-label">{thisMonth} {summary.netSurplus >= 0 ? 'Surplus (Actuals)' : 'Deficit (Actuals)'}</div>
             <div className="ck-val" style={{ color: summary.netSurplus >= 0 ? '#047857' : '#b91c1c' }}>
               {currency(Math.abs(summary.netSurplus))}
             </div>

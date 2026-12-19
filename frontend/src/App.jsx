@@ -82,6 +82,7 @@ export default function App() {
   const [pendingAdmissionsCount, setPendingAdmissionsCount] = useState(0);
   const [dueTodayFeesCount, setDueTodayFeesCount] = useState(0);
   const [dueFeeAlerts, setDueFeeAlerts] = useState([]);
+  const [unmarkedBatchesCount, setUnmarkedBatchesCount] = useState(0);
   const [dueTasksCount, setDueTasksCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -353,8 +354,9 @@ export default function App() {
       const canStudents = isAdminUser || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'student_attendance') || hasMenuAccess(user, 'batches');
       const canAdm = isAdminUser || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries');
       const canTasks = isAdminUser || hasMenuAccess(user, 'tasks');
+      const canAtt = isAdminUser || hasMenuAccess(user, 'student_attendance');
 
-      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult, feeDueResult] = await Promise.all([
+      const [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult, pendingAdmResult, tasksResult, feeDueResult, unmarkedAttResult] = await Promise.all([
         (want('enquiries') && canEnquiries) ? fetchResult('enquiries', () => api.getEnquiries()) : Promise.resolve(null),
         (want('fees') && canPayments) ? fetchResult('fees', () => api.getFees()) : Promise.resolve(null),
         (want('students') && canStudents) ? fetchResult('students', () => api.getStudents()) : Promise.resolve(null),
@@ -362,7 +364,8 @@ export default function App() {
         (want('users') && isAdminUser) ? fetchResult('users', () => api.getUsers()) : Promise.resolve(null),
         (want('admissions') && canAdm) ? fetchResult('admissions', () => api.getOnlineAdmissions('Pending Approval')) : Promise.resolve(null),
         (want('tasks') && canTasks) ? fetchResult('tasks', () => api.getTasks()) : Promise.resolve(null),
-        (want('feeDues') && canPayments) ? fetchResult('feeDues', () => api.getDailyDueFeeReminders()) : Promise.resolve(null)
+        (want('feeDues') && canPayments) ? fetchResult('feeDues', () => api.getDailyDueFeeReminders()) : Promise.resolve(null),
+        (canAtt && isAdminUser && typeof api.getUnmarkedBatches === 'function') ? fetchResult('unmarkedBatches', () => api.getUnmarkedBatches()) : Promise.resolve(null)
       ]);
 
       const coreResults = [enquiryResult, feeResult, studentResult, enrollmentResult, usersResult].filter(Boolean);
@@ -401,6 +404,9 @@ export default function App() {
         });
         setDueFeeAlerts(combinedDueAlerts);
         setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
+      }
+      if (unmarkedAttResult && unmarkedAttResult.data) {
+        setUnmarkedBatchesCount(Number(unmarkedAttResult.data.unmarkedBatchCount || 0));
       }
       if (tasksResult) {
         const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
@@ -795,6 +801,7 @@ export default function App() {
           pendingAdmissions={pendingAdmissionsList}
           dueTodayFeesCount={dueTodayFeesCount}
           dueFeeAlerts={dueFeeAlerts}
+          unmarkedBatchesCount={unmarkedBatchesCount}
           onOpenEdit={(id) => setEditLeadId(id)}
           onOpenQuickSearch={() => setQuickSearchOpen(true)}
           onQuickAction={(actionType) => {
@@ -1053,6 +1060,14 @@ export default function App() {
             <StudentAttendancePage
               user={user}
               onToast={addToast}
+              onAttendanceSaved={() => {
+                setDashboardRefreshKey((k) => k + 1);
+                if (String(user?.role || '').toLowerCase() === 'admin' && typeof api.getUnmarkedBatches === 'function') {
+                  api.getUnmarkedBatches().then((res) => {
+                    if (res) setUnmarkedBatchesCount(Number(res.unmarkedBatchCount || 0));
+                  }).catch(() => {});
+                }
+              }}
             />
           )}
 
@@ -1067,6 +1082,9 @@ export default function App() {
           {tab === 'calendar' && userRole !== 'student' && (
             <CalendarPage
               user={user}
+              enquiries={enquiries}
+              dueFeeAlerts={dueFeeAlerts}
+              onNavigateTab={(dest) => { setTab(dest); setMobileNavOpen(false); }}
               onToast={addToast}
             />
           )}
@@ -1081,6 +1099,7 @@ export default function App() {
           {tab === 'social-planner' && (
             <SocialPlannerPage
               user={user}
+              users={usersList}
               onToast={addToast}
             />
           )}

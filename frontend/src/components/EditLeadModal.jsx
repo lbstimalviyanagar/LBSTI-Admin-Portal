@@ -532,9 +532,9 @@ export default function EditLeadModal({
             <div>
               <h4>Enquiry details</h4>
               <div className="fgrid">
-                {/* Inquiry Date Editing (Phase 2.1) */}
+                {/* Enquiry Date Editing (Phase 2.1) */}
                 <div className="fld">
-                  <label htmlFor="e-inquiry-date">Inquiry Date <em>*</em></label>
+                  <label htmlFor="e-inquiry-date">Enquiry Date <em>*</em></label>
                   <input
                     className="input"
                     id="e-inquiry-date"

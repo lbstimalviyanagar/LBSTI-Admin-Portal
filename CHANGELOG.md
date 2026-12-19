@@ -74,3 +74,81 @@
   - `frontend/src/components/Topbar.jsx` — clarified notification badge breakdown, added daily digest (`due today` + `overdue`), and admin alerts for unassigned active leads & pending online admissions older than 2 days.
   - `frontend/src/pages/UserManagementPage.jsx` — added **Lead Auto-Assignment Setting** card (single vs round-robin), **Last Login** column, `DD MMM YYYY` created dates, and finance-restricted Counselor defaults.
   - `frontend/src/pages/DashboardPage.jsx` — added **Unassigned Active Leads** alert banner and **Counselor-wise Conversion Report** alongside Lead Source Conversion.
+
+## 2026-12-19 — Phase 4 (Finance Clarity)
+- **Migrations added (additive-only, non-destructive, idempotent):**
+  - `php_backend/migrations/2026121903_phase4_finance_clarity.php` — creates `receipt_sequences`, adds soft-cancel audit columns (`is_deleted`, `cancelled_at`, `cancelled_by`, `cancelled_reason`) on `fees`, adds `payment_amount` and `payment_status` on `admission_applications`, and adds `label` on `student_installments`. Zero historical amounts, dates, or statuses changed.
+- **Data rows affected in production:** **0** (opening-installment migration & receipt gap audit are dry-run only).
+- **Files created:**
+  - `php_backend/migrations/2026121903_phase4_finance_clarity.php`
+  - `php_backend/scripts/phase4_finance_dryrun.php` (CLI-only dry-run default; audits receipt gaps/cancelled receipts and plans single `'Opening balance'` installments for active students with `balance > 0` and 0 existing installments; requires `--apply --backup-confirmed`)
+  - `migrations/phase4_finance_audit.sql` (read-only phpMyAdmin audit queries)
+- **Files modified:**
+  - `php_backend/controllers/ReceiptController.php` & `php_backend/index.php` — replaced raw `fees.id` receipt numbers with sequential per-year `receipt_sequences` counter (`SELECT ... FOR UPDATE`), seeded from existing max number per year; added `GET /api/receipts/audit`.
+  - `php_backend/controllers/FeeController.php` — replaced hard `DELETE FROM fees` with soft-cancel (`status = 'Cancelled'`, `is_deleted = 1`, `cancelled_at`, `cancelled_by`, `cancelled_reason`) so receipts stay auditable.
+  - `php_backend/controllers/AdmissionApplicationController.php` — stores & returns `payment_amount` and `payment_status`; on approval links/closes matching open enquiries by `application_ref` OR last 10 phone digits with a permanent remark (never deletes) and marks `payment_status = 'Verified'` when initial payment is recorded; converted paired enquiry hard-delete in `deleteAdminAdmission` to soft-delete.
+  - `frontend/src/pages/OnlineAdmissionsPage.jsx` — Payment & UTR column now displays Amount, Payment Mode, UTR, and Payment Status chip.
+  - `frontend/src/utils/kpis.js` — added `computeActiveStudentDuesBuckets()` (guarantees 100% of active students map into exactly one bucket: `overdue`, `dueToday`, `dueIn7Days`, `upcoming`, `noDueDateSet`, `settled`) and added `monthPendingOnlyExpenses` + `monthFutureDatedExpenses` in `computeMonthlyFinanceKpis()`.
+  - `frontend/src/components/DailyFeeDuePanel.jsx`, `frontend/src/pages/DashboardPage.jsx`, `frontend/src/components/PaymentsSection.jsx` — renders reconciled Active Student Dues Bucket coverage line (`sum/activeStudents`).
+  - `frontend/src/pages/ExpensesPage.jsx` — shows 3-way split (`paid`, `pend`, `future`) and labels monthly surplus/deficit strictly as `(Actuals)`.
+  - `frontend/src/services/api.js` — added `getReceiptSequenceAudit()`.
+
+## 2026-12-19 — Phase 5 (Attendance & Batches)
+- **Migrations added (additive-only, non-destructive, idempotent):**
+  - `php_backend/migrations/2026121904_phase5_attendance_batches.php` — adds nullable `marked_by`, `marked_at` on `student_attendance`; adds nullable `batch_level`, `is_deleted`, `archived_at`, `archived_by` on `institute_batches`; widens `institute_batches.status` only if it is an `ENUM` missing `'Draft'` / `'Inactive'`. Zero historical rows modified or deleted.
+- **Data rows affected in production:** **0** (cleanup/audit pack is dry-run only; zero duplicate students merged automatically; zero batches deleted).
+- **Files created:**
+  - `php_backend/migrations/2026121904_phase5_attendance_batches.php`
+  - `php_backend/scripts/phase5_attendance_batches_dryrun.php` (CLI-only dry-run default; audits placeholder batches, empty ongoing rosters, single-student batches, teacher load, unassigned-faculty active students, phone/name+phone duplicate candidates report-only with NO auto-merge, unlinked/`General Batch` attendance rows, and missing/invalid mobile numbers; `--apply --backup-confirmed` only moves eligible placeholder batches with 0 roster & 0 attendance history to `status='Draft'`)
+  - `migrations/phase5_audit.sql` (read-only phpMyAdmin audit queries + commented rollback template)
+  - `frontend/src/utils/batchNaming.js` (`BATCH_LEVELS`, `BATCH_STATUSES`, `composeBatchName`, `isPlaceholderBatchName`, `getBatchStatusMeta`, `groupUnmarkedBatchesByTeacher`, `formatMarkedTimestamp`, `validateOptionalEmail`)
+- **Files modified:**
+  - `php_backend/controllers/StudentAttendanceController.php` & `php_backend/index.php` — stores & returns `marked_by` and `marked_at` on save/update; excludes `draft`/`inactive`/`is_deleted=1` batches from active rosters; `getStudentAttendanceSummary()` returns `percentage: null` when 0 rows exist (`"Not marked"`); `getConsecutiveAbsentAlerts()` returns `markedStudentsCount` and `activeStudentsCount`; added `GET /api/student-attendance/unmarked-batches?date=YYYY-MM-DD` (teacher-scoped for teachers, grouped by teacher for admins, includes `absentToday` counselor follow-up list).
+  - `frontend/src/services/api.js` — added `getUnmarkedBatches(date)`.
+  - `frontend/src/pages/StudentAttendancePage.jsx` — teachers default to their own batches & today with `✓/○` marked indicators in batch picker; displays `Last saved by ... at ... IST`; admin panels for **Unmarked Batches Today (by Teacher)** and **Absent Today — Counselor Follow-up** (Call/WhatsApp); Monthly Summary displays `"Not marked"` when `percentage == null` / 0 sessions; calls `onAttendanceSaved` to refresh dashboard & topbar counts live.
+  - `frontend/src/components/AbsentAlertsPanel.jsx` — displays honest `"Attendance marking incomplete"` / `"No 5+ consecutive absent days in marked attendance"` notice instead of hiding silently.
+  - `frontend/src/App.jsx` & `frontend/src/components/Topbar.jsx` — wired admin `unmarkedBatchesCount` alert inside Topbar bell (completing deferred Phase 3 notification item) and refreshed dashboard/unmarked count on attendance save.
+  - `php_backend/controllers/BatchController.php` — ensures `batch_level`, `is_deleted`, `archived_at`, `archived_by`; filters `COALESCE(is_deleted, 0) = 0`; exposes `empty_roster` and `attendance_count`; returns `canonicalCourses` from `courses` table; validates batch statuses (`Upcoming`/`Ongoing`/`Completed`/`Draft`/`Inactive`/`Cancelled`); converts `deleteBatch()` from hard `DELETE` to soft-archive (`status='Inactive'`, preserving rows with history and setting `is_deleted=1` only when zero attendance/enrollments exist).
+  - `frontend/src/pages/BatchesPage.jsx` — added `Draft`, `Inactive`, and `Empty Roster (Ongoing)` KPI filter chips + dropdown options; `Empty Roster` & `Draft Candidate` badges across routine, flat, custom, and card views; structured naming form (`Course from Master` + `Level` + `Timing` auto-composing `Course · Level · Timing`, with legacy-name preserve toggle on edit); updated archive modal copy (`Move Batch to Inactive?`).
+  - `php_backend/controllers/StudentController.php` — enforces valid 10-digit Indian mobile (rejecting placeholders) and optional valid email on `createStudent()` and `updateStudent()` (when phone/email keys are sent); requires faculty assignment on new active course enrollments (historical records untouched); expanded `findPossibleDuplicateStudents()` to detect `same_name_phone`, `same_phone`, and `same_name` (deduplicated, report-only, `autoMerge: false`).
+  - `frontend/src/components/StudentMergeModal.jsx` — added match-reason filter chips (`All`, `Name + Phone`, `Same Phone`, `Same Name`), match-reason badges, and explicit manual-approval notice.
+  - `frontend/src/components/StudentsSection.jsx` — validates phone (`validateIndianMobile().ok`), optional email (`validateOptionalEmail()`), and required faculty on new enrollments; labels `Phone *`, `Email (Optional)`, `Faculty / Teacher *`; added **Unassigned Faculty** audit filter button on Students Database.
+
+## 2026-12-19 — Phase 6 (UI/UX Polish)
+- **Migrations added (additive-only, non-destructive, idempotent):**
+  - `php_backend/migrations/2026121905_phase6_polish_schema.php` — adds `priority VARCHAR(20) NOT NULL DEFAULT 'Medium'` on `staff_tasks`, `view_count INT UNSIGNED NOT NULL DEFAULT 0` on `blog_posts`, and nullable `cta VARCHAR(255) DEFAULT NULL` on `social_media_planner`. Zero tables/columns dropped, zero rows deleted.
+- **Data rows affected in production:** **0**.
+- **Floating `Rs. 60,000` badge investigation:**
+  - Full search across `frontend/src/**/*.{jsx,js,css}`, `frontend/index.html`, and `php_backend/**/*.php` found **zero** hardcoded `60,000` / `60000` / `60k` / `Rs. 60,000` badge (all `60000` occurrences are 60-second polling intervals). The only global floating widget is `DailyReminder.jsx` (follow-up counts only, no rupee figure).
+- **Files created:**
+  - `frontend/src/utils/constants.js` — single constants & display formatting module (`LEAD_STATUSES`, `STUDENT_STATUSES`, `BATCH_STATUSES`, `TASK_STATUSES`, `TASK_PRIORITIES`, `CONTENT_STATUSES`, `CONTENT_PLATFORMS`, `STATUS_CHIP_META`, `PRIORITY_CHIP_META`, `getStatusChipMeta`, `getPriorityChipMeta`, `formatDisplayDate` → `DD MMM YYYY`, `formatDisplayTime12h` → 12-hr AM/PM, `formatDisplayDateTime`, `formatPaginationLabel`, `normalizeTerminology`).
+  - `php_backend/migrations/2026121905_phase6_polish_schema.php`
+- **Files modified:**
+  - `frontend/src/components/PageSkeleton.jsx` — exported reusable `KpiStripSkeleton` and `TableSkeleton` alongside `PageSkeleton`.
+  - `frontend/src/utils/helpers.js` — aligned `fmtDate()`, `fmtDay()`, and `fmtDateTime()` to strict `DD MMM YYYY` with zero-padded day & year and 12-hour AM/PM time.
+  - `php_backend/controllers/BlogController.php` & `php_backend/index.php` — increments `view_count` safely on public article detail reads, adds `POST /api/public/blogs/{slug}/view`, and returns `view_count` + attributed `leads_count` (from `enquiries` mentioning blog slug) in `getAdminBlogs()`.
+  - `frontend/src/pages/BlogManagerPage.jsx` — displays **Total Views**, **Blog Leads**, and **Views / Leads** table column, uses `formatDisplayDate()` and `TableSkeleton`.
+  - `php_backend/controllers/TaskController.php` & `frontend/src/pages/TasksPage.jsx` — added `priority` (`Low`/`Medium`/`High`/`Urgent`) to schema, API, form, filter, and task cards; added `TableSkeleton` and guided empty state.
+  - `php_backend/controllers/SocialPlannerController.php` & `frontend/src/pages/SocialPlannerPage.jsx` — fixed API field mismatch (`caption` ↔ `caption_text`, `scheduled_at` ↔ `scheduled_date` + `scheduled_time`, `cta`), added `Idea` stage, Owner (`assigned_to`) filter/field, **7-Day Week Plan** view alongside Cards & Table, `KpiStripSkeleton`/`TableSkeleton`, guided empty state, and accessible `<label htmlFor>`.
+  - `frontend/src/pages/CalendarPage.jsx` & `frontend/src/App.jsx` — connected Calendar to **Follow-ups**, **Fee Dues**, **Tasks**, and **Batch Start Dates** with toggleable layer pills, unified `DD MMM YYYY` / 12-hr AM/PM timestamps, skeletons, and guided empty state with quick-jump actions.
+  - `frontend/src/pages/StudentPortalPage.jsx` — switched to unified `formatDisplayDate` / `formatDisplayTime12h`.
+  - `frontend/src/components/NewEnquiryForm.jsx` & `frontend/src/components/EditLeadModal.jsx` — standardized visible `"Inquiry"` labels to `"Enquiry"` (keeping API keys untouched).
+  - `frontend/src/components/EnquiriesTable.jsx` & `frontend/src/pages/BatchesPage.jsx` — clearer pagination copy (`"Showing 1–20 of 153 leads"`, `"Showing 1–15 of 81 batches"`).
+  - `frontend/src/responsive-fixes.css` — added keyboard `:focus-visible` outlines, sticky first column on horizontally scrollable desktop tables, comfortable row density, and `>= 40px` mobile tap targets across counselor/planner screens.
+
+## 2026-12-19 — Phase 7 (Final Verification & Handover)
+- **Migrations added:** None (all 5 additive migrations from Phases 2–6 are in `php_backend/migrations/2026121901..05_*.php`).
+- **Audit & restore pack created:** `migrations/phase7_reconciliation_and_restore.sql` (read-only table row-count snapshot vs Phase 0 baseline, enquiries sum, 1899 date check, NTC/PTC/NPTC check, net actuals income/expense check, receipt sequences, blog view counts, and step-by-step Hostinger temporary-DB backup restore test runbook).
+- **Final bug fix closed:**
+  - `php_backend/controllers/FeeController.php` — `normalizeFee()` now exposes `status`, `isDeleted`, `cancelledAt`, `cancelledBy`, and `cancelledReason`.
+  - `frontend/src/utils/kpis.js` — added `isFeeCancelled()` and `isExpenseDeleted()`, and filtered soft-cancelled fees & soft-deleted expenses out of `computeMonthlyFinanceKpis()` so cancelled receipts never inflate monthly income or net cashflow.
+- **Verification summary:**
+  - Unit & reconciliation suites: `P1=0`, `P2=0`, `P3=0`, `P4=0`, `P5=0`, `P6=0`, `P7=0` (Node v24).
+  - PHP balanced-delimiter check: `OK` on all 23 modified/new PHP files across Phases 1–7.
+  - Production build: `vite build` `BUILD=0` (`650 modules transformed`, `2.38s`, `dist/assets/index-BrLXghBM.js` `927.50 kB`).
+  - `php_backend/config.php` and `uploads/`: confirmed untouched in `git status`.
+- **Intentionally deferred / NOT done:**
+  - AI Operations Assistant (`<AiAssistantDrawer />`) kept unmounted/deferred on disk until requested post-handover.
+  - Production data cleanup scripts (`phase2_cleanup_dryrun.php`, `phase4_finance_dryrun.php`, `phase5_attendance_batches_dryrun.php`) were NOT executed against production — waiting for confirmed Hostinger backup filename + Sahil's row-level approval.
+  - No destructive migrations (`DROP TABLE`, `DROP COLUMN`, in-place renames), no hard deletes, no auto-merging of duplicate students, and NTC/PTC/NPTC kept strictly separate.
+  - Live PHP 8/MySQL execution, Hostinger restore test on a copy DB, and visual browser walkthrough / `Rs. 60,000` live DOM check must be performed on Hostinger because `php`, `mysql`, and sandboxed Chrome are unavailable in this local environment.

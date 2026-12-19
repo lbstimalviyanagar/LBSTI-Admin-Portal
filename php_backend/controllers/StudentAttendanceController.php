@@ -18,6 +18,8 @@ function ensureStudentAttendanceTable($pdo) {
         `status` ENUM('Present', 'Absent', 'Leave') NOT NULL DEFAULT 'Present',
         `remarks` TEXT DEFAULT NULL,
         `recorded_by` VARCHAR(190) DEFAULT 'Admin',
+        `marked_by` VARCHAR(190) DEFAULT NULL,
+        `marked_at` DATETIME DEFAULT NULL,
         `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         PRIMARY KEY (`id`),
@@ -45,7 +47,9 @@ function ensureStudentAttendanceTable($pdo) {
     foreach ([
         "batch_id" => "BIGINT UNSIGNED DEFAULT NULL",
         "batch_name" => "VARCHAR(255) DEFAULT NULL",
-        "recorded_by" => "VARCHAR(190) DEFAULT 'Admin'"
+        "recorded_by" => "VARCHAR(190) DEFAULT 'Admin'",
+        "marked_by" => "VARCHAR(190) DEFAULT NULL",
+        "marked_at" => "DATETIME DEFAULT NULL"
     ] as $column => $definition) {
         if (!in_array($column, $existingColumns, true)) {
             $pdo->exec("ALTER TABLE `student_attendance` ADD COLUMN `$column` $definition");
@@ -117,7 +121,7 @@ function getStudentAttendanceRoster($pdo) {
         $includeAll = isset($_GET['include_all']) && $_GET['include_all'] === '1';
         $stuWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'";
         $enrWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'";
-        $batchWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived')";
+        $batchWhere = $includeAll ? "" : "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived', 'draft', 'inactive')";
 
         $students = $pdo->query("
             SELECT id, student_id, name, phone, email, status
@@ -233,7 +237,8 @@ function getStudentAttendance($pdo) {
 function recordStudentAttendance($pdo, $body, $user = null) {
     ensureStudentAttendanceTable($pdo);
     ensureStudentAttendanceSources($pdo);
-    $recordedBy = !empty($user['name']) ? $user['name'] : (!empty($user['username']) ? $user['username'] : 'Admin');
+    $recordedBy = !empty($user['name']) ? $user['name'] : (!empty($user['fullName']) ? $user['fullName'] : (!empty($user['username']) ? $user['username'] : 'Admin'));
+    $markedAt = date('Y-m-d H:i:s');
 
     // Support both single record and batch of records
     $records = [];
@@ -255,8 +260,8 @@ function recordStudentAttendance($pdo, $body, $user = null) {
     $errors = [];
 
     $sql = "INSERT INTO student_attendance
-            (student_id, batch_id, batch_name, student_name, course, batch_time, date, status, remarks, recorded_by, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+            (student_id, batch_id, batch_name, student_name, course, batch_time, date, status, remarks, recorded_by, marked_by, marked_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
             ON DUPLICATE KEY UPDATE
                 batch_name = VALUES(batch_name),
                 student_name = VALUES(student_name),
@@ -265,6 +270,8 @@ function recordStudentAttendance($pdo, $body, $user = null) {
                 status = VALUES(status),
                 remarks = VALUES(remarks),
                 recorded_by = VALUES(recorded_by),
+                marked_by = VALUES(marked_by),
+                marked_at = VALUES(marked_at),
                 updated_at = NOW()";
     $stmt = $pdo->prepare($sql);
     $studentStmt = $pdo->prepare("SELECT id, student_id, name, status FROM students WHERE student_id = ?");
@@ -272,7 +279,7 @@ function recordStudentAttendance($pdo, $body, $user = null) {
     $existingRecordStmt = $pdo->prepare("SELECT id FROM student_attendance WHERE student_id = ? AND date = ? AND batch_id <=> ? LIMIT 1");
     $updateUnbatchedStmt = $pdo->prepare("
         UPDATE student_attendance
-        SET batch_name = ?, student_name = ?, course = ?, batch_time = ?, status = ?, remarks = ?, recorded_by = ?, updated_at = NOW()
+        SET batch_name = ?, student_name = ?, course = ?, batch_time = ?, status = ?, remarks = ?, recorded_by = ?, marked_by = ?, marked_at = ?, updated_at = NOW()
         WHERE id = ?
     ");
 
@@ -345,7 +352,9 @@ function recordStudentAttendance($pdo, $body, $user = null) {
                 $date,
                 $status,
                 $remarks ?: null,
-                $recordedBy
+                $recordedBy,
+                $recordedBy,
+                $markedAt
             ];
             if ($batchId === null) {
                 $existingRecordStmt->execute([$student["student_id"], $date, null]);
@@ -359,6 +368,8 @@ function recordStudentAttendance($pdo, $body, $user = null) {
                         $status,
                         $remarks ?: null,
                         $recordedBy,
+                        $recordedBy,
+                        $markedAt,
                         $existingRecordId
                     ]);
                 } else {
@@ -384,12 +395,14 @@ function recordStudentAttendance($pdo, $body, $user = null) {
     echo json_encode([
         "ok" => $saved > 0,
         "savedCount" => $saved,
+        "markedBy" => $recordedBy,
+        "markedAt" => $markedAt,
         "errors" => $errors,
         "message" => $message
     ]);
 }
 
-function updateStudentAttendance($pdo, $id, $body) {
+function updateStudentAttendance($pdo, $id, $body, $user = null) {
     ensureStudentAttendanceTable($pdo);
     $id = (int)$id;
     if (!$id) {
@@ -400,6 +413,7 @@ function updateStudentAttendance($pdo, $id, $body) {
 
     $fields = [];
     $params = [];
+    $markedBy = !empty($user['name']) ? $user['name'] : (!empty($user['fullName']) ? $user['fullName'] : (!empty($user['username']) ? $user['username'] : null));
 
     if (isset($body['status'])) {
         $st = ucfirst(strtolower(trim($body['status'])));
@@ -419,6 +433,11 @@ function updateStudentAttendance($pdo, $id, $body) {
         return;
     }
 
+    if ($markedBy !== null) {
+        $fields[] = "marked_by = ?";
+        $params[] = $markedBy;
+    }
+    $fields[] = "marked_at = NOW()";
     $fields[] = "updated_at = NOW()";
     $params[] = $id;
 
@@ -556,7 +575,7 @@ function getStudentAttendanceSummary($pdo) {
         $present = (int)($stats['present_count'] ?? 0);
         $absent = (int)($stats['absent_count'] ?? 0);
         $leave = (int)($stats['leave_count'] ?? 0);
-        $pct = $total > 0 ? round(($present / $total) * 100, 1) : 0.0;
+        $pct = $total > 0 ? round(($present / $total) * 100, 1) : null;
 
         $studentStmt = $pdo->prepare("
             SELECT
@@ -685,6 +704,8 @@ function getConsecutiveAbsentAlerts($pdo, $minDays = 5, $returnArray = false) {
         $result = [
             "minDays" => $minDays,
             "count" => count($alerts),
+            "markedStudentsCount" => count($byStudent),
+            "activeStudentsCount" => count($activeStudents),
             "alerts" => $alerts
         ];
         if ($returnArray) return $result;
@@ -749,4 +770,186 @@ function sendAbsentAlertNotification($pdo, $body) {
         "message" => "Attendance alert processed for {$name}.",
         "channels" => $results
     ]);
+}
+
+function getUnmarkedBatchesToday($pdo, $user = null) {
+    date_default_timezone_set('Asia/Kolkata');
+    ensureStudentAttendanceTable($pdo);
+    ensureStudentAttendanceSources($pdo);
+
+    $date = trim((string)($_GET['date'] ?? date('Y-m-d')));
+    $dateObj = DateTime::createFromFormat('!Y-m-d', $date);
+    if (!$dateObj || $dateObj->format('Y-m-d') !== $date) {
+        $date = date('Y-m-d');
+    }
+
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    $isTeacherScoped = in_array($role, ['teacher', 'faculty'], true);
+    $userSub = isset($user['sub']) ? (int)$user['sub'] : (isset($user['id']) ? (int)$user['id'] : 0);
+
+    try {
+        $batchParams = [];
+        $batchWhere = "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) = 'ongoing'";
+        if ($isTeacherScoped && $userSub > 0) {
+            $batchWhere .= " AND b.instructor_id = ?";
+            $batchParams[] = $userSub;
+        }
+        $batchStmt = $pdo->prepare("
+            SELECT b.id, b.batch_code, b.batch_name, b.course_name, b.topic, b.batch_time, b.status,
+                   b.instructor_id, b.student_count, b.students,
+                   COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, 'Unassigned') AS instructor_name
+            FROM institute_batches b
+            LEFT JOIN portal_users u ON u.id = b.instructor_id
+            {$batchWhere}
+            ORDER BY b.batch_time ASC, b.id ASC
+        ");
+        $batchStmt->execute($batchParams);
+        $ongoingBatches = $batchStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        // Count active roster students linked via enrollments & student_batch_assignments
+        $rosterByBatch = [];
+        try {
+            $enrStmt = $pdo->query("
+                SELECT e.batch_id, COUNT(DISTINCT s.student_id) AS cnt
+                FROM enrollments e
+                JOIN students s ON s.student_id = e.student_id
+                WHERE e.batch_id IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                GROUP BY e.batch_id
+            ");
+            while ($r = $enrStmt->fetch(PDO::FETCH_ASSOC)) {
+                $rosterByBatch[(int)$r['batch_id']] = (int)$r['cnt'];
+            }
+        } catch (Exception $e) {}
+
+        try {
+            $sbaStmt = $pdo->query("
+                SELECT sba.batch_id, COUNT(DISTINCT s.student_id) AS cnt
+                FROM student_batch_assignments sba
+                JOIN students s ON s.id = sba.student_record_id
+                WHERE sba.batch_id IS NOT NULL
+                  AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                GROUP BY sba.batch_id
+            ");
+            while ($r = $sbaStmt->fetch(PDO::FETCH_ASSOC)) {
+                $bid = (int)$r['batch_id'];
+                $rosterByBatch[$bid] = max($rosterByBatch[$bid] ?? 0, (int)$r['cnt']);
+            }
+        } catch (Exception $e) {}
+
+        // Attendance marks for selected date grouped by batch_id
+        $attStmt = $pdo->prepare("
+            SELECT batch_id,
+                   COUNT(*) AS marked_count,
+                   SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present_count,
+                   SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent_count,
+                   SUM(CASE WHEN status = 'Leave' THEN 1 ELSE 0 END) AS leave_count,
+                   MAX(COALESCE(marked_by, recorded_by)) AS marked_by,
+                   MAX(COALESCE(marked_at, updated_at)) AS marked_at
+            FROM student_attendance
+            WHERE `date` = ? AND batch_id IS NOT NULL
+            GROUP BY batch_id
+        ");
+        $attStmt->execute([$date]);
+        $marksByBatch = [];
+        while ($row = $attStmt->fetch(PDO::FETCH_ASSOC)) {
+            $marksByBatch[(int)$row['batch_id']] = $row;
+        }
+
+        $unmarkedBatches = [];
+        $markedBatches = [];
+        $unmarkedEmptyRosterCount = 0;
+        $byTeacherMap = [];
+
+        foreach ($ongoingBatches as $b) {
+            $bid = (int)$b['id'];
+            $rawStudents = trim((string)($b['students'] ?? ''));
+            $textCount = $rawStudents !== ''
+                ? count(array_filter(array_map('trim', preg_split('/[\r\n,]+/', $rawStudents))))
+                : 0;
+            $rosterCount = max($rosterByBatch[$bid] ?? 0, $textCount, (int)($b['student_count'] ?? 0));
+            $mark = $marksByBatch[$bid] ?? null;
+            $markedCount = $mark ? (int)$mark['marked_count'] : 0;
+
+            $entry = [
+                "id" => $bid,
+                "batch_code" => $b['batch_code'] ?? '',
+                "batch_name" => $b['batch_name'] ?: ($b['topic'] ?: $b['course_name']),
+                "course_name" => $b['course_name'] ?? '',
+                "batch_time" => $b['batch_time'] ?? '',
+                "instructor_id" => $b['instructor_id'] !== null ? (int)$b['instructor_id'] : null,
+                "instructor_name" => $b['instructor_name'] ?: 'Unassigned',
+                "roster_count" => $rosterCount,
+                "empty_roster" => $rosterCount === 0,
+                "marked_count" => $markedCount,
+                "marked_by" => $mark ? ($mark['marked_by'] ?? null) : null,
+                "marked_at" => $mark ? ($mark['marked_at'] ?? null) : null
+            ];
+
+            if ($markedCount > 0) {
+                $markedBatches[] = $entry;
+            } elseif ($rosterCount === 0) {
+                $unmarkedEmptyRosterCount++;
+            } else {
+                $unmarkedBatches[] = $entry;
+                $tKey = ($entry['instructor_id'] !== null ? "id:{$entry['instructor_id']}" : "name:" . strtolower($entry['instructor_name']));
+                if (!isset($byTeacherMap[$tKey])) {
+                    $byTeacherMap[$tKey] = [
+                        "teacherId" => $entry['instructor_id'],
+                        "teacherName" => $entry['instructor_name'],
+                        "unmarkedCount" => 0,
+                        "batches" => []
+                    ];
+                }
+                $byTeacherMap[$tKey]['batches'][] = $entry;
+                $byTeacherMap[$tKey]['unmarkedCount']++;
+            }
+        }
+
+        $byTeacher = array_values($byTeacherMap);
+        usort($byTeacher, function($a, $b) {
+            if ($b['unmarkedCount'] !== $a['unmarkedCount']) {
+                return $b['unmarkedCount'] <=> $a['unmarkedCount'];
+            }
+            return strcasecmp($a['teacherName'], $b['teacherName']);
+        });
+
+        // Absent students list for counselor follow-up on this date
+        $absentParams = [$date];
+        $absentExtraWhere = "";
+        if ($isTeacherScoped && $userSub > 0) {
+            $absentExtraWhere = " AND ib.instructor_id = ?";
+            $absentParams[] = $userSub;
+        }
+        $absentStmt = $pdo->prepare("
+            SELECT sa.id, sa.student_id, sa.student_name, sa.course, sa.batch_id, sa.batch_name, sa.batch_time,
+                   sa.remarks, COALESCE(sa.marked_by, sa.recorded_by) AS marked_by, COALESCE(sa.marked_at, sa.updated_at) AS marked_at,
+                   s.phone, s.guardian_name,
+                   COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, 'Unassigned') AS instructor_name
+            FROM student_attendance sa
+            LEFT JOIN students s ON s.student_id = sa.student_id
+            LEFT JOIN institute_batches ib ON ib.id = sa.batch_id
+            LEFT JOIN portal_users u ON u.id = ib.instructor_id
+            WHERE sa.`date` = ? AND sa.status = 'Absent' {$absentExtraWhere}
+            ORDER BY sa.student_name ASC
+        ");
+        $absentStmt->execute($absentParams);
+        $absentToday = $absentStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        echo json_encode([
+            "date" => $date,
+            "totalOngoingWithRoster" => count($markedBatches) + count($unmarkedBatches),
+            "markedBatchCount" => count($markedBatches),
+            "unmarkedBatchCount" => count($unmarkedBatches),
+            "unmarkedEmptyRosterCount" => $unmarkedEmptyRosterCount,
+            "byTeacher" => $byTeacher,
+            "unmarkedBatches" => $unmarkedBatches,
+            "markedBatches" => $markedBatches,
+            "absentToday" => $absentToday
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+    }
 }
