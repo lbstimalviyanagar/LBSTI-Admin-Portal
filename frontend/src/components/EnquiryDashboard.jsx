@@ -365,301 +365,301 @@ export default function EnquiryDashboard({
 
       {/* Recent Leads Table Card */}
       {showRecentLeads && (
-      <div className="card section" id="dashboard-recent-leads">
-        <div className="card-head">
-          <div>
+        <div className="card section" id="dashboard-recent-leads">
+          <div className="card-head">
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h3 style={{ margin: 0 }}>
+                  {activeSourceFilter ? `Leads from "${activeSourceFilter}"` : "Recent leads"}
+                </h3>
+                {activeSourceFilter && (
+                  <span
+                    style={{
+                      background: '#2563eb',
+                      color: '#ffffff',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    Filtered
+                  </span>
+                )}
+              </div>
+              <p style={{ margin: '4px 0 0' }}>
+                {activeSourceFilter
+                  ? `Showing enquiries acquired through ${activeSourceFilter} (${displayedLeads.length} ${displayedLeads.length === 1 ? 'record' : 'records'})`
+                  : "The latest enquiries, newest first."}
+              </p>
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <h3 style={{ margin: 0 }}>
-                {activeSourceFilter ? `Leads from "${activeSourceFilter}"` : "Recent leads"}
-              </h3>
-              {activeSourceFilter && (
-                <span
-                  style={{
-                    background: '#2563eb',
-                    color: '#ffffff',
-                    fontSize: '0.74rem',
-                    fontWeight: 700,
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
+              <div className="followup-lang-toggle" role="group" aria-label="WhatsApp follow-up language">
+                <button
+                  type="button"
+                  className={`followup-lang-btn ${followUpLang === 'en' ? 'active' : ''}`}
+                  aria-pressed={followUpLang === 'en'}
+                  onClick={() => handleFollowUpLangChange('en')}
+                  title="Polite English WhatsApp follow-up"
                 >
-                  Filtered
-                </span>
+                  EN
+                </button>
+                <button
+                  type="button"
+                  className={`followup-lang-btn ${followUpLang === 'hi' ? 'active' : ''}`}
+                  aria-pressed={followUpLang === 'hi'}
+                  onClick={() => handleFollowUpLangChange('hi')}
+                  title="Warm Hinglish WhatsApp follow-up"
+                >
+                  Hinglish
+                </button>
+              </div>
+              {activeSourceFilter && (
+                <button
+                  className="btn sm"
+                  type="button"
+                  onClick={() => setActiveSourceFilter(null)}
+                  style={{
+                    color: '#b91c1c',
+                    borderColor: '#fca5a5',
+                    background: '#fef2f2',
+                    fontWeight: 600
+                  }}
+                  title="Reset source filter"
+                >
+                  Clear filter ✕
+                </button>
               )}
-            </div>
-            <p style={{ margin: '4px 0 0' }}>
-              {activeSourceFilter
-                ? `Showing enquiries acquired through ${activeSourceFilter} (${displayedLeads.length} ${displayedLeads.length === 1 ? 'record' : 'records'})`
-                : "The latest enquiries, newest first."}
-            </p>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <div className="followup-lang-toggle" role="group" aria-label="WhatsApp follow-up language">
-              <button
-                type="button"
-                className={`followup-lang-btn ${followUpLang === 'en' ? 'active' : ''}`}
-                aria-pressed={followUpLang === 'en'}
-                onClick={() => handleFollowUpLangChange('en')}
-                title="Polite English WhatsApp follow-up"
-              >
-                EN
-              </button>
-              <button
-                type="button"
-                className={`followup-lang-btn ${followUpLang === 'hi' ? 'active' : ''}`}
-                aria-pressed={followUpLang === 'hi'}
-                onClick={() => handleFollowUpLangChange('hi')}
-                title="Warm Hinglish WhatsApp follow-up"
-              >
-                Hinglish
-              </button>
-            </div>
-            {activeSourceFilter && (
               <button
                 className="btn sm"
                 type="button"
-                onClick={() => setActiveSourceFilter(null)}
-                style={{
-                  color: '#b91c1c',
-                  borderColor: '#fca5a5',
-                  background: '#fef2f2',
-                  fontWeight: 600
-                }}
-                title="Reset source filter"
+                onClick={() => onDrillIntoTable({
+                  source: activeSourceFilter || 'All',
+                  dateKind: 'all',
+                  from: '',
+                  to: ''
+                })}
               >
-                Clear filter ✕
+                View all <Icon name="chevR" size={16} />
               </button>
-            )}
-            <button
-              className="btn sm"
-              type="button"
-              onClick={() => onDrillIntoTable({
-                source: activeSourceFilter || 'All',
-                dateKind: 'all',
-                from: '',
-                to: ''
-              })}
-            >
-              View all <Icon name="chevR" size={16} />
-            </button>
-          </div>
-        </div>
-
-        {activeSourceFilter && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: '8px',
-              background: '#eff6ff',
-              border: '1px solid #bfdbfe',
-              padding: '10px 18px',
-              borderRadius: '8px',
-              margin: '0 20px 14px 20px',
-              fontSize: '0.88rem'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span style={{ fontWeight: 700, color: '#1e40af' }}>Active Filter:</span>
-              <span style={{ color: '#1e293b' }}>
-                Showing only leads from source <b>"{activeSourceFilter}"</b>
-              </span>
-              <span style={{ color: '#64748b', fontSize: '0.82rem' }}>
-                ({displayedLeads.length} {displayedLeads.length === 1 ? 'lead' : 'leads'} found)
-              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveSourceFilter(null)}
+          </div>
+
+          {activeSourceFilter && (
+            <div
               style={{
-                background: 'transparent',
-                border: 'none',
-                color: '#2563eb',
-                fontWeight: 700,
-                cursor: 'pointer',
-                textDecoration: 'underline',
-                fontSize: '0.84rem'
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                padding: '10px 18px',
+                borderRadius: '8px',
+                margin: '0 20px 14px 20px',
+                fontSize: '0.88rem'
               }}
             >
-              Reset to all sources ✕
-            </button>
-          </div>
-        )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 700, color: '#1e40af' }}>Active Filter:</span>
+                <span style={{ color: '#1e293b' }}>
+                  Showing only leads from source <b>"{activeSourceFilter}"</b>
+                </span>
+                <span style={{ color: '#64748b', fontSize: '0.82rem' }}>
+                  ({displayedLeads.length} {displayedLeads.length === 1 ? 'lead' : 'leads'} found)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSourceFilter(null)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#2563eb',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                  fontSize: '0.84rem'
+                }}
+              >
+                Reset to all sources ✕
+              </button>
+            </div>
+          )}
 
-        <div className="tbl-scroll">
-          {loading ? (
-            <div style={{ padding: '18px 22px' }}>
-              <div className="skel" style={{ height: '240px' }} />
-            </div>
-          ) : displayedLeads.length === 0 ? (
-            <div className="empty">
-              <div className="ei"><Icon name="inbox" size={24} /></div>
-              <b>No enquiries found{activeSourceFilter ? ` for "${activeSourceFilter}"` : " yet"}</b>
-              <span>{activeSourceFilter ? `There are no leads with source "${activeSourceFilter}" in the selected date range.` : "New leads will appear here."}</span>
-              <br />
-              {activeSourceFilter ? (
-                <button
-                  className="btn primary sm"
-                  type="button"
-                  onClick={() => setActiveSourceFilter(null)}
-                >
-                  Clear source filter
-                </button>
-              ) : (
-                <button
-                  className="btn primary"
-                  type="button"
-                  onClick={onGoToNewLead}
-                >
-                  Add an enquiry
-                </button>
-              )}
-            </div>
-          ) : (
-            <table className="mobile-card-stack">
-              <thead>
-                <tr>
-                  <th scope="col">Student</th>
-                  <th scope="col">Course</th>
-                  <th scope="col">Phone</th>
-                  <th scope="col">Source</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Counselor</th>
-                  <th scope="col">Follow-up</th>
-                  <th scope="col">Created</th>
-                  <th scope="col">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {displayedLeads.map((e) => {
-                  const d = parseDate(e.followUpDate);
-                  const isOverdue = d && dayDiff(new Date(), d) < 0;
-                  return (
-                    <tr key={e.id}>
-                      <td data-label="Student" data-card-primary>
-                        <button
-                          className="person"
-                          type="button"
-                          onClick={() => onOpenEdit(e.id)}
-                        >
-                          <span className="av" style={{ background: avColor(e.name) }}>
-                            {initials(e.name)}
-                          </span>
-                          <span>
-                            <b>{e.name || "Unnamed"}</b>
-                            <small>{e.city || e.email || ""}</small>
-                          </span>
-                        </button>
-                      </td>
-                      <td data-label="Course">{e.course || "–"}</td>
-                      <td data-label="Phone">{e.phone}</td>
-                      <td data-label="Source">{normalizeLeadSource(e.source)}</td>
-                      <td data-label="Status">
-                        <span className={`pill s-${slug(e.status)}`}>
-                          {e.status}
-                        </span>
-                      </td>
-                      <td data-label="Counselor">
-                        {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
-                      </td>
-                      <td data-label="Follow-up">
-                        {!OPEN_STATUSES.includes(normalizeStatus(e.status)) ? (
-                          <span className="muted">–</span>
-                        ) : !d ? (
-                          <span className="muted">Not set</span>
-                        ) : isOverdue ? (
-                          <span className="overdue" title="Overdue">{fmtDay(d)}</span>
-                        ) : (
-                          fmtDay(d)
-                        )}
-                      </td>
-                      <td data-label="Created">{fmtDay(e.createdAt)}</td>
-                      <td data-label="Action" data-card-actions>
-                        <div className="acts">
-                          {getTelUrl(e.phone) ? (
-                            <a
-                              className="btn sm icon"
-                              href={getTelUrl(e.phone)}
-                              title={`Call ${e.name} (${e.phone})`}
-                              aria-label={`Call ${e.name}`}
-                              style={{ textDecoration: 'none' }}
-                            >
-                              <Icon name="phone" size={15} />
-                            </a>
-                          ) : (
-                            <button
-                              className="btn sm icon"
-                              type="button"
-                              disabled
-                              title="No valid phone number"
-                              aria-label={`Call ${e.name} unavailable`}
-                            >
-                              <Icon name="phone" size={15} />
-                            </button>
-                          )}
-                          {getWhatsAppUrl(e.phone) ? (
-                            <a
-                              className="btn sm icon"
-                              href={getWhatsAppUrl(
-                                e.phone,
-                                buildEnquiryFollowUpMessage(e, {
-                                  lang: followUpLang,
-                                  latestRemark: getLatestRemarkText(e),
-                                  remarks: e.remarks
-                                })
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title={`WhatsApp ${e.name} (${followUpLang === 'hi' ? 'Hinglish' : 'EN'})`}
-                              aria-label={`WhatsApp ${e.name}`}
-                              style={{ color: '#16a34a', textDecoration: 'none' }}
-                            >
-                              <Icon name="whatsapp" size={16} />
-                            </a>
-                          ) : (
-                            <button
-                              className="btn sm icon"
-                              type="button"
-                              disabled
-                              title="No valid phone number"
-                              aria-label={`WhatsApp ${e.name} unavailable`}
-                            >
-                              <Icon name="whatsapp" size={16} />
-                            </button>
-                          )}
+          <div className="tbl-scroll">
+            {loading ? (
+              <div style={{ padding: '18px 22px' }}>
+                <div className="skel" style={{ height: '240px' }} />
+              </div>
+            ) : displayedLeads.length === 0 ? (
+              <div className="empty">
+                <div className="ei"><Icon name="inbox" size={24} /></div>
+                <b>No enquiries found{activeSourceFilter ? ` for "${activeSourceFilter}"` : " yet"}</b>
+                <span>{activeSourceFilter ? `There are no leads with source "${activeSourceFilter}" in the selected date range.` : "New leads will appear here."}</span>
+                <br />
+                {activeSourceFilter ? (
+                  <button
+                    className="btn primary sm"
+                    type="button"
+                    onClick={() => setActiveSourceFilter(null)}
+                  >
+                    Clear source filter
+                  </button>
+                ) : (
+                  <button
+                    className="btn primary"
+                    type="button"
+                    onClick={onGoToNewLead}
+                  >
+                    Add an enquiry
+                  </button>
+                )}
+              </div>
+            ) : (
+              <table className="mobile-card-stack">
+                <thead>
+                  <tr>
+                    <th scope="col">Student</th>
+                    <th scope="col">Course</th>
+                    <th scope="col">Phone</th>
+                    <th scope="col">Source</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Counselor</th>
+                    <th scope="col">Follow-up</th>
+                    <th scope="col">Created</th>
+                    <th scope="col">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {displayedLeads.map((e) => {
+                    const d = parseDate(e.followUpDate);
+                    const isOverdue = d && dayDiff(new Date(), d) < 0;
+                    return (
+                      <tr key={e.id}>
+                        <td data-label="Student" data-card-primary>
                           <button
-                            className="btn sm"
+                            className="person"
                             type="button"
                             onClick={() => onOpenEdit(e.id)}
                           >
-                            <Icon name="edit" size={15} /> Edit lead
+                            <span className="av" style={{ background: avColor(e.name) }}>
+                              {initials(e.name)}
+                            </span>
+                            <span>
+                              <b>{e.name || "Unnamed"}</b>
+                              <small>{e.city || e.email || ""}</small>
+                            </span>
                           </button>
-                          {isPendingFollowUp(e) && (
-                            <button
-                              className="btn sm ok icon"
-                              type="button"
-                              title="Confirm admission"
-                              aria-label={`Confirm admission for ${e.name}`}
-                              onClick={() => onConfirmAdmission(e.id)}
-                            >
-                              <Icon name="check" size={16} />
-                            </button>
+                        </td>
+                        <td data-label="Course">{e.course || "–"}</td>
+                        <td data-label="Phone">{e.phone}</td>
+                        <td data-label="Source">{normalizeLeadSource(e.source)}</td>
+                        <td data-label="Status">
+                          <span className={`pill s-${slug(e.status)}`}>
+                            {e.status}
+                          </span>
+                        </td>
+                        <td data-label="Counselor">
+                          {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}
+                        </td>
+                        <td data-label="Follow-up">
+                          {!OPEN_STATUSES.includes(normalizeStatus(e.status)) ? (
+                            <span className="muted">–</span>
+                          ) : !d ? (
+                            <span className="muted">Not set</span>
+                          ) : isOverdue ? (
+                            <span className="overdue" title="Overdue">{fmtDay(d)}</span>
+                          ) : (
+                            fmtDay(d)
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
+                        </td>
+                        <td data-label="Created">{fmtDay(e.createdAt)}</td>
+                        <td data-label="Action" data-card-actions>
+                          <div className="acts">
+                            {getTelUrl(e.phone) ? (
+                              <a
+                                className="btn sm icon"
+                                href={getTelUrl(e.phone)}
+                                title={`Call ${e.name} (${e.phone})`}
+                                aria-label={`Call ${e.name}`}
+                                style={{ textDecoration: 'none' }}
+                              >
+                                <Icon name="phone" size={15} />
+                              </a>
+                            ) : (
+                              <button
+                                className="btn sm icon"
+                                type="button"
+                                disabled
+                                title="No valid phone number"
+                                aria-label={`Call ${e.name} unavailable`}
+                              >
+                                <Icon name="phone" size={15} />
+                              </button>
+                            )}
+                            {getWhatsAppUrl(e.phone) ? (
+                              <a
+                                className="btn sm icon"
+                                href={getWhatsAppUrl(
+                                  e.phone,
+                                  buildEnquiryFollowUpMessage(e, {
+                                    lang: followUpLang,
+                                    latestRemark: getLatestRemarkText(e),
+                                    remarks: e.remarks
+                                  })
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`WhatsApp ${e.name} (${followUpLang === 'hi' ? 'Hinglish' : 'EN'})`}
+                                aria-label={`WhatsApp ${e.name}`}
+                                style={{ color: '#16a34a', textDecoration: 'none' }}
+                              >
+                                <Icon name="whatsapp" size={16} />
+                              </a>
+                            ) : (
+                              <button
+                                className="btn sm icon"
+                                type="button"
+                                disabled
+                                title="No valid phone number"
+                                aria-label={`WhatsApp ${e.name} unavailable`}
+                              >
+                                <Icon name="whatsapp" size={16} />
+                              </button>
+                            )}
+                            <button
+                              className="btn sm"
+                              type="button"
+                              onClick={() => onOpenEdit(e.id)}
+                            >
+                              <Icon name="edit" size={15} /> Edit lead
+                            </button>
+                            {isPendingFollowUp(e) && (
+                              <button
+                                className="btn sm ok icon"
+                                type="button"
+                                title="Confirm admission"
+                                aria-label={`Confirm admission for ${e.name}`}
+                                onClick={() => onConfirmAdmission(e.id)}
+                              >
+                                <Icon name="check" size={16} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
-      </div>
       )}
 
       {/* Analytics Charts Grid */}
