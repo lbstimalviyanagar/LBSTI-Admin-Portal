@@ -124,6 +124,9 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         username: user.username,
         fullName: user.fullName,
         role: userRole,
+        roles: Array.isArray(user.roles) && user.roles.length ? user.roles : [userRole],
+        canTeach: user.canTeach === true || ['teacher', 'faculty'].includes(userRole),
+        mustChangePassword: Boolean(user.mustChangePassword),
         menuPermissions: existingPerms,
         studentId: user.studentId || '',
         password: '',
@@ -135,6 +138,9 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         username: '',
         fullName: '',
         role: 'counselor',
+        roles: ['counselor'],
+        canTeach: false,
+        mustChangePassword: true,
         menuPermissions: COUNSELOR_DEFAULT_MENUS,
         studentId: '',
         password: '',
@@ -183,6 +189,9 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
         const patch = {
           fullName: formData.fullName,
           role: formData.role,
+          roles: Array.isArray(formData.roles) && formData.roles.length ? formData.roles : [formData.role],
+          canTeach: Boolean(formData.canTeach),
+          mustChangePassword: Boolean(formData.mustChangePassword),
           menuPermissions: ['admin', 'student'].includes(formData.role) ? null : (formData.menuPermissions || []),
           profilePhotoUrl: formData.profilePhotoUrl || null
         };
@@ -473,15 +482,73 @@ export default function UserManagementPage({ currentUser, onUpdateUser }) {
                     onChange={e => setFormData({...formData, role: e.target.value})}
                   >
                     <option value="admin">Admin</option>
-                    <option value="faculty">Faculty</option>
-                    <option value="teacher">Teacher</option>
-                    <option value="receptionist">Receptionist</option>
                     <option value="counselor">Counselor</option>
+                    <option value="teacher">Faculty / Teacher</option>
+                    <option value="social_media">Social Media</option>
+                    <option value="accountant">Accountant</option>
+                    <option value="viewer">Viewer (Read-Only)</option>
+                    <option value="faculty">Faculty (legacy)</option>
+                    <option value="receptionist">Receptionist</option>
                     <option value="staff">Staff</option>
                     <option value="user">User</option>
                     <option value="student">Student</option>
                   </select>
                 </div>
+                {formData.role !== 'student' && (
+                  <>
+                    <div className="fld full">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(formData.canTeach)}
+                          onChange={e => setFormData({ ...formData, canTeach: e.target.checked })}
+                        />
+                        <span>Can teach / Faculty (appears in Enrollments &amp; Batch faculty dropdowns)</span>
+                      </label>
+                    </div>
+                    <div className="fld full">
+                      <label>Additional Roles <small className="muted">(Multi-role support, e.g. Counselor + Social Media)</small></label>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                        {[
+                          { key: 'admin', label: 'Admin' },
+                          { key: 'counselor', label: 'Counselor' },
+                          { key: 'teacher', label: 'Faculty / Teacher' },
+                          { key: 'social_media', label: 'Social Media' },
+                          { key: 'accountant', label: 'Accountant' },
+                          { key: 'viewer', label: 'Viewer' }
+                        ].map(r => {
+                          const curRoles = Array.isArray(formData.roles) ? formData.roles : [formData.role];
+                          const checked = curRoles.includes(r.key);
+                          return (
+                            <label key={r.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: checked ? '#eff6ff' : '#f8fafc', border: `1px solid ${checked ? '#93c5fd' : '#e2e8f0'}`, borderRadius: '999px', padding: '4px 10px', fontSize: '0.8rem', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const next = checked
+                                    ? curRoles.filter(x => x !== r.key)
+                                    : Array.from(new Set([...curRoles, r.key]));
+                                  setFormData({ ...formData, roles: next.length ? next : [formData.role] });
+                                }}
+                              />
+                              <span>{r.label}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="fld full">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.84rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(formData.mustChangePassword)}
+                          onChange={e => setFormData({ ...formData, mustChangePassword: e.target.checked })}
+                        />
+                        <span>Require password change on next login</span>
+                      </label>
+                    </div>
+                  </>
+                )}
                 {formData.role === 'student' && (
                   <div className="fld full">
                     <label>Linked student record <em>*</em></label>

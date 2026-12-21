@@ -695,7 +695,28 @@ export default function App() {
     }
   };
 
-  // Build strictly unique list of counselors dynamically from assignments + users + defaults
+  // Block H: Session auto-logout after 45 minutes of inactivity
+  useEffect(() => {
+    if (!user) return undefined;
+    const TIMEOUT_MS = 45 * 60 * 1000;
+    let timer = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        addToast('You were signed out after 45 minutes of inactivity.', true);
+        logout();
+      }, TIMEOUT_MS);
+    };
+    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [user, logout, addToast]);
+
+  // Build strictly unique list of ACTIVE counselor/admin assignees (excludes inactive users like Palak Malhotra)
   const counselorList = useMemo(() => {
     const seen = new Set();
     const result = [];
@@ -708,24 +729,32 @@ export default function App() {
       }
     };
 
-    // 1. Registered portal users (faculty / staff users from database)
-    if (Array.isArray(usersList)) {
-      usersList.forEach(u => addName(u.fullName || u.full_name || u.name || u.username));
+    // 1. Active portal users eligible for lead assignment (Admin + Counselor roles only)
+    if (Array.isArray(usersList) && usersList.length > 0) {
+      usersList.forEach(u => {
+        if (u?.isActive === false) return;
+        const role = String(u?.role || '').toLowerCase();
+        const roles = Array.isArray(u?.roles) ? u.roles.map(r => String(r).toLowerCase()) : [];
+        const canCounsel = ['admin', 'counselor', 'receptionist'].includes(role)
+          || roles.some(r => ['admin', 'counselor'].includes(r));
+        if (canCounsel) {
+          addName(u.fullName || u.full_name || u.name || u.username);
+        }
+      });
+    } else {
+      COUNSELORS.forEach(addName);
     }
 
-    // 2. Default faculty names
-    COUNSELORS.forEach(addName);
-
-    // 3. Current logged in user
-    if (user) {
-      addName(user.fullName || user.name || user.username);
+    // 2. Always include current active Admin/Counselor user
+    if (user && user.isActive !== false) {
+      const role = String(user.role || '').toLowerCase();
+      if (['admin', 'counselor', 'receptionist'].includes(role)) {
+        addName(user.fullName || user.name || user.username);
+      }
     }
-
-    // 4. Any assigned counselor from enquiries
-    enquiries.forEach(e => addName(e.assignedTo));
 
     return result.sort((a, b) => a.localeCompare(b));
-  }, [usersList, enquiries, user]);
+  }, [usersList, user]);
 
   const enquiryBadgeStats = useMemo(() => (
     computeEnquiryKpis(enquiries, {

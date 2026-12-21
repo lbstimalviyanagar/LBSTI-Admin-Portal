@@ -3413,10 +3413,8 @@ td:has(.empty), td:has(.skel) {
     padding: 12px 14px !important;
   }
 
-  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Status"],
-  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Counselor"],
-  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Follow-up Date"],
-  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Inquiry Date"] {
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Inquiry Date"],
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Enquiry Date"] {
     display: none !important;
   }
 
@@ -3452,7 +3450,10 @@ td:has(.empty), td:has(.skel) {
 
   .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Course"],
   .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Phone"],
-  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Source"] {
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Source"],
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Status"],
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Counselor"],
+  .enquiries-mobile-table tbody tr:not(.empty-row) > td[data-label="Follow-up Date"] {
     gap: 8px;
     padding: 8px 0 !important;
     align-items: center;

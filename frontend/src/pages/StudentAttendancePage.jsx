@@ -55,6 +55,7 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
   // Daily attendance state: map studentId -> { status: 'Present'|'Absent'|'Leave', remarks: '' }
   const [attendanceMap, setAttendanceMap] = useState({});
   const [savingAttendance, setSavingAttendance] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [loadingDayRecords, setLoadingDayRecords] = useState(false);
 
   // History tab state
@@ -402,6 +403,7 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
       return;
     }
 
+    setSaveError('');
     setSavingAttendance(true);
     try {
       const res = await api.recordStudentAttendance(recordsToSave);
@@ -417,8 +419,10 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
         onAttendanceSaved();
       }
     } catch (err) {
-      console.error(err);
-      if (onToast) onToast(err.message || 'Failed to save attendance', true);
+      console.error('Attendance save error:', err);
+      const msg = err?.message || 'Could not save attendance. Your marked values are still on screen.';
+      setSaveError(msg);
+      if (onToast) onToast(msg, true);
     } finally {
       setSavingAttendance(false);
     }
@@ -800,6 +804,18 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
               </div>
             </div>
           </div>
+
+          {saveError && (
+            <div className="banner" role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '10px 14px', borderRadius: '10px' }}>
+              <div>
+                <b>Attendance not saved — your marks are still on screen</b>
+                <div style={{ fontSize: '0.84rem', marginTop: '2px' }}>{saveError}</div>
+              </div>
+              <button type="button" className="btn sm primary" disabled={savingAttendance} onClick={handleSaveAttendance}>
+                {savingAttendance ? 'Retrying...' : 'Retry Save'}
+              </button>
+            </div>
+          )}
 
           {lastSavedMeta && (
             <div style={{ fontSize: '0.8rem', color: '#475569', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '7px 12px' }}>

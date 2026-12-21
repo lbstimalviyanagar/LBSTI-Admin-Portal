@@ -290,7 +290,7 @@ export default function Sidebar({
                               title={badgeTitle}
                               aria-label={badgeTitle}
                             >
-                              {badgeCount > 99 ? '99+' : badgeCount}
+                              {badgeCount}
                             </span>
                           )}
                         </button>

@@ -172,7 +172,7 @@ export default function Topbar({
   const unreadAdmissions = admissionRecords.filter((adm) => !seenAdmissionIds.includes(adm.id));
   const stalePendingAdmissions = admissionRecords.filter((adm) => {
     const d = parseDate(adm.createdAt || adm.created_at || adm.submittedAt);
-    return d && dayDiff(sod(d), sod(new Date())) > 2;
+    return d && dayDiff(sod(d), sod(new Date())) >= 3;
   });
   const unassignedActiveLeadsCount = isAdmin
     ? enquiryRecords.filter((e) => isActiveLead(e) && !String(e.assignedTo || '').trim()).length
@@ -438,7 +438,7 @@ export default function Topbar({
                   fontWeight: 800
                 }}
               >
-                {actionableCount > 99 ? '99+' : actionableCount}
+                {actionableCount}
               </span>
             )}
           </button>
@@ -530,7 +530,11 @@ export default function Topbar({
                       <div>• <b>{unassignedActiveLeadsCount}</b> unassigned active lead{unassignedActiveLeadsCount === 1 ? '' : 's'}</div>
                     )}
                     {stalePendingAdmissions.length > 0 && (
-                      <div>• <b>{stalePendingAdmissions.length}</b> pending online admission{stalePendingAdmissions.length === 1 ? '' : 's'} older than 2 days</div>
+                      <div>
+                        • <b>{stalePendingAdmissions.length}</b> pending online admission{stalePendingAdmissions.length === 1 ? '' : 's'} older than 3 days:
+                        {' '}
+                        {stalePendingAdmissions.slice(0, 3).map(a => a.studentName || a.student_name || a.applicationRef || `#${a.id}`).join(', ')}
+                      </div>
                     )}
                     {unmarkedBatchesCount > 0 && (
                       <div>• <b>{unmarkedBatchesCount}</b> ongoing batch{unmarkedBatchesCount === 1 ? '' : 'es'} not marked for attendance today</div>

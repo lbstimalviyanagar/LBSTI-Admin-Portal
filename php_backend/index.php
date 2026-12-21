@@ -82,6 +82,8 @@ function requireAuth($secret) {
     $user['name'] = $account['full_name'];
     $user['role'] = strtolower(trim($account['role']));
     $user['is_active'] = (int)$account['is_active'];
+    require_once __DIR__ . '/helpers/AuditLogger.php';
+    $user['roles'] = getUserRolesList($pdo, (int)$account['id'], $user['role']);
     return $user;
 }
 
@@ -253,6 +255,15 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
 } elseif ($route === 'public/rss' && $method === 'GET') {
     require 'controllers/BlogController.php';
     getPublicRssXml($pdo);
+} elseif ($route === 'audit-logs' && $method === 'GET') {
+    $user = requireAuth($authSecret);
+    if (strtolower(trim($user['role'] ?? '')) !== 'admin') {
+        http_response_code(403);
+        echo json_encode(["message" => "Audit logs are restricted to administrators."]);
+        exit();
+    }
+    require_once __DIR__ . '/helpers/AuditLogger.php';
+    listAuditLogs($pdo);
 } elseif (strpos($route, 'public/blogs') === 0 && $method === 'POST') {
     require 'controllers/BlogController.php';
     $parts = array_values(array_filter(explode('/', trim($route, '/')), 'strlen'));

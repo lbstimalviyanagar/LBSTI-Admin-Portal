@@ -373,14 +373,23 @@ function getBatchFilterOptions($pdo) {
 
         $faculty = [];
         try {
-            $stmt = $pdo->query("SELECT id, full_name, username, role FROM portal_users WHERE (full_name IS NOT NULL AND TRIM(full_name) != '') OR (username IS NOT NULL AND TRIM(username) != '') ORDER BY full_name ASC");
+            $hasCanTeach = false;
+            try {
+                $ctChk = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'can_teach'");
+                $hasCanTeach = $ctChk && $ctChk->rowCount() > 0;
+            } catch (Exception $e) {}
+            $facWhere = $hasCanTeach
+                ? "WHERE is_active = 1 AND (COALESCE(can_teach, 0) = 1 OR LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')"
+                : "WHERE is_active = 1 AND (LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')";
+            $stmt = $pdo->query("SELECT id, full_name, username, role" . ($hasCanTeach ? ", can_teach" : "") . " FROM portal_users {$facWhere} AND ((full_name IS NOT NULL AND TRIM(full_name) != '') OR (username IS NOT NULL AND TRIM(username) != '')) ORDER BY full_name ASC");
             while ($row = $stmt->fetch()) {
                 $name = trim($row['full_name'] ?: $row['username']);
                 if ($name && strtolower($name) !== 'unassigned') {
                     $faculty[] = [
                         'id' => (int)$row['id'],
                         'name' => $name,
-                        'role' => $row['role'] ?? 'teacher'
+                        'role' => $row['role'] ?? 'teacher',
+                        'canTeach' => $hasCanTeach ? ((int)($row['can_teach'] ?? 0) === 1) : true
                     ];
                 }
             }

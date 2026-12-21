@@ -161,9 +161,12 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       api.getUsers()
         .then(users => {
           if (isMounted) {
-            setFacultyOptions(users.filter(account =>
-              account.isActive && ["teacher", "faculty"].includes(String(account.role || "").toLowerCase())
-            ));
+            setFacultyOptions(users.filter(account => {
+              if (!account?.isActive) return false;
+              const role = String(account.role || "").toLowerCase();
+              const isSahil = role === "admin" && String(account.fullName || account.name || account.username || "").toLowerCase().includes("sahil");
+              return account.canTeach === true || ["teacher", "faculty"].includes(role) || isSahil;
+            }));
           }
         })
         .catch(error => {

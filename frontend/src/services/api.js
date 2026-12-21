@@ -75,11 +75,23 @@ async function request(path, options = {}) {
     });
     text = await res.text();
   } catch (err) {
+    let isSameOrigin = true;
+    try {
+      const targetOrigin = new URL(url, window.location.origin).origin;
+      isSameOrigin = targetOrigin === window.location.origin;
+    } catch {
+      isSameOrigin = url.startsWith('/');
+    }
     const message = controller.signal.aborted
-      ? `The server did not respond within ${timeoutMs / 1000} seconds. Please try again.`
-      : `Unable to connect to the server at ${url}. Please verify that the backend is running and allows this origin.`;
+      ? `The server took too long to respond (${timeoutMs / 1000}s). Your changes are still on screen — please retry.`
+      : (typeof navigator !== 'undefined' && navigator.onLine === false)
+        ? 'You appear to be offline. Check your internet connection and tap Retry — your changes are safe on screen.'
+        : isSameOrigin
+          ? 'Could not reach the portal server right now. Check your internet connection and tap Retry — your changes are still on screen.'
+          : `Could not reach the API server (${url}). Please check your connection and try again.`;
     const customErr = new Error(message);
-    customErr.code = 0;
+    customErr.code = controller.signal.aborted ? 408 : 0;
+    customErr.isNetworkError = true;
     customErr.cause = err;
     throw customErr;
   } finally {
@@ -91,13 +103,22 @@ async function request(path, options = {}) {
     try {
       data = JSON.parse(text);
     } catch (e) {
-      if (res.ok) throw new Error(`Invalid JSON response from server (HTTP ${res.status}).`);
+      if (res.ok) throw new Error(`Server returned an unexpected response (HTTP ${res.status}). Please retry.`);
     }
   }
 
   if (!res.ok) {
-    const message = (data && (data.message || data.error)) || (text && !text.startsWith("<") ? text.trim() : `Request failed (HTTP ${res.status})`);
-    const err = new Error(message);
+    let friendly = (data && (data.message || data.error)) || (text && !text.startsWith("<") ? text.trim() : '');
+    if (res.status === 401) {
+      friendly = friendly || 'Your session has expired. Please sign in again.';
+    } else if (res.status === 403) {
+      friendly = friendly || 'You do not have permission to perform this action.';
+    } else if (res.status >= 500 && !friendly) {
+      friendly = `Server error (HTTP ${res.status}). Please try again in a moment.`;
+    } else if (!friendly) {
+      friendly = `Request failed (HTTP ${res.status}).`;
+    }
+    const err = new Error(friendly);
     err.code = res.status;
     err.data = data;
     throw err;
@@ -911,6 +932,10 @@ export const api = {
   async getUnmarkedBatches(date = "") {
     const qs = date ? `?date=${encodeURIComponent(date)}` : "";
     return request(`/student-attendance/unmarked-batches${qs}`, { method: "GET" });
+  },
+  async getAuditLogs(params = {}) {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/audit-logs${qs ? `?${qs}` : ""}`, { method: "GET" });
   },
 
   // Staff Monthly Attendance Report

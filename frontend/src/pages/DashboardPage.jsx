@@ -633,8 +633,10 @@ export default function DashboardPage({
         {isAdmin && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('attendance')} style={{ borderTop: '3px solid #06b6d4', cursor: 'pointer' }}>
             <div className="dash-kpi-label">Staff Present Today</div>
-            <div className="dash-kpi-value" style={{ color: '#0e7490' }}>{metrics.staffPresentToday} / {users.length || 8}</div>
-            <div className="dash-kpi-sub">{metrics.pendingTasks} open staff tasks</div>
+            <div className="dash-kpi-value" style={{ color: '#0e7490' }}>
+              {extraLoading ? '—' : `${metrics.staffPresentToday} / ${users.filter(u => u.isActive !== false).length || users.length || 0}`}
+            </div>
+            <div className="dash-kpi-sub">{extraLoading ? 'Loading tasks...' : `${metrics.pendingTasks} open staff tasks`}</div>
           </div>
         )}
       </div>
@@ -836,7 +838,7 @@ export default function DashboardPage({
           <div className="card" style={{ padding: '16px 18px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
               <b style={{ fontSize: '0.96rem', color: '#0f172a' }}>
-                {isTeacher ? 'My Active Batches' : `Faculty & Batch Utilization (${visibleBatches.length})`}
+                {isTeacher ? 'My Active Batches' : `Faculty & Active/Upcoming Batches (${visibleBatches.length} of ${extraData.batches.length} total)`}
               </b>
               <button type="button" className="btn sm" onClick={() => onNavigate && onNavigate('batches')}>View All</button>
             </div>

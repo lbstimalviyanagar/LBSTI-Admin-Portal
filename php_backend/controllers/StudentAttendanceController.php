@@ -6,6 +6,25 @@ require_once __DIR__ . '/StudentController.php';
 require_once __DIR__ . '/BatchController.php';
 
 function ensureStudentAttendanceTable($pdo) {
+    static $checked = false;
+    if ($checked) return;
+
+    // Fast path: if table + required columns already exist, skip DDL locks on hot requests
+    try {
+        $columnRows = $pdo->query("SHOW COLUMNS FROM `student_attendance`")->fetchAll(PDO::FETCH_ASSOC);
+        if (!empty($columnRows)) {
+            $existingCols = array_map('strtolower', array_column($columnRows, "Field"));
+            $needed = ['batch_id', 'batch_name', 'recorded_by', 'marked_by', 'marked_at', 'course'];
+            $missing = array_diff($needed, $existingCols);
+            if (empty($missing)) {
+                $checked = true;
+                return;
+            }
+        }
+    } catch (PDOException $e) {
+        // Table does not exist yet — proceed to create below
+    }
+
     $pdo->exec("CREATE TABLE IF NOT EXISTS `student_attendance` (
         `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         `student_id` VARCHAR(50) NOT NULL,
@@ -70,39 +89,66 @@ function ensureStudentAttendanceTable($pdo) {
         }
         $pdo->exec("ALTER TABLE `student_attendance` ADD UNIQUE KEY `uq_student_date_batch` (`student_id`, `date`, `batch_id`)");
     }
+    $checked = true;
 }
 
 function ensureStudentAttendanceSources($pdo) {
+    static $sourcesChecked = false;
+    if ($sourcesChecked) return;
+    $sourcesChecked = true;
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureBatchesTable($pdo);
 
+    // Only run legacy numeric student_id normalization when legacy rows actually exist
     try {
-        $pdo->exec("
-            UPDATE student_attendance sa
-            INNER JOIN students legacy_student ON CAST(legacy_student.id AS CHAR) = sa.student_id
-            SET sa.student_id = legacy_student.student_id
-            WHERE sa.student_id REGEXP '^[0-9]+$'
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM students current_student
-                  WHERE current_student.student_id = sa.student_id
-              )
-        ");
+        $hasLegacy = (int)$pdo->query("SELECT COUNT(*) FROM student_attendance WHERE student_id REGEXP '^[0-9]+$' LIMIT 1")->fetchColumn();
+        if ($hasLegacy > 0) {
+            $pdo->exec("
+                UPDATE student_attendance sa
+                INNER JOIN students legacy_student ON CAST(legacy_student.id AS CHAR) = sa.student_id
+                SET sa.student_id = legacy_student.student_id
+                WHERE sa.student_id REGEXP '^[0-9]+$'
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM students current_student
+                      WHERE current_student.student_id = sa.student_id
+                  )
+            ");
+        }
     } catch (PDOException $e) {
         error_log("Unambiguous legacy attendance ID migration failed: " . $e->getMessage());
     }
 }
 
-function attendanceRosterContainsStudent($pdo, $roster, $student) {
+function attendanceRosterContainsStudent($pdo, $roster, $student, $batchId = null) {
+    $sidExact = trim((string)($student["student_id"] ?? ""));
+    $dbId = (int)($student["id"] ?? 0);
+
+    // Check normalized enrollment & batch assignment tables first (Block A fix)
+    if ($batchId !== null && (int)$batchId > 0) {
+        try {
+            $enrChk = $pdo->prepare("SELECT 1 FROM enrollments WHERE student_id = ? AND batch_id = ? LIMIT 1");
+            $enrChk->execute([$sidExact, (int)$batchId]);
+            if ($enrChk->fetchColumn()) return true;
+        } catch (Exception $e) {}
+        if ($dbId > 0) {
+            try {
+                $sbaChk = $pdo->prepare("SELECT 1 FROM student_batch_assignments WHERE student_record_id = ? AND batch_id = ? LIMIT 1");
+                $sbaChk->execute([$dbId, (int)$batchId]);
+                if ($sbaChk->fetchColumn()) return true;
+            } catch (Exception $e) {}
+        }
+    }
+
     $tokens = array_filter(array_map(function($value) {
         return strtolower(trim($value));
     }, preg_split('/[\r\n,]+/', (string)$roster)));
-    $studentId = strtolower(trim($student["student_id"] ?? ""));
-    $studentDbId = (string)($student["id"] ?? "");
+    $studentId = strtolower($sidExact);
+    $studentDbId = (string)$dbId;
     $name = strtolower(trim($student["name"] ?? ""));
 
     foreach ($tokens as $token) {
-        if ($token === $studentId || $token === $studentDbId) return true;
+        if ($token === $studentId || ($studentDbId !== "0" && $token === $studentDbId)) return true;
     }
 
     if ($name !== "") {
@@ -328,7 +374,7 @@ function recordStudentAttendance($pdo, $body, $user = null) {
                     $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
                     continue;
                 }
-                if (!attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student)) {
+                if (!attendanceRosterContainsStudent($pdo, $batch["students"] ?? "", $student, $batch["id"])) {
                     $existingRecordStmt->execute([$student["student_id"], $date, $batch["id"]]);
                     if (!$existingRecordStmt->fetchColumn()) {
                         $errors[] = "Student {$sId} is not assigned to batch {$batchId}.";
@@ -784,18 +830,28 @@ function getUnmarkedBatchesToday($pdo, $user = null) {
     }
 
     $role = strtolower(trim((string)($user['role'] ?? '')));
-    $isTeacherScoped = in_array($role, ['teacher', 'faculty'], true);
+    $canTeach = (int)($user['can_teach'] ?? 0) === 1;
+    $isTeacherScoped = in_array($role, ['teacher', 'faculty'], true) && $role !== 'admin';
     $userSub = isset($user['sub']) ? (int)$user['sub'] : (isset($user['id']) ? (int)$user['id'] : 0);
 
     try {
+        // Guard optional Phase 5 columns in case migration hasn't run yet on Hostinger
+        $hasBatchIsDeleted = false;
+        try {
+            $chk = $pdo->query("SHOW COLUMNS FROM `institute_batches` LIKE 'is_deleted'");
+            $hasBatchIsDeleted = $chk && $chk->rowCount() > 0;
+        } catch (Exception $e) {}
+
         $batchParams = [];
-        $batchWhere = "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) = 'ongoing'";
+        $batchWhere = $hasBatchIsDeleted
+            ? "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) = 'ongoing'"
+            : "WHERE LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) = 'ongoing'";
         if ($isTeacherScoped && $userSub > 0) {
             $batchWhere .= " AND b.instructor_id = ?";
             $batchParams[] = $userSub;
         }
         $batchStmt = $pdo->prepare("
-            SELECT b.id, b.batch_code, b.batch_name, b.course_name, b.topic, b.batch_time, b.status,
+            SELECT b.id, b.batch_code, b.batch_name, b.course_name, b.topic, b.batch_time, b.status, b.`date`,
                    b.instructor_id, b.student_count, b.students,
                    COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, 'Unassigned') AS instructor_name
             FROM institute_batches b
@@ -864,11 +920,18 @@ function getUnmarkedBatchesToday($pdo, $user = null) {
 
         foreach ($ongoingBatches as $b) {
             $bid = (int)$b['id'];
+            // Skip batches whose start date is strictly in the future (not running yet today)
+            $startDate = trim((string)($b['date'] ?? ''));
+            if ($startDate !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $startDate) && $startDate > $date) {
+                continue;
+            }
             $rawStudents = trim((string)($b['students'] ?? ''));
             $textCount = $rawStudents !== ''
                 ? count(array_filter(array_map('trim', preg_split('/[\r\n,]+/', $rawStudents))))
                 : 0;
-            $rosterCount = max($rosterByBatch[$bid] ?? 0, $textCount, (int)($b['student_count'] ?? 0));
+            // Use verified roster sources ONLY (enrollments / student_batch_assignments / text tokens)
+            // Ignore stale legacy student_count integer so empty batches don't falsely inflate "67 of 67".
+            $rosterCount = max($rosterByBatch[$bid] ?? 0, $textCount);
             $mark = $marksByBatch[$bid] ?? null;
             $markedCount = $mark ? (int)$mark['marked_count'] : 0;
 
@@ -937,8 +1000,12 @@ function getUnmarkedBatchesToday($pdo, $user = null) {
         $absentStmt->execute($absentParams);
         $absentToday = $absentStmt->fetchAll(PDO::FETCH_ASSOC);
 
+        // Check if Sunday (no regular Mon-Sat batches unless marked or explicitly scheduled)
+        $isSunday = (int)$dateObj->format('N') === 7;
+
         echo json_encode([
             "date" => $date,
+            "isSunday" => $isSunday,
             "totalOngoingWithRoster" => count($markedBatches) + count($unmarkedBatches),
             "markedBatchCount" => count($markedBatches),
             "unmarkedBatchCount" => count($unmarkedBatches),

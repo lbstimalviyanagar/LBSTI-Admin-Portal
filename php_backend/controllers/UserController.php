@@ -47,12 +47,19 @@ function normalizeUser($row) {
         $avatar = trim((string)($row['profile_photo'] ?? ''));
     }
 
+    $canTeach = array_key_exists('can_teach', $row)
+        ? ((int)$row['can_teach'] === 1)
+        : (in_array(strtolower($role), ['teacher', 'faculty'], true) || stripos((string)($row['full_name'] ?? ''), 'sahil') !== false);
+
     return [
         "id" => (int)$row['id'],
         "username" => $row['username'],
         "fullName" => $row['full_name'],
         "name" => $row['full_name'],
         "role" => $role,
+        "roles" => isset($row['_roles']) && is_array($row['_roles']) ? $row['_roles'] : [strtolower($role)],
+        "canTeach" => $canTeach,
+        "mustChangePassword" => !empty($row['must_change_password']),
         "menuPermissions" => $permissions,
         "menuPermissionsConfigured" => $permissionsConfigured,
         "studentId" => $row['student_id'] ?? null,
@@ -276,7 +283,7 @@ function createUser($pdo, $body) {
         ? json_encode(array_values(array_unique($body['menuPermissions']))) 
         : null;
 
-    $allowedRoles = ['admin', 'faculty', 'teacher', 'receptionist', 'counselor', 'staff', 'user', 'student'];
+    $allowedRoles = ['admin', 'faculty', 'teacher', 'receptionist', 'counselor', 'social_media', 'accountant', 'viewer', 'staff', 'user', 'student'];
     if ($username === '' || $fullName === '' || $role === '' || $password === '') {
         http_response_code(400);
         echo json_encode(["message" => "Username, full name, role, and password are required."]);
@@ -336,7 +343,28 @@ function createUser($pdo, $body) {
             WHERE u.id = ?
         ");
         $stmt->execute([$id]);
-        $created = normalizeUser($stmt->fetch(PDO::FETCH_ASSOC));
+        $createdRow = $stmt->fetch(PDO::FETCH_ASSOC);
+        // Save optional can_teach & multi-role assignments (Block B & H)
+        try {
+            if (array_key_exists('canTeach', $body)) {
+                $ctVal = filter_var($body['canTeach'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+                $pdo->prepare("UPDATE portal_users SET can_teach = ? WHERE id = ?")->execute([$ctVal, $id]);
+                $createdRow['can_teach'] = $ctVal;
+            }
+            if (isset($body['roles']) && is_array($body['roles'])) {
+                $insUR = $pdo->prepare("INSERT IGNORE INTO user_roles (user_id, role_key, assigned_by) VALUES (?, ?, 'Admin')");
+                foreach ($body['roles'] as $rk) {
+                    $rkClean = strtolower(trim((string)$rk));
+                    if ($rkClean !== '') $insUR->execute([$id, $rkClean]);
+                }
+            } else {
+                $pdo->prepare("INSERT IGNORE INTO user_roles (user_id, role_key, assigned_by) VALUES (?, ?, 'Admin')")->execute([$id, $role]);
+            }
+        } catch (Throwable $e) {}
+        require_once __DIR__ . '/../helpers/AuditLogger.php';
+        $createdRow['_roles'] = getUserRolesList($pdo, $id, $role);
+        $created = normalizeUser($createdRow);
+        logPortalAudit($pdo, null, 'user_created', 'portal_user', $id, "Created user {$username} ({$role})", null, ['username' => $username, 'role' => $role, 'roles' => $createdRow['_roles']]);
         $pdo->commit();
 
         http_response_code(201);
@@ -382,7 +410,7 @@ function updateUser($pdo, $id, $body, $actor = null) {
         ? (is_array($body['menuPermissions']) ? json_encode(array_values(array_unique($body['menuPermissions']))) : null) 
         : null;
 
-    $allowedRoles = ['admin', 'faculty', 'teacher', 'receptionist', 'counselor', 'staff', 'user', 'student'];
+    $allowedRoles = ['admin', 'faculty', 'teacher', 'receptionist', 'counselor', 'social_media', 'accountant', 'viewer', 'staff', 'user', 'student'];
     if (!in_array($role, $allowedRoles, true)) {
         http_response_code(400);
         echo json_encode(["message" => "Select a valid account role."]);
@@ -509,6 +537,38 @@ function updateUser($pdo, $id, $body, $actor = null) {
         ");
         $stmt->execute([$id]);
         $updated = $stmt->fetch(PDO::FETCH_ASSOC);
+        try {
+            if (array_key_exists('canTeach', $body)) {
+                $ctVal = filter_var($body['canTeach'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+                $pdo->prepare("UPDATE portal_users SET can_teach = ? WHERE id = ?")->execute([$ctVal, $id]);
+                $updated['can_teach'] = $ctVal;
+            }
+            if (array_key_exists('mustChangePassword', $body)) {
+                $mcpVal = filter_var($body['mustChangePassword'], FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+                $pdo->prepare("UPDATE portal_users SET must_change_password = ? WHERE id = ?")->execute([$mcpVal, $id]);
+                $updated['must_change_password'] = $mcpVal;
+            }
+            if (isset($body['roles']) && is_array($body['roles'])) {
+                $cleanRoles = array_values(array_unique(array_filter(array_map(function($rk) {
+                    return strtolower(trim((string)$rk));
+                }, $body['roles']))));
+                if (!empty($cleanRoles)) {
+                    $pdo->prepare("DELETE FROM user_roles WHERE user_id = ?")->execute([$id]);
+                    $insUR = $pdo->prepare("INSERT IGNORE INTO user_roles (user_id, role_key, assigned_by) VALUES (?, ?, ?)");
+                    $actorNameForRole = trim((string)($actor['name'] ?? $actor['username'] ?? 'Admin'));
+                    foreach ($cleanRoles as $rk) {
+                        $insUR->execute([$id, $rk, $actorNameForRole]);
+                    }
+                }
+            }
+        } catch (Throwable $e) {}
+        require_once __DIR__ . '/../helpers/AuditLogger.php';
+        $updated['_roles'] = getUserRolesList($pdo, $id, $updated['role'] ?? $role);
+        if ($deactivatingNow) {
+            logPortalAudit($pdo, $actor, 'user_deactivated', 'portal_user', $id, "Deactivated {$current['username']}", ['isActive' => true, 'role' => $current['role']], ['isActive' => false, 'reassigned' => $reassignedSummary]);
+        } elseif (strtolower((string)$current['role']) !== strtolower((string)$role) || isset($body['roles'])) {
+            logPortalAudit($pdo, $actor, 'user_role_changed', 'portal_user', $id, "Updated roles for {$current['username']}", ['role' => $current['role']], ['role' => $role, 'roles' => $updated['_roles']]);
+        }
         $pdo->commit();
         echo json_encode(normalizeUser($updated));
     } catch (Throwable $e) {

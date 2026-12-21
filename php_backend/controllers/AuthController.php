@@ -24,14 +24,17 @@ function login($pdo, $body, $secret) {
         die(json_encode(["message" => "Incorrect username or password"]));
     }
 
-    // Track last login timestamp (Phase 3)
+    // Track last login timestamp (Phase 3 / Block F: auto-ensure column if missing)
     $loginAt = date('Y-m-d H:i:s');
     try {
         $colCheck = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'last_login_at'");
-        if ($colCheck && $colCheck->rowCount() > 0) {
-            $pdo->prepare("UPDATE portal_users SET last_login_at = ? WHERE id = ?")->execute([$loginAt, (int)$user['id']]);
+        if (!$colCheck || $colCheck->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `portal_users` ADD COLUMN `last_login_at` DATETIME DEFAULT NULL");
         }
-    } catch (Exception $e) {}
+        $pdo->prepare("UPDATE portal_users SET last_login_at = ? WHERE id = ?")->execute([$loginAt, (int)$user['id']]);
+    } catch (Exception $e) {
+        error_log('last_login_at update failed: ' . $e->getMessage());
+    }
     
     $payload = [
         "sub" => $user['id'],
@@ -66,6 +69,18 @@ function login($pdo, $body, $secret) {
     }
     
     $avatarUrl = trim((string)($user['avatar_url'] ?? '')) ?: ($user['profile_photo'] ?? null);
+    require_once __DIR__ . '/../helpers/AuditLogger.php';
+    $rolesList = getUserRolesList($pdo, (int)$user['id'], $user['role'] ?? 'counselor');
+    $canTeach = array_key_exists('can_teach', $user)
+        ? ((int)$user['can_teach'] === 1)
+        : (in_array(strtolower((string)$user['role']), ['teacher', 'faculty'], true) || stripos((string)$user['full_name'], 'sahil') !== false);
+    $mustChangePassword = !empty($user['must_change_password']);
+
+    logPortalAudit($pdo, [
+        'sub' => $user['id'],
+        'name' => $user['full_name'],
+        'role' => $user['role']
+    ], 'user_login', 'portal_user', $user['id'], "User {$user['username']} signed in");
 
     echo json_encode([
         "ok" => true,
@@ -76,6 +91,9 @@ function login($pdo, $body, $secret) {
             "name" => $user['full_name'],
             "fullName" => $user['full_name'],
             "role" => $user['role'],
+            "roles" => $rolesList,
+            "canTeach" => $canTeach,
+            "mustChangePassword" => $mustChangePassword,
             "profilePhotoUrl" => $avatarUrl,
             "avatarUrl" => $avatarUrl,
             "menuPermissions" => $permissions,

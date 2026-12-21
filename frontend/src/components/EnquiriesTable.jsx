@@ -280,7 +280,7 @@ export default function EnquiriesTable({
     { key: "status", label: "Status", sortable: true },
     { key: "assignedTo", label: "Counselor", sortable: true },
     { key: "followUpDate", label: "Follow-up", sortable: true },
-    { key: "inquiryDate", label: "Inquiry Date", sortable: true },
+    { key: "inquiryDate", label: "Enquiry Date", sortable: true },
     { key: "action", label: "Action", sortable: false }
   ];
 
@@ -700,7 +700,7 @@ export default function EnquiriesTable({
                           fmtDay(d)
                         )}
                       </td>
-                      <td data-label="Inquiry Date">{fmtDay(e.inquiryDate || e.createdAt)}</td>
+                      <td data-label="Enquiry Date">{fmtDay(e.inquiryDate || e.createdAt)}</td>
                       <td data-label="Actions" data-card-actions>
                         <div className="acts">
                           {getTelUrl(e.phone) ? (

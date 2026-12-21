@@ -2137,9 +2137,16 @@ export default function BatchesPage({ user, users = [], enrollments = [], enquir
                         style={{ width: '100%' }}
                       >
                         <option value="">Unassigned</option>
-                        {users?.map(u => (
+                        {users?.filter(u => {
+                          const isCurrent = editingBatch && String(u.id) === String(editingBatch.instructor_id);
+                          if (isCurrent) return true; // preserve legacy assignment display
+                          if (u.isActive === false) return false;
+                          const role = String(u.role || '').toLowerCase();
+                          const isSahil = role === 'admin' && String(u.fullName || u.full_name || u.username || '').toLowerCase().includes('sahil');
+                          return u.canTeach === true || ['teacher', 'faculty'].includes(role) || isSahil;
+                        }).map(u => (
                           <option key={u.id} value={u.id}>
-                            {u.fullName || u.full_name || u.username} {u.role ? `(${u.role})` : ''}
+                            {u.fullName || u.full_name || u.username} {u.role ? `(${u.role})` : ''}{u.isActive === false ? ' [Inactive]' : ''}
                           </option>
                         ))}
                       </select>

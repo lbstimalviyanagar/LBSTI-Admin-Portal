@@ -373,6 +373,18 @@ export default function CourseContentPage({ user, onToast }) {
     setSavingModule(true);
     try {
       const orderNum = Number(moduleFormData.order_index || moduleFormData.module_no || 1);
+      let desiredStatus = moduleFormData.publish_status || 'draft';
+      if (desiredStatus === 'published') {
+        const hay = `${moduleFormData.title || ''} ${moduleFormData.topic || ''} ${moduleFormData.content || ''}`.toLowerCase();
+        const looksLikeTest = /\b(test\s*\d*|dummy|placeholder|lorem ipsum|todo|update url|coming soon)\b/.test(hay);
+        const warning = looksLikeTest
+          ? `WARNING: This module appears to contain test/placeholder text ("${moduleFormData.title || moduleFormData.topic}").\n\nPre-publish checklist:\n- No test/placeholder/URL-update text\n- Accurate syllabus topic & description\n- Approved for public lbstimn.com website\n\nClick OK ONLY if you still want to publish live, or Cancel to keep as Draft.`
+          : `Publish "${moduleFormData.title || 'this module'}" live on lbstimn.com?\n\nPre-publish checklist:\n✓ No test or placeholder text\n✓ Accurate course syllabus content`;
+        if (!window.confirm(warning)) {
+          desiredStatus = 'draft';
+          if (onToast) onToast('Kept as Draft — review content before publishing live.');
+        }
+      }
       const payload = {
         ...moduleFormData,
         course_id: courseId,
@@ -382,7 +394,7 @@ export default function CourseContentPage({ user, onToast }) {
         content_order: orderNum,
         order_index: orderNum,
         module_no: orderNum,
-        publish_status: moduleFormData.publish_status || 'draft'
+        publish_status: desiredStatus
       };
       let savedMod;
       if (moduleFormData.id) {
@@ -921,6 +933,16 @@ export default function CourseContentPage({ user, onToast }) {
                                 title={pubState === 'draft' ? 'Draft — hidden from public website. Click to publish.' : 'Published — visible on public website. Click to move to draft.'}
                                 onClick={async () => {
                                   const nextState = pubState === 'draft' ? 'published' : 'draft';
+                                  if (nextState === 'published') {
+                                    const hay = `${modTitle} ${m.topic || ''} ${m.description || m.content || ''}`.toLowerCase();
+                                    const looksLikeTest = /\b(test\s*\d*|dummy|placeholder|lorem ipsum|todo|update url|coming soon)\b/.test(hay);
+                                    const ok = window.confirm(
+                                      looksLikeTest
+                                        ? `WARNING: "${modTitle}" looks like test/placeholder content.\n\nConfirm pre-publish checklist:\n- Remove any "Test" or "Update URL" text\n- Verified for public lbstimn.com\n\nPublish live anyway?`
+                                        : `Publish "${modTitle}" live to lbstimn.com?\n\nPre-publish checklist:\n✓ No test or placeholder text\n✓ Ready for students & public site`
+                                    );
+                                    if (!ok) return;
+                                  }
                                   try {
                                     await api.updateCourseContent(m.id, { publish_status: nextState });
                                     if (onToast) onToast(nextState === 'published' ? `"${modTitle}" published to website.` : `"${modTitle}" moved to Draft (hidden from website).`);

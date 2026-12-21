@@ -303,6 +303,31 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             return;
         }
 
+        // Block D: Require payment amount & UTR/reference before approving (unless explicitly bypassed as offline/cash waiver with reason)
+        $effectiveAmount = (float)($body['initialPaidAmount'] ?? ($body['paymentAmount'] ?? ($app['payment_amount'] ?? 0)));
+        $effectiveUtr = trim((string)($body['utrNumber'] ?? ($body['utr_number'] ?? ($app['utr_number'] ?? ''))));
+        $effectiveMode = strtolower(trim((string)($body['paymentMode'] ?? ($app['payment_mode'] ?? ''))));
+        if ($effectiveAmount <= 0 && empty($body['allowZeroPayment'])) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode([
+                "ok" => false,
+                "field" => "paymentAmount",
+                "message" => "Payment amount is required before approving this online admission."
+            ]);
+            return;
+        }
+        if ($effectiveMode !== 'cash' && $effectiveUtr === '' && empty($body['allowMissingUtr'])) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode([
+                "ok" => false,
+                "field" => "utrNumber",
+                "message" => "UTR / transaction reference is required before approving this online admission (unless payment mode is Cash)."
+            ]);
+            return;
+        }
+
         $batchAssigned = false;
         $initialPaymentRecorded = false;
         $initialFeeAmount = isset($body['initialPaidAmount']) ? (float)$body['initialPaidAmount'] : 0.0;

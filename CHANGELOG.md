@@ -155,3 +155,41 @@
   - Production data cleanup scripts (`phase2_cleanup_dryrun.php`, `phase4_finance_dryrun.php`, `phase5_attendance_batches_dryrun.php`) were NOT executed against production — waiting for confirmed Hostinger backup filename + Sahil's row-level approval.
   - No destructive migrations (`DROP TABLE`, `DROP COLUMN`, in-place renames), no hard deletes, no auto-merging of duplicate students, and NTC/PTC/NPTC kept strictly separate.
   - Live PHP 8/MySQL execution, Hostinger restore test on a copy DB, and visual browser walkthrough / `Rs. 60,000` live DOM check must be performed on Hostinger because `php`, `mysql`, and sandboxed Chrome are unavailable in this local environment.
+
+## 2026-12-21 — Phase 8 Final Fix (Blocks A–H)
+- **Migration added (additive-only, non-destructive, idempotent):**
+  - `php_backend/migrations/2026122101_phase8_roles_rbac_audit.php` — adds `portal_users.{can_teach, must_change_password, password_changed_at, last_login_at}`; seeds `can_teach = 1` for existing teachers/faculty and Sahil; creates `portal_roles`, `user_roles`, and `portal_audit_logs`; seeds `portal_settings` with `rbac_enforce = '0'` (safe shadow rollout), `counselor_own_leads_only = '0'`, and `session_timeout_minutes = '45'`. No `DROP`, no column renames, no data deleted.
+- **Dry-run / SQL review packs added (read-only SELECTs + commented transaction templates; NOT executed against production):**
+  - `migrations/phase8_block_c_adca_draft.sql` — locates ADCA test content (`"Test 1"`, `"Please update URL handling..."`) with commented `publish_status = 'draft'` template.
+  - `migrations/phase8_block_d_fee_reconciliation.sql` — reconciles `Rs. 3,94,000` vs `Rs. 18,500`, hidden `fee_completed = 1` with `balance > 0`, and stale Online Admissions pending `>= 3` days (surfaces **Saima**).
+  - `migrations/phase8_block_e_course_catalog.sql` — canonical course audit and commented mapping/alias template (**keeps NTC, PTC, and NPTC strictly separate**).
+  - `migrations/phase8_block_f_cleanup_dryrun.sql` — dry-run checks and commented templates for the 3 expense categories + `"Electircity"` typo, `"Test"` lead soft-delete, placeholder batches → `Draft`, and read-only surfacing of **Vinay** and **Saima**.
+- **Code fixes by block:**
+  - **Block A (Student Attendance API & Unmarked Batches):**
+    - `frontend/src/services/api.js` — replaced generic `"backend is running and allows this origin"` message on same-origin `fetch()` errors with plain-English messages (offline, timeout, same-origin server unreachable, HTTP 401/403/500), added `isNetworkError`/`408`, and added `getAuditLogs()`.
+    - `php_backend/controllers/StudentAttendanceController.php` — added `static` fast-path guards on `ensureStudentAttendanceTable()` and `ensureStudentAttendanceSources()` to avoid repeated DDL metadata locks/updates; updated `attendanceRosterContainsStudent()` to check normalized `enrollments.batch_id` and `student_batch_assignments` before legacy text tokens; fixed `getUnmarkedBatchesToday()` to guard optional `is_deleted`, skip future-dated batches, ignore stale legacy `student_count` integer, and return `isSunday`.
+    - `frontend/src/pages/StudentAttendancePage.jsx` — preserves marked values on save failure and displays an inline plain-English error banner with **Retry Save**.
+  - **Block B (Faculty / Counselor Assignment & `can_teach`):**
+    - `php_backend/controllers/BatchController.php` — `getBatchFilterOptions()` filters to active users (`is_active = 1`) with `can_teach = 1` or teacher/faculty role or Sahil.
+    - `frontend/src/components/StudentsSection.jsx`, `frontend/src/pages/BatchesPage.jsx`, `frontend/src/App.jsx` — `facultyOptions` and `counselorList` exclude inactive users (e.g., Palak Malhotra) while including Admin users who teach (Sahil) and preserving legacy inactive labels only on already-assigned historical records.
+  - **Block C (ADCA Test Content Guard):**
+    - `frontend/src/pages/CourseContentPage.jsx` — added pre-publish confirmation checklist warning on modal Save and 1-click Publish toggle flagging `"test"`, `"dummy"`, `"placeholder"`, `"lorem ipsum"`, `"todo"`, `"update url"`, and `"coming soon"`.
+  - **Block D (Fee Dues & Online Admissions):**
+    - `php_backend/controllers/AdmissionApplicationController.php` — `approveAdminAdmission()` requires `paymentAmount > 0` (unless `allowZeroPayment`) and `utrNumber` for non-cash modes (unless `allowMissingUtr`).
+    - `frontend/src/components/Topbar.jsx` — stale pending Online Admissions alert threshold set to `>= 3` days and displays applicant names (e.g., Saima).
+  - **Block F (UI/UX Polish & Label Consistency):**
+    - `frontend/src/utils/permissions.js` — `My Day` set as default landing tab for both `admin` and `counselor`; added `social_media` → `social-planner` and `accountant` → `payments`.
+    - `frontend/src/components/Sidebar.jsx` & `frontend/src/components/Topbar.jsx` — removed `99+` badge cap to display exact counts.
+    - `frontend/src/components/EnquiryDashboard.jsx` — Recent Leads status badge now uses `normalizeStatus(e.status)` so `"New Enquiry"` matches Enquiries table.
+    - `frontend/src/components/EnquiriesTable.jsx` — standardized column header label & `data-label` to `"Enquiry Date"`.
+    - `frontend/src/index.css` — fixed mobile enquiry cards so **Status**, **Counselor**, and **Follow-up Date** are always visible without opening the record (previously hidden via `display: none !important`).
+    - `frontend/src/pages/DashboardPage.jsx` — added `extraLoading` guard on Staff Present Today card and clarified batch heading to `Faculty & Active/Upcoming Batches (X of Y total)`.
+  - **Block H (Multi-Role RBAC, Audit Log & Session Security):**
+    - `php_backend/helpers/AuditLogger.php` — added `logPortalAudit`, `getUserRolesList`, `isRbacEnforced`, `userHasAnyRole`, `requireRoleForAction`, and `listAuditLogs`.
+    - `php_backend/controllers/UserController.php`, `php_backend/controllers/AuthController.php`, `php_backend/index.php` — multi-role (`admin`, `counselor`, `teacher`, `social_media`, `accountant`, `viewer`), `canTeach`, `mustChangePassword`, auto-ensured `last_login_at` updated on login, Admin-only `GET /audit-logs`, and audit log entries for `user_login`, `user_created`, `user_deactivated`, and `user_role_changed`.
+    - `frontend/src/pages/UserManagementPage.jsx` — added `canTeach`, multi-role checkboxes, `mustChangePassword`, and new role options.
+    - `frontend/src/App.jsx` — added 45-minute inactivity auto-logout (`mousedown`, `keydown`, `touchstart`, `scroll`).
+- **Intentionally deferred / NOT done:**
+  - `rbac_enforce` remains `'0'` (shadow rollout) until Sahil tests one user per role on Hostinger.
+  - All Phase 8 SQL dry-run packs (`phase8_block_{c,d,e,f}_*.sql`) await verified Hostinger MySQL backup and Sahil's row-level approval; Vinay duplicate enquiry and Saima admission remain untouched.
+  - `<AiAssistantDrawer />` remains unmounted/deferred on disk.

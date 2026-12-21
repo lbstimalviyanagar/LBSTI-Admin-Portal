@@ -560,9 +560,14 @@ export default function EnquiryDashboard({
                         <td data-label="Phone">{e.phone}</td>
                         <td data-label="Source">{normalizeLeadSource(e.source)}</td>
                         <td data-label="Status">
-                          <span className={`pill s-${slug(e.status)}`}>
-                            {e.status}
-                          </span>
+                          {(() => {
+                            const normSt = normalizeStatus(e.status);
+                            return (
+                              <span className={`pill s-${slug(normSt)}`}>
+                                {normSt}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td data-label="Counselor">
                           {canonicalCounselorName(e.assignedTo) || <span className="muted">Unassigned</span>}

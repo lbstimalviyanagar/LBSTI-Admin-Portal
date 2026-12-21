@@ -42,7 +42,10 @@ export function hasMenuAccess(user, menuId) {
 export function getDefaultTabForUser(user) {
   if (!user) return 'dashboard';
   const role = String(user.role || '').toLowerCase().trim();
-  if (role === 'student' || role === 'admin') return 'dashboard';
+  if (role === 'student') return 'dashboard';
+
+  // Block F: My Day is the default landing page for Admin & Counselor
+  if (role === 'admin') return 'my-day';
 
   if (role === 'teacher' || role === 'faculty') {
     if (hasMenuAccess(user, 'student_attendance')) return 'student-attendance';
@@ -55,6 +58,9 @@ export function getDefaultTabForUser(user) {
     const match = teacherFallbacks.find(([perm]) => hasMenuAccess(user, perm));
     return match ? match[1] : 'dashboard';
   }
+
+  if (role === 'social_media') return 'social-planner';
+  if (role === 'accountant') return 'payments';
 
   // Counselor / Staff / Other
   if (hasMenuAccess(user, 'enquiries')) return 'my-day';
