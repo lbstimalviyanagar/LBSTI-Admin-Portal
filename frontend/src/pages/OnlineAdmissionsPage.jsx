@@ -119,6 +119,22 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
   const [approveBatchId, setApproveBatchId] = useState('');
   const [approveTotalFee, setApproveTotalFee] = useState('');
   const [approveInitialPaid, setApproveInitialPaid] = useState('');
+  const [approvePaymentMode, setApprovePaymentMode] = useState('Cash');
+  const [approveUtrNumber, setApproveUtrNumber] = useState('');
+  const [approvalErrors, setApprovalErrors] = useState({});
+
+  const deriveDefaultPaymentMode = (app) => {
+    const rawMode = String(app?.payment_mode || '').trim();
+    const hasUtr = Boolean(String(app?.utr_number || '').trim());
+    if (rawMode.toLowerCase().includes('pay at campus') || rawMode.toLowerCase() === 'cash') return 'Cash';
+    if (hasUtr) {
+      if (rawMode.toLowerCase() === 'bank transfer') return 'Bank Transfer';
+      if (rawMode.toLowerCase() === 'card') return 'Card';
+      return 'UPI';
+    }
+    if (['UPI', 'Bank Transfer', 'Card', 'Cash'].includes(rawMode)) return rawMode;
+    return 'Cash';
+  };
 
   useEffect(() => {
     api.getBatches().then((list) => {
@@ -193,12 +209,17 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     setApproveBatchId(matchingBatch ? String(matchingBatch.id) : '');
     setApproveTotalFee('');
     setApproveInitialPaid('');
+    setApprovePaymentMode(deriveDefaultPaymentMode(row));
+    setApproveUtrNumber(String(row.utr_number || '').trim());
+    setApprovalErrors({});
     setDetailLoading(true);
     try {
       const res = await api.getAdmissionDetail(row.id);
       const full = res?.application || res;
       setSelectedApp(prev => ({ ...(prev && prev.id === row.id ? prev : row), ...(full || {}) }));
       setReviewNotes((full?.review_notes ?? row.review_notes) || '');
+      setApprovePaymentMode(deriveDefaultPaymentMode(full || row));
+      setApproveUtrNumber(String((full?.utr_number ?? row.utr_number) || '').trim());
     } catch (err) {
       setDetailError(err.message || 'Unable to load full application details.');
     } finally {
@@ -211,16 +232,46 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     setSelectedApp(null);
     setDetailError('');
     setReviewNotes('');
+    setApprovalErrors({});
   };
 
   const handleApprove = async (targetApp) => {
     if (!targetApp || acting) return;
+
+    const isFromDetailModal = selectedApp?.id === targetApp.id;
+    const totalFeeVal = isFromDetailModal && approveTotalFee !== '' ? Number(approveTotalFee) : 0;
+    const initialPaidVal = isFromDetailModal && approveInitialPaid !== '' ? Number(approveInitialPaid) : 0;
+    const modeVal = isFromDetailModal ? approvePaymentMode : deriveDefaultPaymentMode(targetApp);
+    const utrVal = isFromDetailModal ? approveUtrNumber.trim() : String(targetApp.utr_number || '').trim();
+
+    if (isFromDetailModal) {
+      const errs = {};
+      if (!Number.isFinite(totalFeeVal) || totalFeeVal <= 0) {
+        errs.totalFee = 'Total Course Fee is required and must be greater than 0.';
+      }
+      if (!Number.isFinite(initialPaidVal) || initialPaidVal < 0) {
+        errs.initialPaid = 'Initial Fee Received cannot be negative.';
+      } else if (Number.isFinite(totalFeeVal) && totalFeeVal > 0 && initialPaidVal > totalFeeVal) {
+        errs.initialPaid = 'Initial Fee Received cannot exceed Total Course Fee.';
+      }
+      if (initialPaidVal > 0 && modeVal !== 'Cash' && !utrVal) {
+        errs.utrNumber = 'UTR is required for non-cash payments.';
+      }
+      if (Object.keys(errs).length > 0) {
+        setApprovalErrors(errs);
+        return;
+      }
+      setApprovalErrors({});
+    }
+
     setActing('approve');
     try {
-      const payload = selectedApp?.id === targetApp.id ? {
+      const payload = isFromDetailModal ? {
         batchId: approveBatchId ? Number(approveBatchId) : undefined,
-        totalCourseFees: approveTotalFee !== '' ? Number(approveTotalFee) : 0,
-        initialPaidAmount: approveInitialPaid !== '' ? Number(approveInitialPaid) : 0,
+        totalCourseFees: totalFeeVal,
+        initialPaidAmount: initialPaidVal,
+        paymentMode: modeVal,
+        utrNumber: utrVal,
         review_notes: reviewNotes.trim()
       } : {};
       const res = await api.approveAdmission(targetApp.id, payload);
@@ -812,28 +863,94 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                       </select>
                     </label>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                      Total Course Fee (₹, Optional)
+                      <span>Total Course Fee (₹) <span style={{ color: '#dc2626' }}>*</span></span>
                       <input
                         type="number"
-                        min="0"
+                        min="1"
+                        required
                         className="input"
-                        placeholder="e.g. 15000"
+                        placeholder="e.g. 5000"
                         value={approveTotalFee}
-                        onChange={(e) => setApproveTotalFee(e.target.value)}
+                        onChange={(e) => {
+                          setApproveTotalFee(e.target.value);
+                          if (approvalErrors.totalFee || approvalErrors.initialPaid) {
+                            setApprovalErrors(prev => ({ ...prev, totalFee: '', initialPaid: '' }));
+                          }
+                        }}
                         disabled={!!acting}
+                        style={approvalErrors.totalFee ? { borderColor: '#dc2626' } : undefined}
                       />
+                      {approvalErrors.totalFee && (
+                        <span style={{ color: '#dc2626', fontSize: '0.75rem', fontWeight: 500 }}>{approvalErrors.totalFee}</span>
+                      )}
                     </label>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                      Initial Fee Received Now (₹, Optional)
+                      Initial Fee Received Now (₹, 0 if none yet)
                       <input
                         type="number"
                         min="0"
                         className="input"
-                        placeholder="e.g. 3000 (creates fee receipt)"
+                        placeholder="e.g. 5000 or 0"
                         value={approveInitialPaid}
-                        onChange={(e) => setApproveInitialPaid(e.target.value)}
+                        onChange={(e) => {
+                          setApproveInitialPaid(e.target.value);
+                          if (approvalErrors.initialPaid || approvalErrors.utrNumber) {
+                            setApprovalErrors(prev => ({ ...prev, initialPaid: '', utrNumber: '' }));
+                          }
+                        }}
                         disabled={!!acting}
+                        style={approvalErrors.initialPaid ? { borderColor: '#dc2626' } : undefined}
                       />
+                      {approvalErrors.initialPaid && (
+                        <span style={{ color: '#dc2626', fontSize: '0.75rem', fontWeight: 500 }}>{approvalErrors.initialPaid}</span>
+                      )}
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Payment Mode
+                      <select
+                        className="select"
+                        value={approvePaymentMode}
+                        onChange={(e) => {
+                          const nextMode = e.target.value;
+                          setApprovePaymentMode(nextMode);
+                          if (nextMode === 'Cash' && approvalErrors.utrNumber) {
+                            setApprovalErrors(prev => ({ ...prev, utrNumber: '' }));
+                          }
+                        }}
+                        disabled={!!acting}
+                      >
+                        <option value="Cash">Cash</option>
+                        <option value="UPI">UPI</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Card">Card</option>
+                      </select>
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      <span>
+                        UTR / Transaction Reference
+                        {Number(approveInitialPaid || 0) > 0 && approvePaymentMode !== 'Cash' ? (
+                          <span style={{ color: '#dc2626' }}> *</span>
+                        ) : (
+                          ' (Optional for Cash)'
+                        )}
+                      </span>
+                      <input
+                        type="text"
+                        className="input"
+                        placeholder={approvePaymentMode === 'Cash' ? 'Optional for Cash' : 'Enter UTR / Transaction Ref'}
+                        value={approveUtrNumber}
+                        onChange={(e) => {
+                          setApproveUtrNumber(e.target.value);
+                          if (approvalErrors.utrNumber) {
+                            setApprovalErrors(prev => ({ ...prev, utrNumber: '' }));
+                          }
+                        }}
+                        disabled={!!acting}
+                        style={approvalErrors.utrNumber ? { borderColor: '#dc2626' } : undefined}
+                      />
+                      {approvalErrors.utrNumber && (
+                        <span style={{ color: '#dc2626', fontSize: '0.75rem', fontWeight: 500 }}>{approvalErrors.utrNumber}</span>
+                      )}
                     </label>
                   </div>
                 </div>
