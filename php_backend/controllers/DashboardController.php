@@ -276,8 +276,10 @@ function getDashboardSummary($pdo, $user) {
               AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
               AND EXISTS (
                   SELECT 1 FROM enrollments ae
+                  LEFT JOIN institute_batches ab ON ab.id = ae.batch_id
                   WHERE ae.student_id = sa.student_id
                     AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+                    AND (ae.batch_id IS NULL OR (COALESCE(ab.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(ab.status, 'Ongoing'))) IN ('ongoing', 'upcoming', 'active')))
               )
         ");
         $attStmt->execute([$todayStr]);

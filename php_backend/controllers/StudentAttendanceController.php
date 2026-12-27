@@ -669,8 +669,10 @@ function getStudentAttendanceSummary($pdo) {
             AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
             AND EXISTS (
                 SELECT 1 FROM enrollments ae
+                LEFT JOIN institute_batches ab ON ab.id = ae.batch_id
                 WHERE ae.student_id = sa.student_id
                   AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+                  AND (ae.batch_id IS NULL OR (COALESCE(ab.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(ab.status, 'Ongoing'))) IN ('ongoing', 'upcoming', 'active')))
             )";
         $fromJoin = "
             FROM student_attendance sa
@@ -757,6 +759,7 @@ function getConsecutiveAbsentAlerts($pdo, $minDays = 5, $returnArray = false) {
             LEFT JOIN institute_batches b ON b.id = e.batch_id
             LEFT JOIN portal_users bu ON bu.id = b.instructor_id
             WHERE LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+              AND (e.batch_id IS NULL OR (COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) IN ('ongoing', 'upcoming', 'active')))
             GROUP BY s.student_id
         ");
         $activeStudents = [];
@@ -1074,8 +1077,10 @@ function getUnmarkedBatchesToday($pdo, $user = null) {
               AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
               AND EXISTS (
                   SELECT 1 FROM enrollments ae
+                  LEFT JOIN institute_batches ab ON ab.id = ae.batch_id
                   WHERE ae.student_id = sa.student_id
                     AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+                    AND (ae.batch_id IS NULL OR (COALESCE(ab.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(ab.status, 'Ongoing'))) IN ('ongoing', 'upcoming', 'active')))
               ) {$absentExtraWhere}
             ORDER BY sa.student_name ASC
         ");

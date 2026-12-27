@@ -264,3 +264,8 @@
   - `php_backend/controllers/FeeController.php` — ensures `status` + all void columns individually in `ensureFeesTable()` & `deleteFee()`, logs SQL errors server-side, returns clean user-facing messages.
   - `php_backend/index.php` & `frontend/src/services/api.js` — never expose raw `SQLSTATE` / `Unknown column` errors in UI; log server/console-side and show clean retry messages.
   - `frontend/src/hooks/useToast.js` & `frontend/src/components/PaymentsSection.jsx` — deduplicated identical visible error toasts globally and stopped double-toasting inside `handleConfirmVoid`.
+
+## 2026-12-27 — Final Fixes Block B: Active-Batch Enforcement in Absent Alerts & Attendance Reporting
+- **Changes (no student statuses or historical attendance rows altered):**
+  - `php_backend/controllers/StudentAttendanceController.php` & `DashboardController.php` — tightened `getConsecutiveAbsentAlerts()`, `getStudentAttendanceSummary()`, `absentToday`, and Dashboard today's counts to require Active student + Active enrollment + Active batch (`is_deleted = 0`, status in `ongoing`/`upcoming`/`active`).
+  - Confirmed `getStudentAttendance()` uses no JOINs (`SELECT sa.* FROM student_attendance sa`) and `getStudentAttendanceRoster()` joins only PKs — Aadil's two consecutive rows are genuine separate course enrollments (not a JOIN duplicate).
