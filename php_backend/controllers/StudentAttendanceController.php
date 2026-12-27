@@ -665,9 +665,16 @@ function getStudentAttendanceSummary($pdo) {
             $params[] = $faculty;
         }
 
-        $whereClause = "WHERE " . implode(" AND ", $conditions);
+        $whereClause = "WHERE " . implode(" AND ", $conditions) . "
+            AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+            AND EXISTS (
+                SELECT 1 FROM enrollments ae
+                WHERE ae.student_id = sa.student_id
+                  AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+            )";
         $fromJoin = "
             FROM student_attendance sa
+            INNER JOIN students s ON s.student_id = sa.student_id
             LEFT JOIN institute_batches ib ON ib.id = sa.batch_id
             LEFT JOIN portal_users bu ON bu.id = ib.instructor_id
         ";
@@ -744,7 +751,7 @@ function getConsecutiveAbsentAlerts($pdo, $minDays = 5, $returnArray = false) {
                    COALESCE(a.batch_time, b.batch_time) AS batch_time,
                    COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS faculty_name
             FROM students s
-            LEFT JOIN enrollments e ON e.student_id = s.student_id AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
+            INNER JOIN enrollments e ON e.student_id = s.student_id AND LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active'
             LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
             LEFT JOIN portal_users u ON u.id = a.faculty_id
             LEFT JOIN institute_batches b ON b.id = e.batch_id
@@ -1060,10 +1067,16 @@ function getUnmarkedBatchesToday($pdo, $user = null) {
                    s.phone, s.guardian_name,
                    COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, 'Unassigned') AS instructor_name
             FROM student_attendance sa
-            LEFT JOIN students s ON s.student_id = sa.student_id
+            INNER JOIN students s ON s.student_id = sa.student_id
             LEFT JOIN institute_batches ib ON ib.id = sa.batch_id
             LEFT JOIN portal_users u ON u.id = ib.instructor_id
-            WHERE sa.`date` = ? AND sa.status = 'Absent' {$absentExtraWhere}
+            WHERE sa.`date` = ? AND sa.status = 'Absent'
+              AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+              AND EXISTS (
+                  SELECT 1 FROM enrollments ae
+                  WHERE ae.student_id = sa.student_id
+                    AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+              ) {$absentExtraWhere}
             ORDER BY sa.student_name ASC
         ");
         $absentStmt->execute($absentParams);

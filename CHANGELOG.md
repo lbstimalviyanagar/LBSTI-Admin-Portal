@@ -238,3 +238,21 @@
   - `frontend/src/components/StudentsSection.jsx` — moved inline styles to `.student-edit-form`, `.student-edit-header`, `.student-edit-grid`, `.student-edit-full`, and `.student-edit-actions`; converted Address & Remarks to wrapping `<textarea>` fields.
   - `frontend/src/index.css` — changed mobile `td.mobile-edit-row form` to single-column `minmax(0, 1fr)` with `box-sizing: border-box` and `overflow-wrap: anywhere`.
   - `frontend/src/responsive-fixes.css` — on `<= 768px`, Student Edit renders as a full-viewport (`100dvh`, `z-index: 10010`) sheet with pinned header + Close button, scrollable 1-column body, and sticky **Cancel / Save Student Profile** footer above the mobile bottom nav; added `min-width: 0; overflow-wrap: anywhere` and sticky footer clearance guards on **Fee Ledger** and **Record Payment** forms.
+
+## 2026-12-27 — Issue 3: Exclude Dropped/Completed/Inactive Students from Absent Alerts & Attendance Reporting
+- **Root cause:** `getConsecutiveAbsentAlerts()` used `LEFT JOIN enrollments` (instead of `INNER JOIN` on active enrollments), so students whose enrollments were Dropped/Completed/Inactive while `students.status` stayed `Active` (e.g., Kanishk Tyagi) still matched the 5-day absent list. `absentToday`, `getStudentAttendanceSummary()`, and `DashboardController` today's counts also lacked active student + active enrollment filtering.
+- **Fixes (historical `student_attendance` rows untouched):**
+  - `php_backend/controllers/StudentAttendanceController.php` — changed `getConsecutiveAbsentAlerts()` to `INNER JOIN enrollments` (active only); added active student + active enrollment filters to `getStudentAttendanceSummary()` and `absentToday`.
+  - `php_backend/controllers/DashboardController.php` — added active student + active enrollment filters to today's attendance aggregates.
+
+## 2026-12-27 — Issue 4: Canonical Installment-Aware Fee Dues & FIFO Payment Matching
+- **Root causes fixed:** `computeFeePendingKpis()` ignored `student_installments` & due dates; `getDailyDueFeeReminders()` had `$paidThisMonth && $balance > 0` forcing paid monthly-plan students into `Overdue` and double-counted students with schedules; `createFee()` did not FIFO-match partial/monthly payments to the oldest unpaid installment; registration/enrolment fees weren't separated from tuition installments.
+- **Changes:**
+  - Created `php_backend/helpers/FeeDuesCalculator.php` — single canonical engine (`extractTuitionAmountFromFee`, `allocatePaymentToInstallmentsFifo`, `computeStudentInstallmentDues`, `computeCanonicalStudentDues`).
+    - Due/Overdue = ONLY unpaid/partially-paid installments with `due_date <= today` (IST). Future installments are strictly `Upcoming`.
+    - Paid registration/enrolment fees excluded from tuition installment allocation.
+    - Payments allocate to explicit `installmentId` or oldest unpaid installment first (FIFO), supporting partial payments.
+    - Active students with `balance > 0` and 0 installment rows go into separate **`Schedule not set`** bucket; Dropped/Completed/Inactive excluded from active dues and reported separately.
+  - `php_backend/controllers/FeeController.php` — wired `createFee()` to FIFO allocation and `getDailyDueFeeReminders()` to `computeCanonicalStudentDues()` (removed legacy double-counting DOA cycle body).
+  - `php_backend/controllers/DashboardController.php` — wired `feePendingCount` / `feePendingTotal` / `scheduleNotSetCount` / `feeNotSetCount` to `computeCanonicalStudentDues()`.
+  - `frontend/src/components/DailyFeeDuePanel.jsx` — added **`Schedule not set`** chip & tab, exact `totalDueAmount` (`₹`) sum, and excluded non-active count summary.

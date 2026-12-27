@@ -145,14 +145,25 @@ function getDashboardSummary($pdo, $user) {
             ";
             $out['students']['unassignedFacultyActive'] = (int)$pdo->query($ufSql)->fetchColumn();
 
-            $fpRow = $pdo->query("
-                SELECT COUNT(*) AS cnt, COALESCE(SUM(balance), 0) AS total_bal
-                FROM students
-                WHERE (status = 'Active' OR status IS NULL OR status = '')
-                  AND balance > 0
-            ")->fetch(PDO::FETCH_ASSOC) ?: [];
-            $out['students']['feePendingCount'] = (int)($fpRow['cnt'] ?? 0);
-            $out['students']['feePendingTotal'] = round((float)($fpRow['total_bal'] ?? 0), 2);
+            $duesHelper = __DIR__ . '/../helpers/FeeDuesCalculator.php';
+            if (file_exists($duesHelper)) {
+                require_once $duesHelper;
+                $canonicalDues = computeCanonicalStudentDues($pdo, $todayStr);
+                $out['students']['feePendingCount'] = (int)($canonicalDues['summary']['dueStudentCount'] ?? 0);
+                $out['students']['feePendingTotal'] = round((float)($canonicalDues['summary']['totalDueAmount'] ?? 0), 2);
+                $out['students']['scheduleNotSetCount'] = (int)($canonicalDues['summary']['scheduleNotSetCount'] ?? 0);
+                $out['students']['scheduleNotSetTotal'] = round((float)($canonicalDues['summary']['scheduleNotSetTotal'] ?? 0), 2);
+                $out['students']['feeNotSetCount'] = (int)($canonicalDues['summary']['feeNotSetCount'] ?? 0);
+            } else {
+                $fpRow = $pdo->query("
+                    SELECT COUNT(*) AS cnt, COALESCE(SUM(balance), 0) AS total_bal
+                    FROM students
+                    WHERE (status = 'Active' OR status IS NULL OR status = '')
+                      AND balance > 0
+                ")->fetch(PDO::FETCH_ASSOC) ?: [];
+                $out['students']['feePendingCount'] = (int)($fpRow['cnt'] ?? 0);
+                $out['students']['feePendingTotal'] = round((float)($fpRow['total_bal'] ?? 0), 2);
+            }
         }
     } catch (Throwable $e) {
         error_log('Dashboard summary students error: ' . $e->getMessage());
@@ -252,15 +263,22 @@ function getDashboardSummary($pdo, $user) {
         } catch (Throwable $e) {}
     }
 
-    // 4. Today's Attendance & Tasks aggregates
+    // 4. Today's Attendance & Tasks aggregates (Active students in Active enrollments only)
     try {
         $attStmt = $pdo->prepare("
             SELECT
-                SUM(CASE WHEN status = 'Present' THEN 1 ELSE 0 END) AS present_cnt,
-                SUM(CASE WHEN status = 'Absent' THEN 1 ELSE 0 END) AS absent_cnt,
-                SUM(CASE WHEN status = 'Leave' THEN 1 ELSE 0 END) AS leave_cnt
-            FROM student_attendance
-            WHERE `date` = ?
+                SUM(CASE WHEN sa.status = 'Present' THEN 1 ELSE 0 END) AS present_cnt,
+                SUM(CASE WHEN sa.status = 'Absent' THEN 1 ELSE 0 END) AS absent_cnt,
+                SUM(CASE WHEN sa.status = 'Leave' THEN 1 ELSE 0 END) AS leave_cnt
+            FROM student_attendance sa
+            INNER JOIN students s ON s.student_id = sa.student_id
+            WHERE sa.`date` = ?
+              AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+              AND EXISTS (
+                  SELECT 1 FROM enrollments ae
+                  WHERE ae.student_id = sa.student_id
+                    AND LOWER(TRIM(COALESCE(ae.status, 'Active'))) = 'active'
+              )
         ");
         $attStmt->execute([$todayStr]);
         $ar = $attStmt->fetch(PDO::FETCH_ASSOC) ?: [];

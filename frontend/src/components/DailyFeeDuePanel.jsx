@@ -47,6 +47,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
       tab === 'dueToday' ? (data.dueToday || []) :
       tab === 'overdue' ? (data.overdue || []) :
       tab === 'dueSoon' ? (data.dueSoon || []) :
+      tab === 'scheduleNotSet' ? (data.scheduleNotSet || []) :
       tab === 'feeCompleted' ? (data.feeCompleted || []) :
       (data.upcoming || []);
     if (!search.trim()) return base;
@@ -124,12 +125,16 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
             <span style={{ background: '#e0f2fe', color: '#0369a1', fontSize: '0.75rem', fontWeight: 600, padding: '2px 8px', borderRadius: '999px' }}>
               Upcoming: {summary.upcomingCount}
             </span>
+            <span style={{ background: '#f1f5f9', color: '#475569', fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
+              Schedule not set: {summary.scheduleNotSetCount || 0}
+            </span>
             <span style={{ background: '#dcfce7', color: '#166534', border: '1px solid #86efac', fontSize: '0.75rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
               ✓ Fee Completed: {summary.feeCompletedCount || 0}
             </span>
           </div>
           <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
-            Cycle Rule: DOA 1–10 &amp; 16–20 on exact date &bull; DOA 11–15 by 10th &bull; DOA 21–31 by 20th (Active only)
+            Installments due today or earlier only (Active students) &bull; Currently Due: <b>₹{Math.round(Number(summary.totalDueAmount || 0)).toLocaleString('en-IN')}</b> ({summary.dueStudentCount || 0} student(s))
+            {Number(summary.nonActiveCount || 0) > 0 ? ` · Excluded Non-Active: ${summary.nonActiveCount} (₹${Math.round(Number(summary.nonActiveTotal || 0)).toLocaleString('en-IN')})` : ''}
           </div>
           {reconciledBuckets && (
             <div style={{ fontSize: '0.75rem', color: '#334155', marginTop: '4px', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -182,6 +187,9 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
               </button>
               <button type="button" className={`btn sm ${tab === 'upcoming' ? 'primary' : ''}`} onClick={() => setTab('upcoming')}>
                 Upcoming ({summary.upcomingCount})
+              </button>
+              <button type="button" className={`btn sm ${tab === 'scheduleNotSet' ? 'primary' : ''}`} onClick={() => setTab('scheduleNotSet')}>
+                Schedule not set ({summary.scheduleNotSetCount || 0})
               </button>
               <button
                 type="button"
