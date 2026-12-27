@@ -54,6 +54,7 @@ function issueReceipt($pdo, $body) {
 
     $stmt = $pdo->prepare("
         SELECT f.id, f.payment_date, f.receipt_number, f.transaction_id, f.student_id, f.enrollment_id, f.student_name,
+               COALESCE(f.status, 'Paid') AS status, COALESCE(f.is_deleted, 0) AS is_deleted,
                s.student_id AS joined_student_id,
                s.name AS joined_student_name,
                s.phone AS joined_student_phone,
@@ -72,6 +73,11 @@ function issueReceipt($pdo, $body) {
     if (!$payment) {
         http_response_code(404);
         echo json_encode(["message" => "Payment record not found."]);
+        return;
+    }
+    if ((int)($payment["is_deleted"] ?? 0) === 1 || strtolower(trim((string)($payment["status"] ?? ""))) === "cancelled") {
+        http_response_code(409);
+        echo json_encode(["message" => "This payment receipt has been voided and cannot be re-issued."]);
         return;
     }
 

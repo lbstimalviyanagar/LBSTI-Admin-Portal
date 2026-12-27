@@ -659,26 +659,23 @@ export default function App() {
     }
   };
 
-  // Delete Fee Payment Handler
-  const handleDeletePayment = (id) => {
-    setConfirmDialogState({
-      isOpen: true,
-      title: "Delete this payment?",
-      message: "This removes the fee payment record permanently.",
-      confirmText: "Delete payment",
-      danger: true,
-      onConfirm: async () => {
-        try {
-          await api.deleteFee(id);
-          setFees(prev => prev.filter(f => String(f.id) !== String(id)));
-          addToast("Payment record deleted.");
-        } catch (err) {
-          addToast(err.message || "Failed to delete payment.", true);
-        } finally {
-          setConfirmDialogState(prev => ({ ...prev, isOpen: false }));
-        }
+  // Void Fee Receipt Handler (Admin only — soft-cancels & recalculates balance; never hard-deletes)
+  const handleDeletePayment = async (id, reason = '') => {
+    try {
+      const res = await api.voidFee(id, reason);
+      if (res?.fee) {
+        setFees(prev => prev.map(f => String(f.id) === String(id) ? res.fee : f));
+      } else {
+        setFees(prev => prev.map(f => String(f.id) === String(id) ? { ...f, status: 'Cancelled', isDeleted: true, cancelledReason: reason } : f));
       }
-    });
+      clearDashboardCache();
+      addToast(res?.message || "Receipt voided and moved to Audit View.");
+      await loadData(true);
+      return res;
+    } catch (err) {
+      addToast(err.message || "Failed to void receipt.", true);
+      throw err;
+    }
   };
 
   // Drill into table from charts

@@ -188,7 +188,7 @@ function getStudents($pdo, $user = null) {
     $paidTotalsBySid = [];
     $paymentCountBySid = [];
     try {
-        $feeRows = $pdo->query("SELECT student_id, enquiry_id, amount FROM fees")->fetchAll(PDO::FETCH_ASSOC);
+        $feeRows = $pdo->query("SELECT student_id, enquiry_id, amount FROM fees WHERE COALESCE(is_deleted, 0) = 0 AND (status IS NULL OR LOWER(status) <> 'cancelled')")->fetchAll(PDO::FETCH_ASSOC);
         foreach ($feeRows as $frow) {
             $sidKey = strtolower(trim((string)($frow["student_id"] ?? "")));
             if ($sidKey === "" && !empty($frow["enquiry_id"])) {
@@ -1466,6 +1466,7 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
     $rawFees = $feeStmt->fetchAll(PDO::FETCH_ASSOC);
 
     $paymentsOut = [];
+    $voidedPaymentsOut = [];
     $totalPaid = 0.0;
     $lastPaymentDate = null;
 
@@ -1477,19 +1478,16 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
                 $receiptDetails = $decoded;
             }
         }
+        $isVoided = (int)($frow["is_deleted"] ?? 0) === 1 || strtolower(trim((string)($frow["status"] ?? ""))) === "cancelled";
         $amountVal = (float)($frow["amount"] ?? 0);
-        $totalPaid += $amountVal;
         $payDate = $frow["payment_date"] ?? "";
-        if ($lastPaymentDate === null && $payDate !== "") {
-            $lastPaymentDate = $payDate;
-        }
         $yearStr = $payDate ? substr($payDate, 0, 4) : date("Y");
         $receiptNo = !empty($frow["receipt_number"])
             ? $frow["receipt_number"]
             : ("LBSTI-" . $yearStr . "-" . str_pad((string)$frow["id"], 6, "0", STR_PAD_LEFT));
         $particulars = derivePaymentParticularsLabel($frow, $receiptDetails);
 
-        $paymentsOut[] = [
+        $item = [
             "id" => (int)$frow["id"],
             "enquiryId" => (int)($frow["enquiry_id"] ?? 0),
             "studentId" => $frow["student_id"] ?: $studentIdStr,
@@ -1511,8 +1509,23 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
             "othersDescription" => $frow["others_description"] ?? ($receiptDetails["othersDescription"] ?? ""),
             "transactionId" => $frow["transaction_id"] ?? ($receiptDetails["transactionId"] ?? ""),
             "receiptDetails" => $receiptDetails,
+            "status" => $isVoided ? "Cancelled" : ($frow["status"] ?? "Paid"),
+            "isDeleted" => $isVoided,
+            "cancelledAt" => $frow["cancelled_at"] ?? null,
+            "cancelledBy" => $frow["cancelled_by"] ?? null,
+            "cancelledReason" => $frow["cancelled_reason"] ?? null,
             "createdAt" => $frow["created_at"] ?? ""
         ];
+
+        if ($isVoided) {
+            $voidedPaymentsOut[] = $item;
+            continue;
+        }
+        $totalPaid += $amountVal;
+        if ($lastPaymentDate === null && $payDate !== "") {
+            $lastPaymentDate = $payDate;
+        }
+        $paymentsOut[] = $item;
     }
 
     $enrTotalCount = count($rawEnrollments);
@@ -1611,6 +1624,7 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
         "student" => $studentNormalized,
         "enrollments" => $enrollmentsOut,
         "payments" => $paymentsOut,
+        "voidedPayments" => $voidedPaymentsOut,
         "installments" => $installmentsOut,
         "summary" => [
             "totalPaid" => round($totalPaid, 2),

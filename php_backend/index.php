@@ -515,10 +515,25 @@ if (strpos($route, 'public/courses') === 0 && $method === 'GET') {
         requireMenuPermission($user, 'payments', $pdo);
         if ($method === 'GET' && $id === 'due-reminders') getDailyDueFeeReminders($pdo);
         elseif ($method === 'POST' && $id === 'send-reminder') sendFeeReminderNotification($pdo, is_array($body) ? $body : []);
+        elseif ($method === 'POST' && is_numeric($id) && ($parts[2] ?? null) === 'void') {
+            if (strtolower(trim($user['role'] ?? '')) !== 'admin') {
+                http_response_code(403);
+                echo json_encode(["message" => "Forbidden: Only administrators can void payment receipts."]);
+                exit();
+            }
+            deleteFee($pdo, $id, $user, is_array($body) ? $body : []);
+        }
         elseif ($method === 'GET') getFees($pdo, $id);
         elseif ($method === 'POST') createFee($pdo, $body, $user);
         elseif ($method === 'PUT' || $method === 'PATCH') updateFee($pdo, $id, $body);
-        elseif ($method === 'DELETE') deleteFee($pdo, $id, $user, is_array($body) ? $body : []);
+        elseif ($method === 'DELETE') {
+            if (strtolower(trim($user['role'] ?? '')) !== 'admin') {
+                http_response_code(403);
+                echo json_encode(["message" => "Forbidden: Only administrators can void payment receipts."]);
+                exit();
+            }
+            deleteFee($pdo, $id, $user, is_array($body) ? $body : []);
+        }
     }
 } elseif (strpos($route, 'installments') === 0) {
     require 'controllers/FeeController.php';

@@ -339,9 +339,17 @@ export const api = {
     });
   },
 
-  async deleteFee(id) {
+  async deleteFee(id, reason = "") {
     return request(`/fees/${id}`, {
-      method: "DELETE"
+      method: "DELETE",
+      body: reason ? { reason } : {}
+    });
+  },
+
+  async voidFee(id, reason) {
+    return request(`/fees/${id}/void`, {
+      method: "POST",
+      body: { reason }
     });
   },
 

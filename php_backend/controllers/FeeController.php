@@ -545,15 +545,39 @@ function updateFee($pdo, $id, $body) {
 
 function deleteFee($pdo, $id, $user = null, $body = null) {
     ensureFeesTable($pdo);
+    require_once __DIR__ . '/StudentController.php';
+    ensureStudentsAndEnrollmentsTables($pdo);
+    ensureEnrollmentFeeCompletedColumns($pdo);
+    ensureStudentInstallmentsTable($pdo);
+
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    if ($role !== 'admin') {
+        http_response_code(403);
+        echo json_encode(["message" => "Forbidden: Only administrators can void payment receipts."]);
+        return;
+    }
+
     $id = (int)$id;
-    $reason = trim((string)($body['reason'] ?? 'Cancelled by admin'));
+    $reason = trim((string)($body['reason'] ?? ''));
+    if (strlen($reason) < 3) {
+        http_response_code(400);
+        echo json_encode([
+            "message" => "A reason is required to void a receipt (at least 3 characters).",
+            "field" => "reason"
+        ]);
+        return;
+    }
+
     $actor = trim((string)($user['name'] ?? $user['username'] ?? 'Admin'));
+    date_default_timezone_set('Asia/Kolkata');
     $now = date('Y-m-d H:i:s');
+    $todayStr = date('Y-m-d');
 
     // Guard soft-cancel columns if migration hasn't executed yet
     try {
         $chk = $pdo->query("SHOW COLUMNS FROM `fees` LIKE 'is_deleted'");
         if (!$chk || $chk->rowCount() === 0) {
+            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `status` VARCHAR(30) NOT NULL DEFAULT 'Paid'");
             $pdo->exec("ALTER TABLE `fees` ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0");
             $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_at` DATETIME DEFAULT NULL");
             $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_by` VARCHAR(190) DEFAULT NULL");
@@ -561,19 +585,187 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
         }
     } catch (Exception $e) {}
 
-    // Golden Rule: NEVER hard-delete financial receipts — soft-cancel preserves receipt number & audit trail
-    $stmt = $pdo->prepare("
-        UPDATE fees
-        SET status = 'Cancelled', is_deleted = 1, cancelled_at = ?, cancelled_by = ?, cancelled_reason = ?
-        WHERE id = ? AND COALESCE(is_deleted, 0) = 0
-    ");
-    $stmt->execute([$now, $actor, $reason !== '' ? $reason : 'Cancelled by admin', $id]);
-    if ($stmt->rowCount() === 0) {
-        http_response_code(404);
-        echo json_encode(["message" => "Fee payment not found or already cancelled."]);
-        return;
+    $pdo->beginTransaction();
+    try {
+        $lockStmt = $pdo->prepare("SELECT * FROM fees WHERE id = ? LIMIT 1 FOR UPDATE");
+        $lockStmt->execute([$id]);
+        $feeRow = $lockStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$feeRow) {
+            $pdo->rollBack();
+            http_response_code(404);
+            echo json_encode(["message" => "Fee payment not found."]);
+            return;
+        }
+        $alreadyVoided = (int)($feeRow['is_deleted'] ?? 0) === 1 || strtolower(trim((string)($feeRow['status'] ?? ''))) === 'cancelled';
+        if ($alreadyVoided) {
+            $pdo->rollBack();
+            http_response_code(409);
+            echo json_encode(["message" => "This receipt is already voided."]);
+            return;
+        }
+
+        // Golden Rule: NEVER hard-delete financial receipts — preserves receipt_number forever so it is never reused
+        $updFee = $pdo->prepare("
+            UPDATE fees
+            SET status = 'Cancelled', is_deleted = 1, cancelled_at = ?, cancelled_by = ?, cancelled_reason = ?, updated_at = ?
+            WHERE id = ?
+        ");
+        $updFee->execute([$now, $actor, substr($reason, 0, 255), $now, $id]);
+
+        $studentIdStr = trim((string)($feeRow['student_id'] ?? ''));
+        $enquiryId = (int)($feeRow['enquiry_id'] ?? 0);
+        $enrollmentId = trim((string)($feeRow['enrollment_id'] ?? ''));
+        $receiptNumber = trim((string)($feeRow['receipt_number'] ?? ''));
+        $voidAmount = (float)($feeRow['amount'] ?? 0);
+
+        $newStudentBalance = null;
+        $oldStudentBalance = null;
+        $activeTotalPaid = 0.0;
+
+        // 1. Recompute active total paid & student balance strictly excluding voided payments
+        if ($studentIdStr !== '' || $enquiryId > 0) {
+            $stuStmt = $pdo->prepare(
+                $studentIdStr !== ''
+                    ? "SELECT id, student_id, total_fees, balance FROM students WHERE student_id = ? LIMIT 1 FOR UPDATE"
+                    : "SELECT id, student_id, total_fees, balance FROM students WHERE id = ? LIMIT 1 FOR UPDATE"
+            );
+            $stuStmt->execute([$studentIdStr !== '' ? $studentIdStr : $enquiryId]);
+            $stu = $stuStmt->fetch(PDO::FETCH_ASSOC);
+
+            if ($stu) {
+                $sid = (string)$stu['student_id'];
+                $stuRecId = (int)$stu['id'];
+                $totalFees = (float)($stu['total_fees'] ?? 0);
+                $oldStudentBalance = (float)($stu['balance'] ?? 0);
+
+                $sumStmt = $pdo->prepare("
+                    SELECT COALESCE(SUM(amount), 0)
+                    FROM fees
+                    WHERE (student_id = ? OR enquiry_id = ?)
+                      AND COALESCE(is_deleted, 0) = 0
+                      AND (status IS NULL OR LOWER(status) <> 'cancelled')
+                ");
+                $sumStmt->execute([$sid, $stuRecId]);
+                $activeTotalPaid = round((float)$sumStmt->fetchColumn(), 2);
+
+                if ($totalFees > 0) {
+                    $newStudentBalance = max(0.0, round($totalFees - $activeTotalPaid, 2));
+                } else {
+                    $newStudentBalance = round(max(0.0, $oldStudentBalance + $voidAmount), 2);
+                }
+
+                $pdo->prepare("UPDATE students SET balance = ?, updated_at = ? WHERE id = ?")
+                    ->execute([$newStudentBalance, $now, $stuRecId]);
+
+                // 2. Recompute matching enrollment balance & reopen fee_completed if balance > 0
+                if ($enrollmentId !== '' && strtoupper($enrollmentId) !== 'BULK') {
+                    $enrStmt = $pdo->prepare("SELECT id, fee_due, balance, fee_completed FROM enrollments WHERE enrollment_id = ? LIMIT 1 FOR UPDATE");
+                    $enrStmt->execute([$enrollmentId]);
+                    $enr = $enrStmt->fetch(PDO::FETCH_ASSOC);
+                    if ($enr) {
+                        $enrFeeDue = (float)($enr['fee_due'] ?? 0);
+                        $enrPaidStmt = $pdo->prepare("
+                            SELECT COALESCE(SUM(amount), 0)
+                            FROM fees
+                            WHERE enrollment_id = ?
+                              AND COALESCE(is_deleted, 0) = 0
+                              AND (status IS NULL OR LOWER(status) <> 'cancelled')
+                        ");
+                        $enrPaidStmt->execute([$enrollmentId]);
+                        $enrActivePaid = round((float)$enrPaidStmt->fetchColumn(), 2);
+                        $newEnrBal = $enrFeeDue > 0
+                            ? max(0.0, round($enrFeeDue - $enrActivePaid, 2))
+                            : max(0.0, round((float)($enr['balance'] ?? 0) + $voidAmount, 2));
+                        if ($newEnrBal > 0) {
+                            $pdo->prepare("
+                                UPDATE enrollments
+                                SET balance = ?, fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, updated_at = ?
+                                WHERE id = ?
+                            ")->execute([$newEnrBal, $now, (int)$enr['id']]);
+                        } else {
+                            $pdo->prepare("UPDATE enrollments SET balance = ?, updated_at = ? WHERE id = ?")
+                                ->execute([0.0, $now, (int)$enr['id']]);
+                        }
+                    }
+                } elseif ($newStudentBalance > 0) {
+                    $pdo->prepare("
+                        UPDATE enrollments
+                        SET balance = GREATEST(COALESCE(balance, 0), ?),
+                            fee_completed = 0, fee_completed_at = NULL, fee_completed_by = NULL, updated_at = ?
+                        WHERE student_id = ? AND LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'
+                    ")->execute([$newStudentBalance, $now, $sid]);
+                }
+
+                // 3. Reopen any installment settled by this exact receipt reference
+                $refs = array_values(array_filter([$receiptNumber, 'FEE-' . $id]));
+                if (!empty($refs)) {
+                    $ph = implode(',', array_fill(0, count($refs), '?'));
+                    $instFind = $pdo->prepare("SELECT id, due_date FROM student_installments WHERE student_id = ? AND receipt_ref IN ({$ph})");
+                    $instFind->execute(array_merge([$sid], $refs));
+                    $instRows = $instFind->fetchAll(PDO::FETCH_ASSOC);
+                    $instReset = $pdo->prepare("
+                        UPDATE student_installments
+                        SET status = ?, paid_amount = 0, paid_date = NULL, receipt_ref = NULL, updated_at = ?
+                        WHERE id = ?
+                    ");
+                    foreach ($instRows as $ir) {
+                        $nextInstStatus = (!empty($ir['due_date']) && $ir['due_date'] < $todayStr) ? 'Overdue' : 'Pending';
+                        $instReset->execute([$nextInstStatus, $now, (int)$ir['id']]);
+                    }
+                }
+            }
+        }
+
+        $pdo->commit();
+
+        // 4. Write audit log entry
+        $auditHelper = __DIR__ . '/../helpers/AuditLogger.php';
+        if (file_exists($auditHelper)) {
+            require_once $auditHelper;
+            if (function_exists('logPortalAudit')) {
+                logPortalAudit($pdo, 'payment_voided', 'fee', (string)$id, $user, [
+                    'receiptNumber' => $receiptNumber ?: null,
+                    'amount' => $voidAmount,
+                    'studentId' => $studentIdStr ?: null,
+                    'studentBalance' => $oldStudentBalance,
+                    'status' => $feeRow['status'] ?? 'Paid'
+                ], [
+                    'status' => 'Cancelled',
+                    'isDeleted' => true,
+                    'reason' => $reason,
+                    'studentBalance' => $newStudentBalance,
+                    'activeTotalPaid' => $activeTotalPaid
+                ]);
+            }
+        }
+
+        $dashCtrl = __DIR__ . '/DashboardController.php';
+        if (file_exists($dashCtrl)) {
+            require_once $dashCtrl;
+            if (function_exists('invalidateDashboardSummaryCache')) {
+                invalidateDashboardSummaryCache();
+            }
+        }
+
+        $freshStmt = $pdo->prepare("SELECT * FROM fees WHERE id = ? LIMIT 1");
+        $freshStmt->execute([$id]);
+        $fresh = $freshStmt->fetch(PDO::FETCH_ASSOC);
+
+        echo json_encode([
+            "ok" => true,
+            "message" => "Receipt voided and preserved in Audit View. Student balance recalculated.",
+            "cancelled" => true,
+            "voided" => true,
+            "receiptNumber" => $receiptNumber ?: null,
+            "activeTotalPaid" => $activeTotalPaid,
+            "studentBalance" => $newStudentBalance,
+            "fee" => $fresh ? normalizeFee($fresh) : null
+        ]);
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["message" => "Failed to void receipt: " . $e->getMessage()]);
     }
-    echo json_encode(["message" => "Fee payment cancelled (receipt preserved for audit).", "cancelled" => true]);
 }
 
 function normalizeFee($row) {
@@ -663,10 +855,12 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
         ");
         $activeEnrollments = $enrStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        // Index fees by student_id & enquiry_id (student_record_id)
+        // Index fees by student_id & enquiry_id (student_record_id) — strictly excluding voided/cancelled receipts
         $feeStmt = $pdo->query("
             SELECT id, enquiry_id, student_id, enrollment_id, amount, payment_date, billing_month, balance
             FROM fees
+            WHERE COALESCE(is_deleted, 0) = 0
+              AND (status IS NULL OR LOWER(status) <> 'cancelled')
             ORDER BY payment_date DESC, id DESC
         ");
         $paidThisMonthByStudent = [];

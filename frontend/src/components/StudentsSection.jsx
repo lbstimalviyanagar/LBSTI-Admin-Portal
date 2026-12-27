@@ -3340,6 +3340,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
         studentId={ledgerTarget?.studentId}
         initialStudent={ledgerTarget?.initialStudent}
         canMarkFeeComplete={canMarkFeeComplete}
+        canVoidReceipt={isAdmin}
         onClose={() => setLedgerTarget(null)}
         onRecordPayment={onRecordPayment ? (payload) => {
           setLedgerTarget(null);

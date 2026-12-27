@@ -219,3 +219,15 @@
   - `php_backend/controllers/StudentController.php` — replaced non-sargable `LOWER(TRIM(student_id))` predicates with index-friendly direct equality, removed the correlated `courses` subquery, and removed the silent `UPDATE enrollments` inside the `GET` read loop.
 - **Frontend deduplication & error-state fixes:**
   - `frontend/src/services/api.js`, `frontend/src/App.jsx`, `frontend/src/pages/DashboardPage.jsx` — dashboard loads fast `dashboard/summary` KPI cards first; removed 4 duplicate background fetches (`tasks`, `admissions`, `feeDues`, `absentAlerts`); prevented the 800ms warmup from double-calling loaded/in-flight domains; deduplicated error messages so timeout sentences appear once; stopped wiping state to `[]` on failed requests; finance cards now display an inline `Unable to load` + `Retry` state instead of fake `₹0` / `₹-2,77,572`.
+
+## 2026-12-27 — Issue 1: Admin-Only Void Receipt & Audit View
+- **Backend (no hard deletes; preserves receipt numbers forever):**
+  - `php_backend/index.php` — added `POST /fees/{id}/void` and restricted both `POST /fees/{id}/void` and `DELETE /fees/{id}` strictly to `admin` role (`HTTP 403` for all other roles).
+  - `php_backend/controllers/FeeController.php` — enforced mandatory reason (`>= 3` chars), wrapped voiding in a DB transaction, preserved `receipt_number`, recalculated `students.balance`, `enrollments.balance` (reopening `fee_completed` when `balance > 0`), reopened matching `student_installments`, logged `payment_voided` in `portal_audit_logs`, invalidated dashboard summary cache, and excluded cancelled/voided rows from `getDailyDueFeeReminders()`.
+  - `php_backend/controllers/ReceiptController.php` — refused to issue or re-issue a receipt number for a voided payment (`HTTP 409`).
+  - `php_backend/controllers/StudentController.php` & `EnrollmentController.php` — excluded voided payments from `getStudents()`, `getEnrollments()`, and active `getStudentFeeLedger()` totals while exposing them separately in `voidedPayments` for the audit view.
+- **Frontend:**
+  - Created `frontend/src/components/VoidReceiptModal.jsx` (confirmation dialog with mandatory reason and quick preset chips).
+  - `frontend/src/services/api.js` — added `voidFee(id, reason)` and passed `{ reason }` in `deleteFee(id, reason)`.
+  - `frontend/src/components/PaymentsSection.jsx` — fixed `isAdminUser` strict check, replaced `"Delete"` with Admin-only `"Void receipt"`, excluded voided receipts from KPIs/totals/charts/history/CSV, and added Admin-only **`Voided Receipts (Audit View)`** tab.
+  - `frontend/src/components/StudentFeeLedgerModal.jsx`, `StudentsSection.jsx`, `App.jsx` — added Admin-only `"Void receipt"` action per payment row, inline **`Voided Receipts — Audit Trail`** section, and instant balance/KPI refresh after voiding.

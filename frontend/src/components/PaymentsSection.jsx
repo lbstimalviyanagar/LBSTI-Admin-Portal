@@ -24,9 +24,10 @@ import {
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
+import VoidReceiptModal from './VoidReceiptModal';
 import Modal from './Modal';
 import { hasMenuAccess } from '../utils/permissions';
-import { computeFeePendingKpis } from '../utils/kpis';
+import { computeFeePendingKpis, isFeeCancelled } from '../utils/kpis';
 import { useTableSort } from '../hooks/useTableSort';
 import { SortableTh } from './SortableHeader';
 
@@ -262,7 +263,9 @@ export default function PaymentsSection({
     }
   }, [quickAction, onConsumeQuickAction]);
   const [ledgerTarget, setLedgerTarget] = useState(null);
-  const isAdminUser = !user || String(user.role || '').toLowerCase() === 'admin';
+  const [voidTarget, setVoidTarget] = useState(null);
+  const [voidBusy, setVoidBusy] = useState(false);
+  const isAdminUser = Boolean(user && String(user.role || '').toLowerCase() === 'admin');
   const canManagePayments = isAdminUser || hasMenuAccess(user, 'payments');
   const canMarkFeeComplete = isAdminUser || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'students');
   
@@ -853,7 +856,29 @@ export default function PaymentsSection({
     }
   };
 
-  const baseFeesList = useMemo(() => (Array.isArray(fees) ? fees : []), [fees]);
+  const allFeesArray = useMemo(() => (Array.isArray(fees) ? fees : []), [fees]);
+  // Issue 1: Voided/cancelled receipts MUST never count in totals, KPIs, charts, or active history
+  const baseFeesList = useMemo(() => allFeesArray.filter((f) => !isFeeCancelled(f)), [allFeesArray]);
+  const voidedFeesList = useMemo(() => allFeesArray.filter((f) => isFeeCancelled(f)), [allFeesArray]);
+
+  const handleConfirmVoid = async (reason) => {
+    if (!voidTarget || voidBusy) return;
+    setVoidBusy(true);
+    try {
+      if (onDeletePayment) {
+        await onDeletePayment(voidTarget.id, reason);
+      } else {
+        await api.voidFee(voidTarget.id, reason);
+        onToast && onToast('Receipt voided and moved to Audit View.');
+        if (onRefresh) await onRefresh();
+      }
+      setVoidTarget(null);
+    } catch (err) {
+      onToast && onToast(err?.message || 'Failed to void receipt.', true);
+    } finally {
+      setVoidBusy(false);
+    }
+  };
 
   // Filtered payments by global Date Range
   const filteredFees = useMemo(() => {
@@ -1672,7 +1697,75 @@ export default function PaymentsSection({
         >
           Payment History ({historyFees.length})
         </button>
+        {isAdminUser && (
+          <button
+            className="fee-tab"
+            type="button"
+            role="tab"
+            aria-selected={feeTab === 'voided'}
+            onClick={() => setFeeTab('voided')}
+            style={voidedFeesList.length > 0 ? { color: '#991b1b' } : undefined}
+          >
+            Voided Receipts ({voidedFeesList.length})
+          </button>
+        )}
       </div>
+
+      {/* Voided Receipts Audit View (Admin Only — excluded from all KPIs & totals) */}
+      {feeTab === 'voided' && isAdminUser && (
+        <section className="card" style={{ padding: '18px' }}>
+          <div style={{ marginBottom: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#991b1b' }}>Voided Receipts — Audit View ({voidedFeesList.length})</h3>
+            <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: '0.84rem' }}>
+              Cancelled receipts are preserved permanently for audit and excluded from student balances, fee dues, monthly collection, and dashboard KPIs. Receipt numbers are never reused.
+            </p>
+          </div>
+          <div className="table-responsive tbl-scroll">
+            <table className="table mobile-card-stack" style={{ width: '100%', fontSize: '0.85rem' }}>
+              <thead>
+                <tr>
+                  <th className="col-nowrap">Receipt No</th>
+                  <th>Student</th>
+                  <th>Course</th>
+                  <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                  <th className="col-nowrap">Original Date</th>
+                  <th>Voided By</th>
+                  <th className="col-nowrap">Voided At</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {voidedFeesList.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} style={{ textAlign: 'center', padding: '24px', color: 'var(--muted)' }}>
+                      No voided receipts recorded.
+                    </td>
+                  </tr>
+                ) : voidedFeesList.map((vf) => (
+                  <tr key={vf.id} style={{ background: '#fff5f5' }}>
+                    <td data-label="Receipt No" style={{ fontFamily: 'monospace', fontWeight: 700, color: '#991b1b' }}>
+                      {vf.receiptNumber || `FEE-${vf.id}`}
+                      <div><span className="pill" style={{ background: '#fee2e2', color: '#991b1b', fontSize: '0.68rem', marginTop: '2px' }}>CANCELLED</span></div>
+                    </td>
+                    <td data-label="Student">
+                      <div style={{ fontWeight: 700 }}>{vf.studentName || 'Student'}</div>
+                      <small style={{ color: '#64748b' }}>{vf.studentId || '–'}</small>
+                    </td>
+                    <td data-label="Course">{vf.course || '–'}</td>
+                    <td data-label="Amount" style={{ textAlign: 'right', fontWeight: 700, textDecoration: 'line-through', color: '#991b1b' }}>
+                      ₹{Number(vf.amount || 0).toLocaleString('en-IN')}
+                    </td>
+                    <td data-label="Original Date" style={{ whiteSpace: 'nowrap' }}>{fmtDate(vf.paymentDate)}</td>
+                    <td data-label="Voided By">{vf.cancelledBy || 'Admin'}</td>
+                    <td data-label="Voided At" style={{ whiteSpace: 'nowrap' }}>{vf.cancelledAt ? String(vf.cancelledAt).slice(0, 16).replace('T', ' ') : '–'}</td>
+                    <td data-label="Reason" style={{ color: '#7f1d1d' }}>{vf.cancelledReason || '–'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* 1. Dashboard Tab */}
       {feeTab === 'dashboard' && (
@@ -3011,15 +3104,17 @@ export default function PaymentsSection({
                                   <span className="ic"><Icon name="edit" size={14} /></span>
                                   <span>Edit</span>
                                 </button>
-                                <button
-                                  className="btn sm danger"
-                                  type="button"
-                                  title="Delete payment record"
-                                  onClick={() => onDeletePayment(f.id)}
-                                >
-                                  <span className="ic"><Icon name="trash" size={14} /></span>
-                                  <span>Delete</span>
-                                </button>
+                                {isAdminUser && (
+                                  <button
+                                    className="btn sm danger"
+                                    type="button"
+                                    title="Void payment receipt (Admin only)"
+                                    onClick={() => setVoidTarget(f)}
+                                  >
+                                    <span className="ic"><Icon name="x" size={14} /></span>
+                                    <span>Void receipt</span>
+                                  </button>
+                                )}
                               </>
                             )}
                             <button
@@ -3650,10 +3745,19 @@ export default function PaymentsSection({
         studentId={ledgerTarget?.studentId}
         initialStudent={ledgerTarget?.initialStudent}
         canMarkFeeComplete={canMarkFeeComplete}
+        canVoidReceipt={isAdminUser}
         onClose={() => setLedgerTarget(null)}
         onRecordPayment={handleOpenRecordPaymentFromLedger}
         onFeeStatusChanged={handleRefresh}
         onToast={onToast}
+      />
+
+      <VoidReceiptModal
+        isOpen={Boolean(voidTarget)}
+        payment={voidTarget}
+        busy={voidBusy}
+        onConfirm={handleConfirmVoid}
+        onCancel={() => { if (!voidBusy) setVoidTarget(null); }}
       />
 
     </section>

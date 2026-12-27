@@ -134,7 +134,7 @@ function getEnrollments($pdo, $user = null) {
     $feesBySidCourse = [];
     $feesBySidAll = [];
     try {
-        $feeRows = $pdo->query("SELECT student_id, enquiry_id, enrollment_id, course, amount FROM fees")->fetchAll(PDO::FETCH_ASSOC);
+        $feeRows = $pdo->query("SELECT student_id, enquiry_id, enrollment_id, course, amount FROM fees WHERE COALESCE(is_deleted, 0) = 0 AND (status IS NULL OR LOWER(status) <> 'cancelled')")->fetchAll(PDO::FETCH_ASSOC);
         foreach ($feeRows as $f) {
             $amt = (float)($f["amount"] ?? 0);
             $fEnrId = strtolower(trim((string)($f["enrollment_id"] ?? "")));

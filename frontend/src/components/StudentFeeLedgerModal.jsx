@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Icon from './Icons';
 import Modal from './Modal';
+import VoidReceiptModal from './VoidReceiptModal';
 import api from '../services/api';
 import {
   FEE_ITEMS,
@@ -130,6 +131,7 @@ export default function StudentFeeLedgerModal({
   studentId,
   initialStudent = null,
   canMarkFeeComplete = true,
+  canVoidReceipt = false,
   onClose,
   onRecordPayment,
   onFeeStatusChanged,
@@ -140,6 +142,8 @@ export default function StudentFeeLedgerModal({
   const [error, setError] = useState('');
   const [confirmState, setConfirmState] = useState({ open: false, enrollment: null, isReopen: false });
   const [savingStatus, setSavingStatus] = useState(false);
+  const [voidTarget, setVoidTarget] = useState(null);
+  const [voidBusy, setVoidBusy] = useState(false);
 
   // Structured Installment Scheduler state
   const [instRows, setInstRows] = useState([]);
@@ -205,6 +209,23 @@ export default function StudentFeeLedgerModal({
   const student = ledger?.student || initialStudent || { studentId, name: 'Student' };
   const enrollments = Array.isArray(ledger?.enrollments) ? ledger.enrollments : [];
   const payments = Array.isArray(ledger?.payments) ? ledger.payments : [];
+  const voidedPayments = Array.isArray(ledger?.voidedPayments) ? ledger.voidedPayments : [];
+
+  const handleConfirmVoidReceipt = async (reason) => {
+    if (!voidTarget || voidBusy) return;
+    setVoidBusy(true);
+    try {
+      await api.voidFee(voidTarget.id, reason);
+      toast(`Receipt ${voidTarget.receiptNo || `FEE-${voidTarget.id}`} voided. Balance recalculated.`);
+      setVoidTarget(null);
+      await loadLedger();
+      if (onFeeStatusChanged) await onFeeStatusChanged();
+    } catch (err) {
+      toast(err?.message || 'Unable to void receipt.', true);
+    } finally {
+      setVoidBusy(false);
+    }
+  };
   const summary = ledger?.summary || {
     totalPaid: 0,
     totalCourseFees: 0,
@@ -1243,6 +1264,17 @@ export default function StudentFeeLedgerModal({
                                   <span className="ic"><Icon name="download" size={14} /></span>
                                   <span>Print Receipt</span>
                                 </button>
+                                {canVoidReceipt && (
+                                  <button
+                                    type="button"
+                                    className="btn sm danger"
+                                    onClick={() => setVoidTarget(pay)}
+                                    title="Void receipt (Admin only)"
+                                  >
+                                    <span className="ic"><Icon name="x" size={14} /></span>
+                                    <span>Void receipt</span>
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1251,6 +1283,45 @@ export default function StudentFeeLedgerModal({
                     </table>
                   </div>
                 </div>
+
+                {/* 5) Voided Receipts Audit Trail (excluded from totals & balance) */}
+                {voidedPayments.length > 0 && (
+                  <div className="card" style={{ padding: '14px 16px', borderLeft: '4px solid #ef4444', background: '#fff5f5' }}>
+                    <h4 style={{ margin: '0 0 8px', fontSize: '0.92rem', color: '#991b1b' }}>
+                      Voided Receipts — Audit Trail ({voidedPayments.length})
+                    </h4>
+                    <div className="table-responsive tbl-scroll">
+                      <table className="table" style={{ width: '100%', fontSize: '0.8rem', margin: 0 }}>
+                        <thead>
+                          <tr>
+                            <th className="col-nowrap">Receipt No</th>
+                            <th className="col-nowrap">Original Date</th>
+                            <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                            <th>Voided By</th>
+                            <th className="col-nowrap">Voided At</th>
+                            <th>Reason</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {voidedPayments.map((vp) => (
+                            <tr key={vp.id}>
+                              <td style={{ fontFamily: 'monospace', fontWeight: 700, color: '#991b1b' }}>
+                                {vp.receiptNo} <span className="pill" style={{ background: '#fee2e2', color: '#991b1b', fontSize: '0.66rem' }}>CANCELLED</span>
+                              </td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{fmtDate(vp.paymentDate)}</td>
+                              <td style={{ textAlign: 'right', textDecoration: 'line-through', color: '#991b1b', fontWeight: 700 }}>
+                                ₹{Number(vp.amount || 0).toLocaleString('en-IN')}
+                              </td>
+                              <td>{vp.cancelledBy || 'Admin'}</td>
+                              <td style={{ whiteSpace: 'nowrap' }}>{vp.cancelledAt ? formatIstDateTime(vp.cancelledAt) : '–'}</td>
+                              <td style={{ color: '#7f1d1d' }}>{vp.cancelledReason || '–'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -1266,6 +1337,14 @@ export default function StudentFeeLedgerModal({
         busy={savingStatus}
         onConfirm={handleConfirmStatusChange}
         onCancel={() => !savingStatus && setConfirmState({ open: false, enrollment: null, isReopen: false })}
+      />
+
+      <VoidReceiptModal
+        isOpen={Boolean(voidTarget)}
+        payment={voidTarget}
+        busy={voidBusy}
+        onConfirm={handleConfirmVoidReceipt}
+        onCancel={() => { if (!voidBusy) setVoidTarget(null); }}
       />
     </>
   );
