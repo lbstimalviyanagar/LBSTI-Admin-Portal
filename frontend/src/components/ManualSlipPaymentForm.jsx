@@ -156,6 +156,27 @@ export function printManualSlipReceipt(fee, receiptNumber, studentInfo = {}, sta
 const makeEmptyLines = () =>
   Object.fromEntries(SLIP_CATEGORIES.map(({ key }) => [key, { total: '', paidNow: '' }]));
 
+const getFatherName = (student) => {
+  const raw = String(
+    student?.guardianName ||
+    student?.fatherName ||
+    student?.guardian_name ||
+    student?.father_name ||
+    ''
+  ).trim();
+  return raw;
+};
+
+const formatPhoneEnding = (phone) => {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return 'Not recorded';
+  if (digits.length <= 4) return digits;
+  return `•••• ${digits.slice(-4)}`;
+};
+
+const getEnrollmentBatchTime = (enr) =>
+  String(enr?.batchTime || enr?.assignedBatchTime || enr?.batch?.batchTime || enr?.batch?.timing || '').trim();
+
 export default function ManualSlipPaymentForm({
   user,
   students = [],
@@ -170,9 +191,11 @@ export default function ManualSlipPaymentForm({
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [highlightedIdx, setHighlightedIdx] = useState(0);
   const [selectedStudent, setSelectedStudent] = useState(null);
   const [selectedCourse, setSelectedCourse] = useState('');
   const [selectedEnrollmentId, setSelectedEnrollmentId] = useState('');
+  const [selectedBatchTime, setSelectedBatchTime] = useState('');
   const [paymentDate, setPaymentDate] = useState(todayIst);
   const [lines, setLines] = useState(makeEmptyLines);
   const [confirmAdvance, setConfirmAdvance] = useState(false);
@@ -183,14 +206,83 @@ export default function ManualSlipPaymentForm({
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const searchRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const dropdownListRef = useRef(null);
 
   useEffect(() => {
     const onDocClick = (e) => {
-      if (searchRef.current && !searchRef.current.contains(e.target)) setSearchOpen(false);
+      if (searchRef.current && !searchRef.current.contains(e.target)) {
+        setSearchOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('touchstart', onDocClick);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('touchstart', onDocClick);
+    };
   }, []);
+
+  // Build searchable options: ONE row per ACTIVE enrollment (so multi-course students record against the exact course)
+  const searchOptions = useMemo(() => {
+    const enrBySid = new Map();
+    (Array.isArray(enrollments) ? enrollments : []).forEach((enr) => {
+      if (!enr) return;
+      const sid = String(enr.studentId || '').trim().toLowerCase();
+      if (!sid) return;
+      if (!enrBySid.has(sid)) enrBySid.set(sid, []);
+      enrBySid.get(sid).push(enr);
+    });
+
+    const opts = [];
+    (Array.isArray(students) ? students : []).forEach((st) => {
+      if (!st) return;
+      const sid = String(st.studentId || '').trim().toLowerCase();
+      const linked = sid ? (enrBySid.get(sid) || []) : [];
+      const activeEnrs = linked.filter((e) => {
+        const s = String(e.status || 'Active').trim().toLowerCase();
+        return s === '' || s === 'active' || s === 'ongoing' || s === 'enrolled';
+      });
+      const father = getFatherName(st);
+      const phoneRaw = String(st.phone || '').trim();
+      const phoneDigits = phoneRaw.replace(/\D/g, '');
+
+      if (activeEnrs.length > 0) {
+        activeEnrs.forEach((enr) => {
+          const enrBal = Number(enr.balance || 0);
+          const bal = enrBal > 0 ? enrBal : Number(st.balance || 0);
+          opts.push({
+            optionKey: `${st.id || st.studentId}::${enr.enrollmentId || enr.id || enr.course}`,
+            student: st,
+            enrollment: enr,
+            course: String(enr.course || '').trim() || 'Course',
+            enrollmentId: String(enr.enrollmentId || '').trim(),
+            batchTime: getEnrollmentBatchTime(enr),
+            fatherName: father,
+            phone: phoneRaw,
+            phoneDigits,
+            balance: Number.isFinite(bal) && bal > 0 ? bal : 0
+          });
+        });
+      } else {
+        const fallbackEnr = linked[0] || null;
+        const bal = Number(st.balance || 0);
+        opts.push({
+          optionKey: `${st.id || st.studentId}::default`,
+          student: st,
+          enrollment: fallbackEnr,
+          course: String(fallbackEnr?.course || st.course || '').trim() || 'No active course',
+          enrollmentId: String(fallbackEnr?.enrollmentId || '').trim(),
+          batchTime: getEnrollmentBatchTime(fallbackEnr),
+          fatherName: father,
+          phone: phoneRaw,
+          phoneDigits,
+          balance: Number.isFinite(bal) && bal > 0 ? bal : 0
+        });
+      }
+    });
+    return opts;
+  }, [students, enrollments]);
 
   // Pre-fill when opened from Student Ledger or Dashboard
   useEffect(() => {
@@ -199,7 +291,8 @@ export default function ManualSlipPaymentForm({
     const match = students.find(s => String(s.studentId || '').toLowerCase() === String(sid).toLowerCase()) || prefill.student || null;
     if (match) {
       setSelectedStudent(match);
-      setSearchQuery(`${match.name || ''} (${match.studentId || ''})`);
+      setSearchQuery('');
+      setSearchOpen(false);
     }
     if (prefill.course) setSelectedCourse(prefill.course);
     if (prefill.enrollmentId) setSelectedEnrollmentId(prefill.enrollmentId);
@@ -218,23 +311,87 @@ export default function ManualSlipPaymentForm({
       const firstActive = studentEnrollments.find(e => String(e.status || 'Active').toLowerCase() === 'active') || studentEnrollments[0];
       setSelectedCourse(firstActive.course || '');
       setSelectedEnrollmentId(firstActive.enrollmentId || '');
+      setSelectedBatchTime(getEnrollmentBatchTime(firstActive));
     }
   }, [selectedStudent, studentEnrollments, selectedCourse]);
 
-  const filteredStudents = useMemo(() => {
+  // Match by name, student ID, mobile number, or father's name (max 10 rows)
+  const filteredOptions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return students.slice(0, 12);
-    return students.filter(s =>
-      String(s.name || '').toLowerCase().includes(q) ||
-      String(s.studentId || '').toLowerCase().includes(q) ||
-      String(s.phone || '').includes(q)
-    ).slice(0, 12);
-  }, [students, searchQuery]);
+    const qDigits = q.replace(/\D/g, '');
+    if (!q) return searchOptions.slice(0, 10);
+    return searchOptions.filter((opt) => {
+      const nameMatch = String(opt.student?.name || '').toLowerCase().includes(q);
+      const idMatch = String(opt.student?.studentId || '').toLowerCase().includes(q);
+      const fatherMatch = opt.fatherName.toLowerCase().includes(q);
+      const phoneMatch = qDigits.length >= 2 && opt.phoneDigits.includes(qDigits);
+      const courseMatch = opt.course.toLowerCase().includes(q);
+      return nameMatch || idMatch || fatherMatch || phoneMatch || courseMatch;
+    }).slice(0, 10);
+  }, [searchOptions, searchQuery]);
+
+  useEffect(() => {
+    setHighlightedIdx(0);
+  }, [searchQuery, searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen || !dropdownListRef.current) return;
+    const activeEl = dropdownListRef.current.querySelector(`[data-opt-idx="${highlightedIdx}"]`);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightedIdx, searchOpen]);
+
+  const selectOption = (opt) => {
+    if (!opt?.student) return;
+    setSelectedStudent(opt.student);
+    setSelectedCourse(opt.course === 'No active course' ? '' : opt.course);
+    setSelectedEnrollmentId(opt.enrollmentId || '');
+    setSelectedBatchTime(opt.batchTime || '');
+    setSearchQuery('');
+    setSearchOpen(false);
+    setErrors(prev => ({ ...prev, student: '' }));
+  };
+
+  const handleChangeStudent = () => {
+    setSelectedStudent(null);
+    setSelectedCourse('');
+    setSelectedEnrollmentId('');
+    setSelectedBatchTime('');
+    setSearchQuery('');
+    setSearchOpen(true);
+    setTimeout(() => searchInputRef.current?.focus(), 0);
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (!searchOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      setSearchOpen(true);
+      return;
+    }
+    if (!searchOpen) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (filteredOptions.length ? (prev + 1) % filteredOptions.length : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIdx((prev) => (filteredOptions.length ? (prev - 1 + filteredOptions.length) % filteredOptions.length : 0));
+    } else if (e.key === 'Enter') {
+      if (filteredOptions[highlightedIdx]) {
+        e.preventDefault();
+        selectOption(filteredOptions[highlightedIdx]);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setSearchOpen(false);
+    }
+  };
 
   const activeEnrollment = studentEnrollments.find(e => e.course === selectedCourse) || studentEnrollments[0] || null;
   const currentCourseBalance = activeEnrollment && Number(activeEnrollment.balance || 0) > 0
     ? Number(activeEnrollment.balance)
     : Number(selectedStudent?.balance || 0);
+  const selectedFatherName = selectedStudent ? getFatherName(selectedStudent) : '';
+  const selectedBatchDisplay = selectedBatchTime || getEnrollmentBatchTime(activeEnrollment);
 
   const summary = useMemo(() => {
     let totalPayable = 0;
@@ -285,8 +442,10 @@ export default function ManualSlipPaymentForm({
   const resetForm = () => {
     setSelectedStudent(null);
     setSearchQuery('');
+    setSearchOpen(false);
     setSelectedCourse('');
     setSelectedEnrollmentId('');
+    setSelectedBatchTime('');
     setPaymentDate(todayIst);
     setLines(makeEmptyLines());
     setConfirmAdvance(false);
@@ -375,238 +534,260 @@ export default function ManualSlipPaymentForm({
   };
 
   return (
-    <form className="card form-card manual-slip-form" onSubmit={handleSubmit} noValidate style={{ maxWidth: '820px', width: '100%', margin: '0 auto', overflowX: 'clip' }}>
-      <div className="form-body" style={{ display: 'grid', gap: '14px' }}>
-        <div>
-          <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#0f172a' }}>Record Payment (Manual Slip)</h3>
-          <p style={{ margin: '3px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+    <form className="card form-card manual-slip-form" onSubmit={handleSubmit} noValidate>
+      <div className="form-body manual-slip-body">
+        <div className="slip-header">
+          <h3>Record Payment (Manual Slip)</h3>
+          <p>
             Only <b>Course Fee</b> paid now reduces course fee balance &amp; installments. Other categories are tracked separately.
           </p>
         </div>
 
-        {/* 1. Student, Course & Current Balance */}
-        <div style={{ display: 'grid', gap: '10px', padding: '12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px' }}>
-          <div ref={searchRef} style={{ position: 'relative' }}>
-            <label htmlFor="slip-student-search" style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-              1. Student <span style={{ color: '#b91c1c' }}>*</span>
-            </label>
-            <input
-              id="slip-student-search"
-              type="text"
-              className="input"
-              placeholder="Search student by name, ID (STU...), or phone..."
-              value={searchQuery}
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchOpen(true);
-                if (selectedStudent) setSelectedStudent(null);
-                setErrors(prev => ({ ...prev, student: '' }));
-              }}
-              style={{ width: '100%' }}
-              autoComplete="off"
-            />
-            {searchOpen && (
-              <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', zIndex: 40, background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', boxShadow: '0 10px 25px rgba(15,23,42,0.14)', maxHeight: '220px', overflowY: 'auto', marginTop: '4px' }}>
-                {filteredStudents.length === 0 ? (
-                  <div style={{ padding: '10px 12px', color: '#64748b', fontSize: '0.84rem' }}>No matching student found.</div>
-                ) : filteredStudents.map(st => (
-                  <button
-                    key={st.id || st.studentId}
-                    type="button"
-                    style={{ display: 'flex', justifyContent: 'space-between', width: '100%', textAlign: 'left', padding: '9px 12px', border: 0, borderBottom: '1px solid #f1f5f9', background: '#fff', cursor: 'pointer', gap: '8px' }}
-                    onClick={() => {
-                      setSelectedStudent(st);
-                      setSearchQuery(`${st.name} (${st.studentId})`);
-                      setSelectedCourse('');
-                      setSelectedEnrollmentId('');
-                      setSearchOpen(false);
-                      setErrors(prev => ({ ...prev, student: '' }));
-                    }}
-                  >
-                    <span style={{ fontWeight: 700, color: '#0f172a', minWidth: 0, overflowWrap: 'anywhere' }}>
-                      {st.name} <small style={{ color: '#64748b', fontWeight: 500 }}>({st.studentId})</small>
-                    </span>
-                    <span style={{ fontSize: '0.78rem', color: '#64748b', whiteSpace: 'nowrap' }}>{st.phone || ''}</span>
-                  </button>
-                ))}
+        {/* Student Search / Selected Summary Card */}
+        <section className="slip-student-section">
+          {!selectedStudent ? (
+            <div ref={searchRef} className="slip-search-wrap">
+              <label htmlFor="slip-student-search" className="slip-label">
+                Student <span className="slip-req">*</span>
+              </label>
+              <input
+                ref={searchInputRef}
+                id="slip-student-search"
+                type="text"
+                className="input slip-search-input"
+                placeholder="Search by name, ID (STU...), mobile, or father's name..."
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchOpen(true);
+                  setErrors(prev => ({ ...prev, student: '' }));
+                }}
+                onKeyDown={handleSearchKeyDown}
+                autoComplete="off"
+                role="combobox"
+                aria-expanded={searchOpen}
+                aria-autocomplete="list"
+                aria-controls="slip-student-listbox"
+              />
+              {searchOpen && (
+                <div
+                  id="slip-student-listbox"
+                  ref={dropdownListRef}
+                  className="slip-dropdown"
+                  role="listbox"
+                  aria-label="Matching students"
+                >
+                  {filteredOptions.length === 0 ? (
+                    <div className="slip-dropdown-empty">No matching student found.</div>
+                  ) : filteredOptions.map((opt, idx) => {
+                    const isActive = idx === highlightedIdx;
+                    return (
+                      <button
+                        key={opt.optionKey}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        data-opt-idx={idx}
+                        className={`slip-dropdown-item${isActive ? ' is-active' : ''}`}
+                        onMouseEnter={() => setHighlightedIdx(idx)}
+                        onClick={() => selectOption(opt)}
+                      >
+                        <div className="slip-opt-top">
+                          <span className="slip-opt-name">{opt.student.name || 'Student'}</span>
+                          <span className="slip-opt-id">{opt.student.studentId || ''}</span>
+                        </div>
+                        <div className="slip-opt-course">
+                          {opt.course}{opt.batchTime ? ` · ${opt.batchTime}` : ''}
+                        </div>
+                        <div className={`slip-opt-father${opt.fatherName ? '' : ' is-missing'}`}>
+                          Father: {opt.fatherName || 'Not recorded'}
+                        </div>
+                        <div className="slip-opt-meta">
+                          <span>Mobile: {formatPhoneEnding(opt.phone)}</span>
+                          {opt.balance > 0 && (
+                            <span className="slip-opt-bal">Balance: ₹{opt.balance.toLocaleString('en-IN')}</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {errors.student && <div role="alert" className="slip-error">{errors.student}</div>}
+            </div>
+          ) : (
+            <div className="slip-selected-card">
+              <div className="slip-selected-head">
+                <div className="slip-selected-identity">
+                  <div className="slip-selected-name">
+                    {selectedStudent.name} <span className="slip-opt-id">{selectedStudent.studentId}</span>
+                  </div>
+                  <div className="slip-selected-course">
+                    {selectedCourse || activeEnrollment?.course || 'No active course'}
+                    {selectedBatchDisplay ? ` · ${selectedBatchDisplay}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn sm slip-change-btn"
+                  onClick={handleChangeStudent}
+                >
+                  Change
+                </button>
               </div>
-            )}
-            {errors.student && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '3px' }}>{errors.student}</div>}
-          </div>
-
-          {selectedStudent && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', padding: '10px', background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', fontSize: '0.82rem' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ color: '#64748b', fontSize: '0.72rem', fontWeight: 600 }}>STUDENT</div>
-                <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{selectedStudent.name}</div>
-                <div style={{ color: '#64748b', fontSize: '0.74rem' }}>{selectedStudent.studentId}</div>
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ color: '#64748b', fontSize: '0.72rem', fontWeight: 600 }}>COURSE</div>
-                {studentEnrollments.length > 1 ? (
-                  <select
-                    className="select"
-                    value={selectedCourse}
-                    onChange={(e) => {
-                      const c = e.target.value;
-                      setSelectedCourse(c);
-                      const en = studentEnrollments.find(x => x.course === c);
-                      setSelectedEnrollmentId(en?.enrollmentId || '');
-                    }}
-                    style={{ width: '100%', minHeight: '32px', marginTop: '2px', fontSize: '0.82rem' }}
-                  >
-                    {studentEnrollments.map(en => (
-                      <option key={en.id || en.enrollmentId} value={en.course}>{en.course}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{selectedCourse || activeEnrollment?.course || '—'}</div>
-                )}
-              </div>
-              <div>
-                <div style={{ color: '#64748b', fontSize: '0.72rem', fontWeight: 600 }}>CURRENT COURSE BALANCE</div>
-                <div style={{ fontWeight: 800, fontSize: '1rem', color: currentCourseBalance > 0 ? '#b91c1c' : '#15803d' }}>
-                  ₹{currentCourseBalance.toLocaleString('en-IN')}
+              <div className="slip-selected-meta">
+                <div>
+                  <span className="slip-meta-k">Father</span>
+                  <span className={`slip-meta-v${selectedFatherName ? '' : ' is-missing'}`}>
+                    {selectedFatherName || 'Not recorded'}
+                  </span>
+                </div>
+                <div>
+                  <span className="slip-meta-k">Mobile</span>
+                  <span className="slip-meta-v">{selectedStudent.phone || 'Not recorded'}</span>
+                </div>
+                <div>
+                  <span className="slip-meta-k">Course Balance</span>
+                  <span className={`slip-meta-v slip-meta-bal${currentCourseBalance > 0 ? ' is-due' : ' is-clear'}`}>
+                    ₹{currentCourseBalance.toLocaleString('en-IN')}
+                  </span>
                 </div>
               </div>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* 2. Payment Date (no future dates) */}
-        <div>
-          <label htmlFor="slip-payment-date" style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-            2. Payment Date <span style={{ color: '#b91c1c' }}>*</span> <small style={{ color: '#64748b', fontWeight: 400 }}>(no future dates)</small>
+        {/* Payment Date (no future dates) */}
+        <div className="slip-block">
+          <label htmlFor="slip-payment-date" className="slip-label">
+            Payment Date <span className="slip-req">*</span> <small className="slip-hint">(no future dates)</small>
           </label>
           <input
             id="slip-payment-date"
             type="date"
             max={todayIst}
-            className="input"
+            className="input slip-date-input"
             value={paymentDate}
             onChange={(e) => { setPaymentDate(e.target.value); setErrors(prev => ({ ...prev, paymentDate: '' })); }}
-            style={{ width: '100%', maxWidth: '240px' }}
           />
-          {errors.paymentDate && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '3px' }}>{errors.paymentDate}</div>}
+          {errors.paymentDate && <div role="alert" className="slip-error">{errors.paymentDate}</div>}
         </div>
 
-        {/* 3. Category Table (Total + Paid Now) */}
-        <div>
-          <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
-            3. Payment Categories <small style={{ color: '#64748b', fontWeight: 400 }}>(blank = ₹0)</small>
+        {/* Category Grid (CSS Grid — immune to global table min-width: 980px!) */}
+        <div className="slip-block">
+          <div className="slip-label">
+            Payment Categories <small className="slip-hint">(blank = ₹0)</small>
           </div>
-          <div style={{ border: '1px solid #cbd5e1', borderRadius: '10px', overflow: 'hidden' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: '0.84rem' }}>
-              <thead>
-                <tr style={{ background: '#eff6ff', color: '#1e3a8a' }}>
-                  <th style={{ padding: '8px 10px', textAlign: 'left', width: '44%' }}>Category</th>
-                  <th style={{ padding: '8px 6px', textAlign: 'right', width: '28%' }}>Total (₹)</th>
-                  <th style={{ padding: '8px 6px', textAlign: 'right', width: '28%' }}>Paid Now (₹)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {SLIP_CATEGORIES.map(({ key, label }) => {
-                  const rowT = lines[key]?.total === '' ? 0 : Number(lines[key]?.total || 0);
-                  const rowP = lines[key]?.paidNow === '' ? 0 : Number(lines[key]?.paidNow || 0);
-                  const isAdv = rowP > rowT && rowP > 0;
-                  return (
-                    <tr key={key} style={{ borderTop: '1px solid #e2e8f0', background: isAdv ? '#fffbeb' : '#fff' }}>
-                      <td style={{ padding: '7px 10px', fontWeight: key === 'courseFee' ? 700 : 500, color: '#0f172a', overflowWrap: 'anywhere' }}>
-                        {label}
-                      </td>
-                      <td style={{ padding: '5px 6px' }}>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          inputMode="decimal"
-                          className="input"
-                          placeholder="0"
-                          aria-label={`${label} Total`}
-                          value={lines[key]?.total}
-                          onChange={(e) => updateLine(key, 'total', e.target.value)}
-                          style={{ width: '100%', minWidth: 0, textAlign: 'right', padding: '6px 8px', minHeight: '38px' }}
-                        />
-                      </td>
-                      <td style={{ padding: '5px 6px' }}>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          inputMode="decimal"
-                          className="input"
-                          placeholder="0"
-                          aria-label={`${label} Paid Now`}
-                          value={lines[key]?.paidNow}
-                          onChange={(e) => updateLine(key, 'paidNow', e.target.value)}
-                          style={{ width: '100%', minWidth: 0, textAlign: 'right', padding: '6px 8px', minHeight: '38px', borderColor: isAdv ? '#f59e0b' : undefined }}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="slip-cat-grid" role="group" aria-label="Payment categories">
+            <div className="slip-cat-head" aria-hidden="true">
+              <span>Category</span>
+              <span className="slip-num-col">Total (₹)</span>
+              <span className="slip-num-col">Paid Now (₹)</span>
+            </div>
+            {SLIP_CATEGORIES.map(({ key, label }) => {
+              const rowT = lines[key]?.total === '' ? 0 : Number(lines[key]?.total || 0);
+              const rowP = lines[key]?.paidNow === '' ? 0 : Number(lines[key]?.paidNow || 0);
+              const isAdv = rowP > rowT && rowP > 0;
+              return (
+                <div key={key} className={`slip-cat-row${isAdv ? ' is-advance' : ''}`}>
+                  <div className={`slip-cat-name${key === 'courseFee' ? ' is-primary' : ''}`}>
+                    {label}
+                  </div>
+                  <div className="slip-cat-inputs">
+                    <div className="slip-cat-cell">
+                      <span className="slip-mobile-col-label">Total (₹)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputMode="decimal"
+                        className="input slip-amt-input"
+                        placeholder="0"
+                        aria-label={`${label} Total`}
+                        value={lines[key]?.total}
+                        onChange={(e) => updateLine(key, 'total', e.target.value)}
+                      />
+                    </div>
+                    <div className="slip-cat-cell">
+                      <span className="slip-mobile-col-label">Paid Now (₹)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        inputMode="decimal"
+                        className={`input slip-amt-input${isAdv ? ' is-advance' : ''}`}
+                        placeholder="0"
+                        aria-label={`${label} Paid Now`}
+                        value={lines[key]?.paidNow}
+                        onChange={(e) => updateLine(key, 'paidNow', e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
-          {errors.lines && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '4px' }}>{errors.lines}</div>}
+          {errors.lines && <div role="alert" className="slip-error">{errors.lines}</div>}
           {summary.advanceRows.length > 0 && (
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '8px', padding: '9px 11px', borderRadius: '8px', background: '#fffbeb', border: '1px solid #f59e0b', fontSize: '0.8rem', color: '#92400e', cursor: 'pointer' }}>
-              <input type="checkbox" checked={confirmAdvance} onChange={(e) => { setConfirmAdvance(e.target.checked); setErrors(prev => ({ ...prev, advance: '' })); }} style={{ marginTop: '2px' }} />
+            <label className="slip-advance-warning">
+              <input
+                type="checkbox"
+                checked={confirmAdvance}
+                onChange={(e) => { setConfirmAdvance(e.target.checked); setErrors(prev => ({ ...prev, advance: '' })); }}
+              />
               <span><b>Warning:</b> Paid Now exceeds Total for <b>{summary.advanceRows.join(', ')}</b>. Tick to confirm this is an advance payment.</span>
             </label>
           )}
-          {errors.advance && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '4px' }}>{errors.advance}</div>}
+          {errors.advance && <div role="alert" className="slip-error">{errors.advance}</div>}
         </div>
 
-        {/* 4. Auto-Calculated Summary Box */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
-          <div style={{ padding: '10px', borderRadius: '10px', background: '#f8fafc', border: '1px solid #cbd5e1', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Total Payable</div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', marginTop: '2px' }}>₹{summary.totalPayable.toLocaleString('en-IN')}</div>
+        {/* Auto-Calculated Summary Box */}
+        <div className="slip-summary-grid">
+          <div className="slip-sum-box">
+            <div className="slip-sum-label">Total Payable</div>
+            <div className="slip-sum-val">₹{summary.totalPayable.toLocaleString('en-IN')}</div>
           </div>
-          <div style={{ padding: '10px', borderRadius: '10px', background: '#f0fdf4', border: '1px solid #86efac', textAlign: 'center' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#15803d', textTransform: 'uppercase' }}>Paid Now</div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#15803d', marginTop: '2px' }}>₹{summary.totalPaidNow.toLocaleString('en-IN')}</div>
+          <div className="slip-sum-box is-paid">
+            <div className="slip-sum-label">Paid Now</div>
+            <div className="slip-sum-val">₹{summary.totalPaidNow.toLocaleString('en-IN')}</div>
           </div>
-          <div style={{ padding: '10px', borderRadius: '10px', background: summary.balanceRemaining > 0 ? '#fef2f2' : '#f0fdf4', border: `1px solid ${summary.balanceRemaining > 0 ? '#fecaca' : '#86efac'}`, textAlign: 'center' }}>
-            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: summary.balanceRemaining > 0 ? '#b91c1c' : '#15803d', textTransform: 'uppercase' }}>Balance</div>
-            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: summary.balanceRemaining > 0 ? '#b91c1c' : '#15803d', marginTop: '2px' }}>₹{summary.balanceRemaining.toLocaleString('en-IN')}</div>
+          <div className={`slip-sum-box ${summary.balanceRemaining > 0 ? 'is-due' : 'is-paid'}`}>
+            <div className="slip-sum-label">Balance Remaining</div>
+            <div className="slip-sum-val">₹{summary.balanceRemaining.toLocaleString('en-IN')}</div>
           </div>
         </div>
 
-        {/* 5. Balance Due Date (only when Balance Remaining > 0) */}
+        {/* Balance Due Date (only when Balance Remaining > 0) */}
         {summary.balanceRemaining > 0 && (
-          <div style={{ padding: '10px 12px', borderRadius: '8px', background: '#fff7ed', border: '1px solid #fdba74' }}>
-            <label htmlFor="slip-balance-due-date" style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#9a3412', marginBottom: '4px' }}>
-              5. Balance Due Date <span style={{ color: '#b91c1c' }}>*</span> <small style={{ fontWeight: 400 }}>(when student promised to pay ₹{summary.balanceRemaining.toLocaleString('en-IN')})</small>
+          <div className="slip-due-box">
+            <label htmlFor="slip-balance-due-date" className="slip-label slip-due-label">
+              Balance Due Date <span className="slip-req">*</span> <small className="slip-hint">(promised date for ₹{summary.balanceRemaining.toLocaleString('en-IN')})</small>
             </label>
             <input
               id="slip-balance-due-date"
               type="date"
               min={paymentDate}
-              className="input"
+              className={`input slip-date-input${errors.balanceDueDate ? ' is-error' : ''}`}
               value={balanceDueDate}
               onChange={(e) => { setBalanceDueDate(e.target.value); setErrors(prev => ({ ...prev, balanceDueDate: '' })); }}
-              style={{ width: '100%', maxWidth: '240px', borderColor: errors.balanceDueDate ? '#dc2626' : undefined }}
             />
-            {errors.balanceDueDate && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '3px' }}>{errors.balanceDueDate}</div>}
+            {errors.balanceDueDate && <div role="alert" className="slip-error">{errors.balanceDueDate}</div>}
           </div>
         )}
 
-        {/* 6. Payment Mode (Cash | UPI | Bank — NO Cheque anywhere) */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+        {/* Payment Mode (Cash | UPI | Bank — NO Cheque anywhere) */}
+        <div className="slip-mode-grid">
           <div>
-            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
-              6. Payment Mode <span style={{ color: '#b91c1c' }}>*</span>
+            <div className="slip-label">
+              Payment Mode <span className="slip-req">*</span>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+            <div className="slip-mode-btns">
               {['Cash', 'UPI', 'Bank'].map(m => (
                 <button
                   key={m}
                   type="button"
-                  className={`btn sm ${paymentMode === m ? 'primary' : ''}`}
-                  style={{ minHeight: '40px', justifyContent: 'center' }}
+                  className={`btn sm slip-mode-btn${paymentMode === m ? ' primary' : ''}`}
                   onClick={() => {
                     setPaymentMode(m);
                     if (m === 'Cash') setUtrNumber('');
@@ -621,27 +802,26 @@ export default function ManualSlipPaymentForm({
 
           {(paymentMode === 'UPI' || paymentMode === 'Bank') && (
             <div>
-              <label htmlFor="slip-utr" style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '5px' }}>
-                UTR / Reference Number <span style={{ color: '#b91c1c' }}>*</span>
+              <label htmlFor="slip-utr" className="slip-label">
+                UTR / Reference Number <span className="slip-req">*</span>
               </label>
               <input
                 id="slip-utr"
                 type="text"
-                className="input"
+                className={`input slip-utr-input${errors.utrNumber ? ' is-error' : ''}`}
                 placeholder={`Enter ${paymentMode} UTR / ref`}
                 value={utrNumber}
                 onChange={(e) => { setUtrNumber(e.target.value); setErrors(prev => ({ ...prev, utrNumber: '' })); }}
-                style={{ width: '100%', minHeight: '40px', borderColor: errors.utrNumber ? '#dc2626' : undefined }}
               />
-              {errors.utrNumber && <div role="alert" style={{ color: '#b91c1c', fontSize: '0.76rem', fontWeight: 600, marginTop: '3px' }}>{errors.utrNumber}</div>}
+              {errors.utrNumber && <div role="alert" className="slip-error">{errors.utrNumber}</div>}
             </div>
           )}
         </div>
 
-        {/* 7. Optional Note */}
-        <div>
-          <label htmlFor="slip-notes" style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-            7. Note <small style={{ color: '#64748b', fontWeight: 400 }}>(optional)</small>
+        {/* Optional Note */}
+        <div className="slip-block">
+          <label htmlFor="slip-notes" className="slip-label">
+            Note <small className="slip-hint">(optional)</small>
           </label>
           <input
             id="slip-notes"
@@ -655,10 +835,12 @@ export default function ManualSlipPaymentForm({
         </div>
       </div>
 
-      {/* 8. Sticky Save Button (never hidden behind mobile bottom nav) */}
-      <div className="form-footer manual-slip-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '12px 16px', borderTop: '1px solid #e2e8f0', background: '#fff' }}>
-        <button type="button" className="btn" onClick={resetForm} disabled={saving}>Reset</button>
-        <button type="submit" className="btn primary" disabled={saving} style={{ minHeight: '44px', flex: '1 1 200px', justifyContent: 'center' }}>
+      {/* Footer Actions — clear bottom padding so never hidden behind mobile nav or taskbar */}
+      <div className="form-footer manual-slip-footer">
+        <button type="button" className="btn slip-reset-btn" onClick={resetForm} disabled={saving}>
+          Reset
+        </button>
+        <button type="submit" className="btn primary slip-save-btn" disabled={saving}>
           <Icon name="check" size={16} />
           {saving ? 'Saving...' : 'Save Payment and Generate Receipt'}
         </button>
