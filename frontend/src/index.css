@@ -3212,16 +3212,22 @@ td:has(.empty), td:has(.skel) {
 
   table.mobile-card-stack td.mobile-edit-row form {
     display: grid !important;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px !important;
-    width: 100%;
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
   }
 
   table.mobile-card-stack td.mobile-edit-row form .input,
-  table.mobile-card-stack td.mobile-edit-row form .select {
+  table.mobile-card-stack td.mobile-edit-row form .select,
+  table.mobile-card-stack td.mobile-edit-row form textarea {
     width: 100% !important;
     min-width: 0 !important;
     max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow-wrap: anywhere;
   }
 
   table.fee-breakdown.mobile-card-stack tfoot {

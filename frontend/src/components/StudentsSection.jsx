@@ -2241,38 +2241,49 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                       return (
                       <tr key={st.id}>
                         {editingStudent?.id === st.id ? (
-                          <td colSpan="9" className="mobile-edit-row">
-                            <form onSubmit={handleUpdateStudent} style={{ display: "grid", gap: "10px" }}>
-                              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "10px" }}>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                          <td colSpan="9" className="mobile-edit-row student-edit-cell">
+                            <form className="student-edit-form" onSubmit={handleUpdateStudent}>
+                              <div className="student-edit-header">
+                                <div style={{ minWidth: 0 }}>
+                                  <strong>Edit Student Profile</strong>
+                                  <small style={{ display: "block", color: "#64748b", overflowWrap: "anywhere" }}>
+                                    {editingStudent.studentId || ""} {editingStudent.name ? `· ${editingStudent.name}` : ""}
+                                  </small>
+                                </div>
+                                <button type="button" className="btn sm icon" aria-label="Close edit form" onClick={() => setEditingStudent(null)}>
+                                  <Icon name="x" size={16} />
+                                </button>
+                              </div>
+                              <div className="student-edit-grid">
+                                <label className="student-edit-field">
                                   <span>Student ID</span>
                                   <input className="input" value={editingStudent.studentId || ""} disabled title="Student IDs are permanent because attendance and enrollment history reference them." placeholder="Student ID" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Name</span>
                                   <input className="input" value={editingStudent.name || ""} onChange={e => setEditingStudent({ ...editingStudent, name: e.target.value })} placeholder="Name" required />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Guardian Name</span>
                                   <input className="input" value={editingStudent.guardianName || ""} onChange={e => setEditingStudent({ ...editingStudent, guardianName: e.target.value })} placeholder="Guardian Name" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Phone</span>
                                   <input className="input" value={editingStudent.phone || ""} onChange={e => setEditingStudent({ ...editingStudent, phone: e.target.value })} placeholder="Phone" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Alt Phone</span>
                                   <input className="input" value={editingStudent.altPhone || ""} onChange={e => setEditingStudent({ ...editingStudent, altPhone: e.target.value })} placeholder="Alt Phone" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Email</span>
                                   <input className="input" value={editingStudent.email || ""} onChange={e => setEditingStudent({ ...editingStudent, email: e.target.value })} placeholder="Email" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>DOB</span>
                                   <input className="input" type="date" value={editingStudent.dob || ""} onChange={e => setEditingStudent({ ...editingStudent, dob: e.target.value })} />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Gender</span>
                                   <select className="select" value={editingStudent.gender || ""} onChange={e => setEditingStudent({ ...editingStudent, gender: e.target.value })}>
                                     <option value="">Select</option>
@@ -2281,26 +2292,26 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                                     <option value="Other">Other</option>
                                   </select>
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Qualification</span>
                                   <input className="input" value={editingStudent.qualification || ""} onChange={e => setEditingStudent({ ...editingStudent, qualification: e.target.value })} placeholder="Qualification" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569" }}>
+                                <label className="student-edit-field">
                                   <span>Admission Ref</span>
                                   <input className="input" value={editingStudent.admissionRef || ""} onChange={e => setEditingStudent({ ...editingStudent, admissionRef: e.target.value })} placeholder="LBSTI-ADM-..." />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569", gridColumn: "span 2" }}>
+                                <label className="student-edit-field student-edit-full">
                                   <span>Address</span>
-                                  <input className="input" value={editingStudent.address || ""} onChange={e => setEditingStudent({ ...editingStudent, address: e.target.value })} placeholder="Address" />
+                                  <textarea className="input" rows={2} style={{ resize: "vertical", minHeight: "58px" }} value={editingStudent.address || ""} onChange={e => setEditingStudent({ ...editingStudent, address: e.target.value })} placeholder="Address" />
                                 </label>
-                                <label style={{ display: "grid", gap: "4px", fontSize: "0.75rem", color: "#475569", gridColumn: "span 2" }}>
+                                <label className="student-edit-field student-edit-full">
                                   <span>Remarks</span>
-                                  <input className="input" value={editingStudent.remarks || ""} onChange={e => setEditingStudent({ ...editingStudent, remarks: e.target.value })} placeholder="Staff remarks" />
+                                  <textarea className="input" rows={2} style={{ resize: "vertical", minHeight: "54px" }} value={editingStudent.remarks || ""} onChange={e => setEditingStudent({ ...editingStudent, remarks: e.target.value })} placeholder="Staff remarks" />
                                 </label>
                               </div>
-                              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                                <button type="submit" className="btn primary sm">Save Student Profile</button>
+                              <div className="student-edit-actions">
                                 <button type="button" className="btn sm" onClick={() => setEditingStudent(null)}>Cancel</button>
+                                <button type="submit" className="btn primary sm">Save Student Profile</button>
                               </div>
                             </form>
                           </td>

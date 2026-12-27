@@ -231,3 +231,10 @@
   - `frontend/src/services/api.js` — added `voidFee(id, reason)` and passed `{ reason }` in `deleteFee(id, reason)`.
   - `frontend/src/components/PaymentsSection.jsx` — fixed `isAdminUser` strict check, replaced `"Delete"` with Admin-only `"Void receipt"`, excluded voided receipts from KPIs/totals/charts/history/CSV, and added Admin-only **`Voided Receipts (Audit View)`** tab.
   - `frontend/src/components/StudentFeeLedgerModal.jsx`, `StudentsSection.jsx`, `App.jsx` — added Admin-only `"Void receipt"` action per payment row, inline **`Voided Receipts — Audit Trail`** section, and instant balance/KPI refresh after voiding.
+
+## 2026-12-27 — Issue 2: Mobile Overflow Fix (Student Edit, Fee Ledger & Record Payment)
+- **Root cause:** `StudentsSection.jsx` Student Edit row used inline `gridColumn: "span 2"` inside `minmax(170px, 1fr)` (forcing `350px+` min width on 360px/390px screens), while `index.css` forced `td.mobile-edit-row form` into a 2-column grid.
+- **Fixes (desktop layout unchanged):**
+  - `frontend/src/components/StudentsSection.jsx` — moved inline styles to `.student-edit-form`, `.student-edit-header`, `.student-edit-grid`, `.student-edit-full`, and `.student-edit-actions`; converted Address & Remarks to wrapping `<textarea>` fields.
+  - `frontend/src/index.css` — changed mobile `td.mobile-edit-row form` to single-column `minmax(0, 1fr)` with `box-sizing: border-box` and `overflow-wrap: anywhere`.
+  - `frontend/src/responsive-fixes.css` — on `<= 768px`, Student Edit renders as a full-viewport (`100dvh`, `z-index: 10010`) sheet with pinned header + Close button, scrollable 1-column body, and sticky **Cancel / Save Student Profile** footer above the mobile bottom nav; added `min-width: 0; overflow-wrap: anywhere` and sticky footer clearance guards on **Fee Ledger** and **Record Payment** forms.
