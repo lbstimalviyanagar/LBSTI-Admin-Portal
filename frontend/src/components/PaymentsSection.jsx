@@ -874,7 +874,10 @@ export default function PaymentsSection({
       }
       setVoidTarget(null);
     } catch (err) {
-      onToast && onToast(err?.message || 'Failed to void receipt.', true);
+      // App.jsx handleDeletePayment already displays the error toast when provided
+      if (!onDeletePayment) {
+        onToast && onToast(err?.message || 'Something went wrong while voiding this receipt. Please retry.', true);
+      }
     } finally {
       setVoidBusy(false);
     }

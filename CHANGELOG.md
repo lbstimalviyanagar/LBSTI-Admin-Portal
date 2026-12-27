@@ -256,3 +256,11 @@
   - `php_backend/controllers/FeeController.php` — wired `createFee()` to FIFO allocation and `getDailyDueFeeReminders()` to `computeCanonicalStudentDues()` (removed legacy double-counting DOA cycle body).
   - `php_backend/controllers/DashboardController.php` — wired `feePendingCount` / `feePendingTotal` / `scheduleNotSetCount` / `feeNotSetCount` to `computeCanonicalStudentDues()`.
   - `frontend/src/components/DailyFeeDuePanel.jsx` — added **`Schedule not set`** chip & tab, exact `totalDueAmount` (`₹`) sum, and excluded non-active count summary.
+
+## 2026-12-27 — Final Fixes Block A: Missing `fees.status` Column (`SQLSTATE[42S22] 1054`), Raw SQL Error Sanitization & Toast Deduplication
+- **Root cause:** `2026121903_phase4_finance_clarity.php` added `is_deleted`, `cancelled_at`, `cancelled_by`, `cancelled_reason` on `fees` but omitted `status`; `deleteFee()` skipped adding `status` because `is_deleted` already existed; `PaymentsSection::handleConfirmVoid` + `App.jsx::handleDeletePayment` fired duplicate error toasts.
+- **Fixes (additive-only; prior applied migrations untouched):**
+  - Created `php_backend/migrations/2026122702_add_fees_status_and_void_columns.php` — idempotently adds `fees.status VARCHAR(30) NOT NULL DEFAULT 'Paid'` and ensures `is_deleted`, `cancelled_at`, `cancelled_by`, `cancelled_reason` exist (existing active rows stay `'Paid'`, rows with `is_deleted = 1` become `'Cancelled'`).
+  - `php_backend/controllers/FeeController.php` — ensures `status` + all void columns individually in `ensureFeesTable()` & `deleteFee()`, logs SQL errors server-side, returns clean user-facing messages.
+  - `php_backend/index.php` & `frontend/src/services/api.js` — never expose raw `SQLSTATE` / `Unknown column` errors in UI; log server/console-side and show clean retry messages.
+  - `frontend/src/hooks/useToast.js` & `frontend/src/components/PaymentsSection.jsx` — deduplicated identical visible error toasts globally and stopped double-toasting inside `handleConfirmVoid`.

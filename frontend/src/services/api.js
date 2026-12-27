@@ -109,6 +109,10 @@ async function request(path, options = {}) {
 
   if (!res.ok) {
     let friendly = (data && (data.message || data.error)) || (text && !text.startsWith("<") ? text.trim() : '');
+    if (friendly && /SQLSTATE\[|Unknown column|Column not found|PDOException/i.test(String(friendly))) {
+      console.error('Sanitized backend SQL error:', friendly);
+      friendly = 'Something went wrong while loading data. Please retry.';
+    }
     if (res.status === 401) {
       friendly = friendly || 'Your session has expired. Please sign in again.';
     } else if (res.status === 403) {

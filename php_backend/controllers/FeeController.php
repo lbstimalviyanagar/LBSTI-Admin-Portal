@@ -58,6 +58,11 @@ function ensureFeesTable($pdo) {
         "receipt_details"    => "TEXT DEFAULT NULL",
         "receipt_number"     => "VARCHAR(100) DEFAULT NULL",
         "transaction_id"     => "VARCHAR(150) DEFAULT NULL",
+        "status"             => "VARCHAR(30) NOT NULL DEFAULT 'Paid'",
+        "is_deleted"         => "TINYINT(1) NOT NULL DEFAULT 0",
+        "cancelled_at"       => "DATETIME DEFAULT NULL",
+        "cancelled_by"       => "VARCHAR(190) DEFAULT NULL",
+        "cancelled_reason"   => "VARCHAR(255) DEFAULT NULL",
         "updated_at"         => "DATETIME DEFAULT CURRENT_TIMESTAMP",
     ];
 
@@ -565,15 +570,23 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
     $now = date('Y-m-d H:i:s');
     $todayStr = date('Y-m-d');
 
-    // Guard soft-cancel columns if migration hasn't executed yet
+    // Guard soft-cancel columns individually (never skip `status` just because `is_deleted` exists)
     try {
-        $chk = $pdo->query("SHOW COLUMNS FROM `fees` LIKE 'is_deleted'");
-        if (!$chk || $chk->rowCount() === 0) {
-            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `status` VARCHAR(30) NOT NULL DEFAULT 'Paid'");
-            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `is_deleted` TINYINT(1) NOT NULL DEFAULT 0");
-            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_at` DATETIME DEFAULT NULL");
-            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_by` VARCHAR(190) DEFAULT NULL");
-            $pdo->exec("ALTER TABLE `fees` ADD COLUMN `cancelled_reason` VARCHAR(255) DEFAULT NULL");
+        $existingCols = [];
+        foreach ($pdo->query("SHOW COLUMNS FROM `fees`")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+            $existingCols[] = strtolower((string)$c['Field']);
+        }
+        $voidCols = [
+            "status" => "VARCHAR(30) NOT NULL DEFAULT 'Paid'",
+            "is_deleted" => "TINYINT(1) NOT NULL DEFAULT 0",
+            "cancelled_at" => "DATETIME DEFAULT NULL",
+            "cancelled_by" => "VARCHAR(190) DEFAULT NULL",
+            "cancelled_reason" => "VARCHAR(255) DEFAULT NULL"
+        ];
+        foreach ($voidCols as $vCol => $vDef) {
+            if (!in_array($vCol, $existingCols, true)) {
+                $pdo->exec("ALTER TABLE `fees` ADD COLUMN `{$vCol}` {$vDef}");
+            }
         }
     } catch (Exception $e) {}
 
@@ -755,8 +768,9 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
         ]);
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('deleteFee failed: ' . $e->getMessage());
         http_response_code(500);
-        echo json_encode(["message" => "Failed to void receipt: " . $e->getMessage()]);
+        echo json_encode(["message" => "Something went wrong while voiding this receipt. Please retry."]);
     }
 }
 
@@ -825,8 +839,9 @@ function getDailyDueFeeReminders($pdo, $returnArray = false) {
         echo json_encode($result);
     } catch (Throwable $e) {
         if ($returnArray) throw $e;
+        error_log('getDailyDueFeeReminders failed: ' . $e->getMessage());
         http_response_code(500);
-        echo json_encode(["message" => "Database error: " . $e->getMessage()]);
+        echo json_encode(["message" => "Something went wrong while loading fee dues. Please retry."]);
     }
 }
 

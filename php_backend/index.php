@@ -17,17 +17,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-// Global exception & fatal-shutdown handlers — return real error as structured JSON instead of blank 500
+// Global exception & fatal-shutdown handlers — log full error server-side, never leak raw SQLSTATE to users
 set_exception_handler(function($e) {
+    error_log('Uncaught API exception: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
     if (!headers_sent()) {
         http_response_code(500);
         header("Content-Type: application/json");
     }
+    $msg = $e->getMessage();
+    $isSql = stripos($msg, 'SQLSTATE') !== false || stripos($msg, 'PDO') !== false || stripos($msg, 'Unknown column') !== false;
     echo json_encode([
         "error"   => true,
-        "message" => $e->getMessage(),
-        "file"    => basename($e->getFile()),
-        "line"    => $e->getLine()
+        "message" => $isSql ? "Something went wrong while loading data. Please retry." : $msg
     ]);
     exit();
 });
