@@ -895,6 +895,12 @@ export function computeActiveStudentDuesBuckets(students = [], enrollments = [],
   assignBucket(dueData?.dueSoon, 'dueIn7Days');
   assignBucket(dueData?.upcoming, 'upcoming');
 
+  const scheduleNotSetIds = new Set(
+    (Array.isArray(dueData?.scheduleNotSet) ? dueData.scheduleNotSet : [])
+      .map((item) => String(item?.studentId || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
   const counts = {
     overdue: 0,
     dueToday: 0,
@@ -907,14 +913,20 @@ export function computeActiveStudentDuesBuckets(students = [], enrollments = [],
 
   activeStudents.forEach((st) => {
     const sid = String(st.studentId || '').trim().toLowerCase();
-    const bal = getStudentOutstandingBalance(st, byStu, null);
-    if (bal <= 0 || st.feeCompleted) {
-      counts.settled += 1;
-      return;
-    }
+    // Block C: check canonical reminder buckets FIRST so unpaid non-Course-Fee
+    // category balances (ID Card, Exam Fee, etc.) are never misclassified as settled
     const rBucket = sid ? reminderBucketByStuId.get(sid) : null;
     if (rBucket) {
       counts[rBucket] += 1;
+      return;
+    }
+    if (sid && scheduleNotSetIds.has(sid)) {
+      counts.noDueDateSet += 1;
+      return;
+    }
+    const bal = getStudentOutstandingBalance(st, byStu, null);
+    if (bal <= 0 || st.feeCompleted) {
+      counts.settled += 1;
       return;
     }
     const dueDate = parseDate(st.nextDueDate || st.dueDate);

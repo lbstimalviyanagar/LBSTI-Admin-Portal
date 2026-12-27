@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Icon from './Icons';
 import Modal from './Modal';
 import VoidReceiptModal from './VoidReceiptModal';
+import { printManualSlipReceipt } from './ManualSlipPaymentForm';
 import api from '../services/api';
 import {
   FEE_ITEMS,
@@ -418,18 +419,34 @@ export default function StudentFeeLedgerModal({
       return;
     }
 
+    const hasManualBreakdown = (Array.isArray(payment.categoryBreakdown) && payment.categoryBreakdown.length > 0)
+      || (Array.isArray(payment.receiptDetails?.categoryLines) && payment.receiptDetails.categoryLines.length > 0);
+    if (hasManualBreakdown) {
+      receiptWin.close();
+      printManualSlipReceipt(
+        payment,
+        receiptNumber,
+        {
+          name: student?.name || payment.studentName || 'Student',
+          studentId: student?.studentId || payment.studentId || '–',
+          course: payment.course || payment.receiptDetails?.course || '–',
+          phone: student?.phone || '–'
+        },
+        payment.collectedBy || payment.receivedBy || 'Admin'
+      );
+      return;
+    }
+
     const details = payment.receiptDetails || {};
-    const isOnline = String(payment.mode || payment.paymentMode || '').toLowerCase().includes('upi') || String(payment.mode || payment.paymentMode || '').toLowerCase().includes('online');
-    const isCheque = String(payment.mode || payment.paymentMode || '').toLowerCase().includes('cheque') || String(payment.mode || payment.paymentMode || '').toLowerCase().includes('bank') || String(payment.mode || payment.paymentMode || '').toLowerCase().includes('card');
+    const isOnline = String(payment.mode || payment.paymentMode || '').toLowerCase().includes('upi') || String(payment.mode || payment.paymentMode || '').toLowerCase().includes('online') || String(payment.mode || payment.paymentMode || '').toLowerCase().includes('bank');
     const items = details.items && typeof details.items === 'object' ? details.items : {
       others: {
-        cash: (!isOnline && !isCheque) ? Number(payment.amount || 0) : 0,
-        cheque: isCheque ? Number(payment.amount || 0) : 0,
+        cash: !isOnline ? Number(payment.amount || 0) : 0,
         online: isOnline ? Number(payment.amount || 0) : 0
       }
     };
     const feeTotals = feeBreakdownTotals(Object.assign(
-      Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])),
+      Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, online: 0 }])),
       items
     ));
     const total = Number(payment.amount || 0);
@@ -437,17 +454,15 @@ export default function StudentFeeLedgerModal({
     const rowsHtml = FEE_ITEMS.map(([key, label], index) => {
       const item = items[key] || {};
       const cash = Number(item.cash) || 0;
-      const cheque = Number(item.cheque) || 0;
-      const online = Number(item.online) || 0;
-      const itemTotal = cash + cheque + online;
+      const bankOnline = (Number(item.online) || 0) + (Number(item.cheque) || 0);
+      const itemTotal = cash + bankOnline;
       const displayLabel = (key === 'others' && othersDesc) ? `${label} (${othersDesc})` : label;
       return `
         <tr>
           <td>${index + 1}.</td>
           <th scope="row">${escapeHtml(displayLabel)}</th>
           <td>${cash ? `₹${cash.toLocaleString('en-IN')}` : ''}</td>
-          <td>${cheque ? `₹${cheque.toLocaleString('en-IN')}` : ''}</td>
-          <td>${online ? `₹${online.toLocaleString('en-IN')}` : ''}</td>
+          <td>${bankOnline ? `₹${bankOnline.toLocaleString('en-IN')}` : ''}</td>
           <td>${itemTotal ? `₹${itemTotal.toLocaleString('en-IN')}` : ''}</td>
         </tr>
       `;
@@ -501,15 +516,14 @@ export default function StudentFeeLedgerModal({
         <div class="receipt-title">OFFICIAL FEE RECEIPT</div>
         <table>
           <thead>
-            <tr><th>S.No.</th><th>Particulars</th><th>Cash</th><th>Cheque</th><th>UPI/Online</th><th>Total</th></tr>
+            <tr><th>S.No.</th><th>Particulars</th><th>Cash</th><th>UPI / Bank</th><th>Total</th></tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
           <tfoot>
             <tr>
               <th colspan="2">TOTAL</th>
               <td>₹${feeTotals.cash.toLocaleString('en-IN')}</td>
-              <td>₹${feeTotals.cheque.toLocaleString('en-IN')}</td>
-              <td>₹${feeTotals.online.toLocaleString('en-IN')}</td>
+              <td>₹${(feeTotals.online + feeTotals.cheque).toLocaleString('en-IN')}</td>
               <td><b>₹${total.toLocaleString('en-IN')}</b></td>
             </tr>
           </tfoot>

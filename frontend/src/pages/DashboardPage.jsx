@@ -634,7 +634,7 @@ export default function DashboardPage({
               </span>
             </div>
             <div className="dash-kpi-sub">
-              +{metrics.newAdmissionsMonth} this month &bull; {metrics.feePendingCount} fee pending &bull; {metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped
+              +{metrics.newAdmissionsMonth} this month &bull; {summaryData?.students?.feePendingCount ?? metrics.feePendingCount} fee due now &bull; {metrics.completedEnr} completed &bull; {metrics.droppedEnr} dropped
             </div>
           </div>
         )}
@@ -659,7 +659,8 @@ export default function DashboardPage({
                   </span>
                 </div>
                 <div className="dash-kpi-sub">
-                  {summaryData.finance.monthIncomeCount} receipt(s) &bull; {summaryData.students?.feePendingCount ?? metrics.feePendingCount} active fee pending (₹{Math.round(summaryData.students?.feePendingTotal ?? metrics.feePendingTotal).toLocaleString('en-IN')})
+                  {summaryData.finance.monthIncomeCount} receipt(s) &bull; {summaryData.students?.feePendingCount ?? metrics.feePendingCount} due now (₹{Math.round(summaryData.students?.feePendingTotal ?? metrics.feePendingTotal).toLocaleString('en-IN')})
+                  {Number(summaryData.students?.scheduleNotSetCount || 0) > 0 ? ` · ${summaryData.students.scheduleNotSetCount} sched. not set` : ''}
                 </div>
               </>
             ) : (feeLoadError && fees.length === 0) ? (
@@ -692,7 +693,8 @@ export default function DashboardPage({
                   </span>
                 </div>
                 <div className="dash-kpi-sub">
-                  {localRange === 'month' ? metrics.thisMonthFeesCount : filteredFees.length} receipt(s) &bull; {metrics.feePendingCount} active fee pending (₹{Math.round(metrics.feePendingTotal).toLocaleString('en-IN')})
+                  {localRange === 'month' ? metrics.thisMonthFeesCount : filteredFees.length} receipt(s) &bull; {summaryData?.students?.feePendingCount ?? metrics.feePendingCount} due now (₹{Math.round(summaryData?.students?.feePendingTotal ?? metrics.feePendingTotal).toLocaleString('en-IN')})
+                  {Number(summaryData?.students?.scheduleNotSetCount || 0) > 0 ? ` · ${summaryData.students.scheduleNotSetCount} sched. not set` : ''}
                 </div>
               </>
             )}

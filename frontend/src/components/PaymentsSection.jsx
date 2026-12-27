@@ -24,6 +24,7 @@ import {
 import api from '../services/api';
 import DailyFeeDuePanel from './DailyFeeDuePanel';
 import StudentFeeLedgerModal from './StudentFeeLedgerModal';
+import ManualSlipPaymentForm, { printManualSlipReceipt } from './ManualSlipPaymentForm';
 import VoidReceiptModal from './VoidReceiptModal';
 import Modal from './Modal';
 import { hasMenuAccess } from '../utils/permissions';
@@ -265,6 +266,7 @@ export default function PaymentsSection({
   const [ledgerTarget, setLedgerTarget] = useState(null);
   const [voidTarget, setVoidTarget] = useState(null);
   const [voidBusy, setVoidBusy] = useState(false);
+  const [localSlipPrefill, setLocalSlipPrefill] = useState(null);
   const isAdminUser = Boolean(user && String(user.role || '').toLowerCase() === 'admin');
   const canManagePayments = isAdminUser || hasMenuAccess(user, 'payments');
   const canMarkFeeComplete = isAdminUser || hasMenuAccess(user, 'payments') || hasMenuAccess(user, 'students');
@@ -276,9 +278,11 @@ export default function PaymentsSection({
   const [refreshing, setRefreshing] = useState(false);
   const [paymentTableRequest, setPaymentTableRequest] = useState(0);
 
-  // Outstanding Dues Modal state
+  // Outstanding Dues Modal state (powered by canonical /fees/daily-due-reminders)
   const [showDuesModal, setShowDuesModal] = useState(false);
   const [duesSearch, setDuesSearch] = useState('');
+  const [duesTab, setDuesTab] = useState('dueNow'); // 'dueNow' | 'upcoming' | 'scheduleNotSet'
+  const [canonicalDues, setCanonicalDues] = useState(null);
 
   // Interactive WhatsApp Generator Modal state
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
@@ -611,15 +615,19 @@ export default function PaymentsSection({
     );
 
     if (matched) {
-      handleSelectStudent(matched);
+      setLocalSlipPrefill({ student: matched, course: dueItem.course || '', enrollmentId: dueItem.enrollmentId || '' });
     } else {
-      handleSelectStudent({
-        id: dueItem.id,
-        studentId: dueItem.studentId,
-        name: dueItem.name,
-        phone: dueItem.phone,
-        course: dueItem.course,
-        balance: dueItem.balance
+      setLocalSlipPrefill({
+        student: {
+          id: dueItem.id,
+          studentId: dueItem.studentId,
+          name: dueItem.name,
+          phone: dueItem.phone,
+          course: dueItem.course,
+          balance: dueItem.balance
+        },
+        course: dueItem.course || '',
+        enrollmentId: dueItem.enrollmentId || ''
       });
     }
     setFeeTab('payment');
@@ -638,9 +646,13 @@ export default function PaymentsSection({
       : baseStudent;
     setLedgerTarget(null);
     setShowDuesModal(false);
-    handleSelectStudent(enrichedStudent);
+    setLocalSlipPrefill({
+      student: enrichedStudent,
+      course: payload?.course || targetStu?.course || '',
+      enrollmentId: payload?.enrollmentId || ''
+    });
     setFeeTab('payment');
-  }, [students, handleSelectStudent]);
+  }, [students]);
 
   useEffect(() => {
     if (!paymentPrefill) return;
@@ -946,6 +958,25 @@ export default function PaymentsSection({
       return;
     }
 
+    const hasManualBreakdown = (Array.isArray(fee.categoryBreakdown) && fee.categoryBreakdown.length > 0)
+      || (Array.isArray(fee.receiptDetails?.categoryLines) && fee.receiptDetails.categoryLines.length > 0);
+    if (hasManualBreakdown) {
+      receiptWin.close();
+      const matchedStuForSlip = resolveStudentForFee(fee);
+      printManualSlipReceipt(
+        fee,
+        receiptNumber,
+        {
+          name: fee.studentName || matchedStuForSlip?.name || 'Student',
+          studentId: issued?.studentId || fee.studentId || matchedStuForSlip?.studentId || '–',
+          course: fee.course || fee.receiptDetails?.course || matchedStuForSlip?.course || '–',
+          phone: issued?.studentPhone || matchedStuForSlip?.phone || fee.studentPhone || '–'
+        },
+        fee.receivedBy || user?.name || 'Admin'
+      );
+      return;
+    }
+
     const matchedStudent = resolveStudentForFee(fee);
     const matchedEnquiry = (!matchedStudent?.id && !fee.studentId && fee.enquiryId)
       ? ((enquiries || []).find(e => String(e.id) === String(fee.enquiryId)) || {})
@@ -958,18 +989,16 @@ export default function PaymentsSection({
     const receiptCourse = fee.course || details.course || details.batch || record.course || "–";
     const receiptBatch = details.batch || fee.course || record.batch || "–";
     const receiptTransactionId = fee.transactionId || details.transactionId || "–";
-    const isOnline = String(fee.mode || '').toLowerCase().includes('upi') || String(fee.mode || '').toLowerCase().includes('online');
-    const isCheque = String(fee.mode || '').toLowerCase().includes('cheque') || String(fee.mode || '').toLowerCase().includes('bank') || String(fee.mode || '').toLowerCase().includes('card');
+    const isOnline = String(fee.mode || '').toLowerCase().includes('upi') || String(fee.mode || '').toLowerCase().includes('online') || String(fee.mode || '').toLowerCase().includes('bank');
     const items = details.items && typeof details.items === 'object' ? details.items : {
       others: {
-        cash: (!isOnline && !isCheque) ? Number(fee.amount || 0) : 0,
-        cheque: isCheque ? Number(fee.amount || 0) : 0,
+        cash: !isOnline ? Number(fee.amount || 0) : 0,
         online: isOnline ? Number(fee.amount || 0) : 0
       }
     };
 
     const feeTotals = feeBreakdownTotals(Object.assign(
-      Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, cheque: 0, online: 0 }])),
+      Object.fromEntries(FEE_ITEMS.map(([key]) => [key, { cash: 0, online: 0 }])),
       items
     ));
     const total = Number(fee.amount || 0);
@@ -980,9 +1009,8 @@ export default function PaymentsSection({
     const rowsHtml = FEE_ITEMS.map(([key, label], index) => {
       const item = items[key] || {};
       const cash = Number(item.cash) || 0;
-      const cheque = Number(item.cheque) || 0;
-      const online = Number(item.online) || 0;
-      const itemTotal = cash + cheque + online;
+      const bankOnline = (Number(item.online) || 0) + (Number(item.cheque) || 0);
+      const itemTotal = cash + bankOnline;
       const displayLabel = (key === 'others' && othersDesc)
         ? `${label} (${othersDesc})`
         : label;
@@ -991,8 +1019,7 @@ export default function PaymentsSection({
           <td>${index + 1}.</td>
           <th scope="row">${escapeReceiptHtml(displayLabel)}</th>
           <td>${cash ? `₹${cash.toLocaleString("en-IN")}` : ''}</td>
-          <td>${cheque ? `₹${cheque.toLocaleString("en-IN")}` : ''}</td>
-          <td>${online ? `₹${online.toLocaleString("en-IN")}` : ''}</td>
+          <td>${bankOnline ? `₹${bankOnline.toLocaleString("en-IN")}` : ''}</td>
           <td>${itemTotal ? `₹${itemTotal.toLocaleString("en-IN")}` : ''}</td>
         </tr>
       `;
@@ -1000,8 +1027,7 @@ export default function PaymentsSection({
 
     const displayModes = [];
     if (feeTotals.cash) displayModes.push("Cash");
-    if (feeTotals.cheque) displayModes.push("Cheque");
-    if (feeTotals.online) displayModes.push("UPI/Online");
+    if (feeTotals.online || feeTotals.cheque) displayModes.push("UPI/Bank");
     const displayMode = displayModes.join(" and ") || "Cash";
 
     receiptWin.document.write(`
@@ -1061,8 +1087,7 @@ export default function PaymentsSection({
               <th>S.No.</th>
               <th>Particulars</th>
               <th>Cash</th>
-              <th>Cheque</th>
-              <th>UPI/Online</th>
+              <th>UPI / Bank</th>
               <th>Total</th>
             </tr>
           </thead>
@@ -1073,8 +1098,7 @@ export default function PaymentsSection({
             <tr>
               <th colspan="2">TOTAL</th>
               <td>₹${feeTotals.cash.toLocaleString("en-IN")}</td>
-              <td>₹${feeTotals.cheque.toLocaleString("en-IN")}</td>
-              <td>₹${feeTotals.online.toLocaleString("en-IN")}</td>
+              <td>₹${(feeTotals.online + feeTotals.cheque).toLocaleString("en-IN")}</td>
               <td class="total-row">₹${total.toLocaleString("en-IN")}</td>
             </tr>
           </tfoot>
@@ -1300,8 +1324,7 @@ export default function PaymentsSection({
     }
     const itemColumns = FEE_ITEMS.flatMap(([key, label]) => [
       [key, `${label} Cash`],
-      [key, `${label} Cheque`],
-      [key, `${label} UPI/Online`]
+      [key, `${label} UPI/Bank`]
     ]);
     const headers = [
       "Receipt No.", "Student", "Student ID", "Transaction ID", "Course", "Batch", "Fee month", "Relation",
@@ -1319,14 +1342,14 @@ export default function PaymentsSection({
         const details = f.receiptDetails || {};
         const items = details.items || {
           others: {
-            cash: f.mode === "Cheque" ? 0 : Number(f.amount || 0),
-            cheque: f.mode === "Cheque" ? Number(f.amount || 0) : 0,
-            online: 0
+            cash: String(f.mode || '').toLowerCase() === 'cash' ? Number(f.amount || 0) : 0,
+            online: String(f.mode || '').toLowerCase() !== 'cash' ? Number(f.amount || 0) : 0
           }
         };
         const breakdownValues = itemColumns.map(([key, modeLabel]) => {
-          const m = modeLabel.toLowerCase().endsWith("cash") ? "cash" : modeLabel.toLowerCase().endsWith("cheque") ? "cheque" : "online";
-          return Number((items[key] || {})[m]) || 0;
+          const isCash = modeLabel.toLowerCase().endsWith("cash");
+          const item = items[key] || {};
+          return isCash ? (Number(item.cash) || 0) : ((Number(item.online) || 0) + (Number(item.cheque) || 0));
         });
 
         const receiptNo = f.receiptNumber || `LBSTI-${new Date(f.paymentDate || Date.now()).getFullYear()}-${String(f.id).padStart(6, '0')}`;
@@ -1375,18 +1398,68 @@ export default function PaymentsSection({
   const monthTotal = monthFees.reduce((sum, f) => sum + (Number(f.amount) || 0), 0);
   const avgPayment = filteredFees.length ? Math.round(totalCollected / filteredFees.length) : 0;
 
-  // Outstanding Dues Breakdown calculation — powered by shared utils/kpis.js
-  // Matches Students "Fee Pending" definition: Active students with balance > 0.
+  // Block D: Single canonical Fee Dues source across Dashboard, DailyFeeDuePanel, and Payments
+  // Due Now = ONLY unpaid installments or category balances with due_date <= today (IST).
+  // Future amounts stay in Upcoming; unscheduled balances stay in Schedule not set.
   const feePendingKpis = useMemo(
     () => computeFeePendingKpis(students, enrollments, enquiries),
     [students, enrollments, enquiries]
   );
 
-  const pendingDuesList = feePendingKpis.activePendingList;
-  const totalOutstandingDues = feePendingKpis.activePendingTotal;
-  const pendingStudentsCount = feePendingKpis.activePendingCount;
-  const excludedDuesCount = feePendingKpis.nonActiveCount + feePendingKpis.enquiryOnlyCount;
-  const excludedDuesTotal = feePendingKpis.nonActiveTotal + feePendingKpis.enquiryOnlyTotal;
+  const mapCanonicalRow = useCallback((row) => ({
+    id: row.studentRecordId || row.installmentId || row.categoryBalanceId || row.studentId,
+    studentId: row.studentId || '',
+    enrollmentId: row.enrollmentId || '',
+    name: row.studentName || 'Student',
+    phone: row.phone || '–',
+    course: row.course || 'General Course',
+    slotLabel: row.slotLabel || '',
+    dueDate: row.dueDate || null,
+    status: row.urgency || 'due',
+    balance: Number(row.amountDue ?? row.balance ?? 0)
+  }), []);
+
+  const dueNowCanonicalList = useMemo(() => {
+    if (!canonicalDues) return feePendingKpis.activePendingList;
+    return [
+      ...(Array.isArray(canonicalDues.overdue) ? canonicalDues.overdue : []),
+      ...(Array.isArray(canonicalDues.dueToday) ? canonicalDues.dueToday : [])
+    ].map(mapCanonicalRow);
+  }, [canonicalDues, feePendingKpis.activePendingList, mapCanonicalRow]);
+
+  const upcomingCanonicalList = useMemo(() => {
+    if (!canonicalDues) return [];
+    return [
+      ...(Array.isArray(canonicalDues.dueSoon) ? canonicalDues.dueSoon : []),
+      ...(Array.isArray(canonicalDues.upcoming) ? canonicalDues.upcoming : [])
+    ].map(mapCanonicalRow);
+  }, [canonicalDues, mapCanonicalRow]);
+
+  const scheduleNotSetCanonicalList = useMemo(() => {
+    if (!canonicalDues) return [];
+    return (Array.isArray(canonicalDues.scheduleNotSet) ? canonicalDues.scheduleNotSet : []).map(mapCanonicalRow);
+  }, [canonicalDues, mapCanonicalRow]);
+
+  const pendingDuesList = duesTab === 'upcoming'
+    ? upcomingCanonicalList
+    : duesTab === 'scheduleNotSet'
+      ? scheduleNotSetCanonicalList
+      : dueNowCanonicalList;
+  const totalOutstandingDues = canonicalDues
+    ? Number(canonicalDues.summary?.totalDueAmount || 0)
+    : feePendingKpis.activePendingTotal;
+  const pendingStudentsCount = canonicalDues
+    ? Number(canonicalDues.summary?.dueStudentCount || 0)
+    : feePendingKpis.activePendingCount;
+  const scheduleNotSetCount = canonicalDues ? Number(canonicalDues.summary?.scheduleNotSetCount || 0) : 0;
+  const scheduleNotSetTotal = canonicalDues ? Number(canonicalDues.summary?.scheduleNotSetTotal || 0) : 0;
+  const upcomingDuesTotal = upcomingCanonicalList.reduce((sum, x) => sum + Number(x.balance || 0), 0);
+  const excludedDuesCount = canonicalDues
+    ? Number(canonicalDues.summary?.nonActiveCount || 0)
+    : (feePendingKpis.nonActiveCount + feePendingKpis.enquiryOnlyCount);
+  const excludedDuesTotal = canonicalDues
+    ? Number(canonicalDues.summary?.nonActiveTotal || 0)
+    : (feePendingKpis.nonActiveTotal + feePendingKpis.enquiryOnlyTotal);
 
   const filteredPendingDues = useMemo(() => {
     if (!duesSearch.trim()) return pendingDuesList;
@@ -1395,7 +1468,8 @@ export default function PaymentsSection({
       item.name.toLowerCase().includes(q) ||
       item.phone.toLowerCase().includes(q) ||
       item.course.toLowerCase().includes(q) ||
-      (item.studentId && item.studentId.toLowerCase().includes(q))
+      (item.studentId && item.studentId.toLowerCase().includes(q)) ||
+      (item.slotLabel && item.slotLabel.toLowerCase().includes(q))
     );
   }, [pendingDuesList, duesSearch]);
 
@@ -1410,7 +1484,7 @@ export default function PaymentsSection({
       const amt = Number(f.amount || 0);
       if (mode.includes('upi') || mode.includes('online')) {
         upi += amt;
-      } else if (mode.includes('cheque') || mode.includes('bank') || mode.includes('card') || mode.includes('transfer')) {
+      } else if (mode.includes('bank') || mode.includes('card') || mode.includes('transfer')) {
         bank += amt;
       } else {
         cash += amt;
@@ -1666,6 +1740,7 @@ export default function PaymentsSection({
             compact={false}
             onRecordPayment={handleOpenRecordPaymentFromLedger}
             onRefresh={handleRefresh}
+            onDataLoaded={setCanonicalDues}
             students={students}
             enrollments={enrollments}
           />
@@ -1835,11 +1910,12 @@ export default function PaymentsSection({
                   style={{ borderColor: '#fecaca', background: '#fef2f2' }}
                 >
                   <div className="ck-meta">
-                    <div className="ck-label" style={{ color: '#991b1b' }}>Outstanding Dues (Active)</div>
-                    <div className="ck-val" style={{ color: '#b91c1c' }}>₹{totalOutstandingDues.toLocaleString('en-IN')}</div>
+                    <div className="ck-label" style={{ color: '#991b1b' }}>Fee Due Now (Active)</div>
+                    <div className="ck-val" style={{ color: '#b91c1c' }}>₹{Math.round(totalOutstandingDues).toLocaleString('en-IN')}</div>
                     <div className="ck-sub" style={{ color: '#dc2626', fontWeight: 700 }}>
-                      {pendingStudentsCount} active pending · View →
-                      {excludedDuesCount > 0 ? ` (+${excludedDuesCount} excl. ₹${Math.round(excludedDuesTotal).toLocaleString('en-IN')})` : ''}
+                      {pendingStudentsCount} active due now · View →
+                      {scheduleNotSetCount > 0 ? ` · Sched. not set: ${scheduleNotSetCount}` : ''}
+                      {excludedDuesCount > 0 ? ` (+${excludedDuesCount} non-active ₹${Math.round(excludedDuesTotal).toLocaleString('en-IN')})` : ''}
                     </div>
                   </div>
                   <span className="ck-ico" style={{ background: '#fee2e2', color: '#dc2626' }}><Icon name="alert" size={16} /></span>
@@ -2178,744 +2254,20 @@ export default function PaymentsSection({
         </section>
       )}
 
-      {/* Record Payment form */}
+      {/* Record Payment form (Block C: Manual Slip System) */}
       {feeTab === 'payment' && (
         <section>
-          <form className="card form-card" onSubmit={handleSubmitPayment} noValidate>
-            <div className="form-body">
-              {editingPayment && (
-                <div style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '12px 16px',
-                  marginBottom: '16px',
-                  backgroundColor: 'rgba(245, 158, 11, 0.1)',
-                  border: '1px solid #f59e0b',
-                  borderRadius: '8px',
-                  color: '#b45309'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
-                    <Icon name="edit" size={18} />
-                    <span>
-                      Editing payment record #{editingPayment.id} for {editingPayment.studentName || 'Student'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={handleClearForm}
-                    style={{ padding: '4px 12px', fontSize: '0.8rem' }}
-                  >
-                    Cancel edit
-                  </button>
-                </div>
-              )}
-              <h3>{editingPayment ? `Edit Payment #${editingPayment.id}` : 'Record a payment'}</h3>
-              <p className="lead">{editingPayment ? 'Update payment particulars, amounts, and custom descriptions.' : 'Search for an enrolled student by Name, Student ID, or Phone number.'}</p>
-
-              <div className="fgrid">
-                {/* Smart Student Search */}
-                <div className="fld full" ref={dropdownRef} style={{ position: 'relative' }}>
-                  <label htmlFor="fee-student-search">Student <em>*</em></label>
-                  <input
-                    className="input"
-                    id="fee-student-search"
-                    placeholder="Type student name, ID (e.g. S1001), or phone number..."
-                    value={searchQuery}
-                    readOnly={!!editingPayment}
-                    onChange={(e) => handleSearchChange(e.target.value)}
-                    onFocus={() => {
-                      if (!selectedStudent && searchResults.length > 0) {
-                        setShowDropdown(true);
-                      } else if (!selectedStudent && searchQuery.trim().length >= 1) {
-                        handleSearchChange(searchQuery);
-                      }
-                    }}
-                    autoComplete="off"
-                    style={selectedStudent ? { borderColor: '#10b981', background: '#f0fdf4' } : {}}
-                  />
-                  {searching && (
-                    <div style={{ position: 'absolute', right: '12px', top: '38px', color: '#2563eb', fontSize: '13px', fontWeight: 600 }}>
-                      Searching...
-                    </div>
-                  )}
-
-                  {/* Floating Suggestion Overlay */}
-                  {showDropdown && searchResults.length > 0 && !selectedStudent && (
-                    <div
-                      id="student-search-suggestions"
-                      style={{
-                        position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 100,
-                        background: '#ffffff', border: '1.5px solid #3b82f6', borderRadius: '8px',
-                        boxShadow: '0 10px 25px rgba(0,0,0,0.15)', maxHeight: '300px', overflowY: 'auto'
-                      }}
-                    >
-                      {searchResults.map((s, idx) => {
-                        const activeCount = getActiveCoursesCount(s, enrollments);
-                        const sIdDisplay = s.studentId || `S${String(s.id).padStart(4, '0')}`;
-                        return (
-                          <button
-                            key={s.studentId || s.id || idx}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              handleSelectStudent(s);
-                            }}
-                            onClick={() => handleSelectStudent(s)}
-                            style={{
-                              display: 'block', width: '100%', padding: '12px 16px', textAlign: 'left',
-                              border: 'none', borderBottom: '1px solid #f1f5f9', background: 'none',
-                              cursor: 'pointer', fontSize: '14px', transition: 'background 0.15s'
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.background = '#f8fafc')}
-                            onMouseLeave={(e) => (e.currentTarget.style.background = 'none')}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                              <div style={{ fontWeight: 700, color: '#1e293b', fontSize: '14px' }}>
-                                {s.name}
-                                <span style={{
-                                  marginLeft: '8px',
-                                  fontWeight: 700,
-                                  color: '#1d4ed8',
-                                  fontSize: '12px',
-                                  background: '#dbeafe',
-                                  padding: '2px 8px',
-                                  borderRadius: '4px',
-                                  border: '1px solid #bfdbfe'
-                                }}>
-                                  {sIdDisplay}
-                                </span>
-                              </div>
-                              <span style={{
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                color: '#15803d',
-                                background: '#dcfce7',
-                                border: '1px solid #bbf7d0',
-                                padding: '2px 8px',
-                                borderRadius: '12px',
-                                whiteSpace: 'nowrap'
-                              }}>
-                                {activeCount} Active Course{activeCount === 1 ? '' : 's'}
-                              </span>
-                            </div>
-                            <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              <span>📞 {s.phone || 'N/A'}</span>
-                              {s.courses && <span>&bull; 📚 {s.courses}</span>}
-                              {s.guardianName && <span>&bull; 👤 {s.guardianName}</span>}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {showDropdown && searchResults.length === 0 && searchQuery.trim().length >= 1 && !searching && !selectedStudent && (
-                    <div style={{
-                      position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 100,
-                      background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px',
-                      boxShadow: '0 10px 25px rgba(0,0,0,0.12)', padding: '16px', textAlign: 'center',
-                      color: '#94a3b8'
-                    }}>
-                      No students found matching "{searchQuery}" (searched Name, Student ID, Phone)
-                    </div>
-                  )}
-                </div>
-
-                {/* Selected Student Info Badge */}
-                {selectedStudent && (
-                  <div className="fld full" style={{ padding: 0 }}>
-                    <div style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      background: 'linear-gradient(135deg, #f0fdf4, #ecfdf5)', border: '1px solid #86efac',
-                      borderRadius: '10px', padding: '14px 18px', gap: '16px'
-                    }}>
-                      <div>
-                        <div style={{ fontWeight: 700, fontSize: '15px', color: '#166534', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span>✅ {selectedStudent.name}</span>
-                          <span style={{ fontWeight: 700, color: '#1d4ed8', marginLeft: '4px', fontSize: '12.5px', background: '#dbeafe', padding: '2px 8px', borderRadius: '4px', border: '1px solid #bfdbfe' }}>
-                            {selectedStudent.studentId || `S${selectedStudent.id}`}
-                          </span>
-                          <span style={{ fontSize: '11px', background: '#dcfce7', color: '#15803d', fontWeight: 700, padding: '2px 8px', borderRadius: '10px', border: '1px solid #86efac' }}>
-                            {getActiveCoursesCount(selectedStudent, enrollments)} Active Course{getActiveCoursesCount(selectedStudent, enrollments) === 1 ? '' : 's'}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: '12px', color: '#4b5563', marginTop: '4px' }}>
-                          📞 {selectedStudent.phone || 'N/A'}
-                          {selectedStudent.courseDetails && <> &nbsp;·&nbsp; 📚 {selectedStudent.courseDetails}</>}
-                          {selectedStudent.guardianName && <> &nbsp;·&nbsp; 👤 {selectedStudent.guardianName}</>}
-                        </div>
-                      </div>
-                      <button type="button" onClick={handleClearForm}
-                        disabled={!!editingPayment}
-                        style={{ border: 'none', background: '#dc2626', color: '#fff', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontSize: '12px', fontWeight: 600 }}>
-                        Change
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="fld">
-                  <label htmlFor="fee-batch" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span>Batch / Course <span style={{ color: '#ef4444' }}>*</span></span>
-                    {selectedStudent && studentCourseOptions.length > 1 && (
-                      <span style={{ fontSize: '11px', color: '#1e40af', background: '#dbeafe', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>
-                        {studentCourseOptions.length} Active Courses (Bulk Enabled)
-                      </span>
-                    )}
-                  </label>
-                  <select
-                    className="select"
-                    id="fee-batch"
-                    value={selectedCourse}
-                    onChange={handleCourseChange}
-                    disabled={!selectedStudent}
-                    style={{
-                      background: !selectedStudent ? '#f9fafb' : '#ffffff',
-                      borderColor: selectedStudent && !selectedCourse ? '#f87171' : '#cbd5e1',
-                      fontWeight: selectedCourse ? 600 : 400,
-                      color: selectedCourse ? '#0f172a' : '#64748b'
-                    }}
-                    required
-                  >
-                    {!selectedStudent ? (
-                      <option value="">-- Search &amp; pick a student first --</option>
-                    ) : studentCourseOptions.length === 0 ? (
-                      <option value="">-- No enrolled courses found for this student --</option>
-                    ) : (
-                      <>
-                        <option value="">-- Choose specific course or Bulk Payment --</option>
-                        {/* Dynamic utility option at the top of the dropdown list */}
-                        <option value="ALL_COURSES" style={{ fontWeight: 700, color: '#1d4ed8' }}>
-                          All Enrolled Courses (Bulk Payment)
-                        </option>
-                        {studentCourseOptions.map((opt, idx) => (
-                          <option key={opt.id || opt.enrollmentId || idx} value={opt.course}>
-                            {opt.course}{opt.status && opt.status !== 'Active' ? ` (${opt.status})` : ''}
-                          </option>
-                        ))}
-                      </>
-                    )}
-                  </select>
-                  {selectedStudent && !selectedCourse && (
-                    <div style={{ fontSize: '11px', color: '#dc2626', marginTop: '4px' }}>
-                      * Select a specific course or choose "All Enrolled Courses (Bulk Payment)".
-                    </div>
-                  )}
-                  {selectedStudent && isBulkPayment && (
-                    <div style={{ fontSize: '11px', color: '#1d4ed8', marginTop: '4px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <span>⚡ Bulk Payment Mode Active: All {studentCourseOptions.length} active courses enabled simultaneously.</span>
-                    </div>
-                  )}
-                  {selectedStudent && selectedCourse && !isBulkPayment && (
-                    <div style={{ fontSize: '11px', color: '#16a34a', marginTop: '4px', fontWeight: 500 }}>
-                      ✓ Payment mapped exclusively to: <strong>{selectedCourse}</strong>
-                    </div>
-                  )}
-                </div>
-
-                <div className="fld">
-                  <label htmlFor="fee-month">Fee for month</label>
-                  <input
-                    className="input"
-                    id="fee-month"
-                    type="month"
-                    value={feeMonth}
-                    onChange={(e) => setFeeMonth(e.target.value)}
-                  />
-                </div>
-
-                <div className="fld full">
-                  <label htmlFor="fee-relation">Son / Daughter / Wife of</label>
-                  <input
-                    className="input"
-                    id="fee-relation"
-                    placeholder="Auto-filled from student's Guardian Name"
-                    value={relation}
-                    onChange={(e) => setRelation(e.target.value)}
-                    readOnly={!!selectedStudent}
-                    style={selectedStudent ? { background: '#f9fafb', color: '#4b5563' } : {}}
-                  />
-                </div>
-
-                {/* Dual-Course / Multi-Course Balance Calculation Layout */}
-                {selectedStudent && studentCourseOptions.length > 0 && (
-                  <div className="fld full" style={{ padding: 0, margin: '4px 0 14px' }}>
-                    <div style={{
-                      background: isBulkPayment ? 'linear-gradient(135deg, #eff6ff, #f8fafc)' : '#f8fafc',
-                      border: `1.5px solid ${isBulkPayment ? '#93c5fd' : '#cbd5e1'}`,
-                      borderRadius: '12px',
-                      padding: '16px 20px',
-                      boxShadow: '0 2px 4px rgba(0,0,0,0.03)'
-                    }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                        <div>
-                          <span style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <span>📚 Course Fee Ledger &amp; Allocation</span>
-                            {isBulkPayment && (
-                              <span style={{ background: '#2563eb', color: '#fff', fontSize: '10px', padding: '1px 7px', borderRadius: '4px', textTransform: 'uppercase', letterSpacing: '0.5px', fontWeight: 700 }}>
-                                Dual-Course Bulk
-                              </span>
-                            )}
-                          </span>
-                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                            {isBulkPayment 
-                              ? `All ${studentCourseOptions.length} active courses programmatically enabled simultaneously for ledger calculation.` 
-                              : `Singular course active: Ledger targeted specifically to ${selectedCourse || 'chosen course'}.`}
-                          </div>
-                        </div>
-                        <div>
-                          {isBulkPayment ? (
-                            <span style={{ background: '#dbeafe', color: '#1e40af', padding: '4px 10px', borderRadius: '12px', fontSize: '11px', fontWeight: 700, border: '1px solid #bfdbfe' }}>
-                              ⚡ Dual / Multi-Course Active ({studentCourseOptions.length})
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedCourse('ALL_COURSES');
-                                setBatch('All Enrolled Courses (Bulk Payment)');
-                                setSelectedEnrollmentId('BULK');
-                                setTotalCourseFeesDue(String(
-                                  studentCourseOptions.reduce((sum, opt) => sum + (Number(courseFeeDues[opt.course]) || 0), 0)
-                                ));
-                              }}
-                              style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', padding: '4px 10px', borderRadius: '8px', fontSize: '11px', cursor: 'pointer', fontWeight: 700 }}
-                            >
-                              Switch to Bulk All Courses
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Calculation rows for all active courses assigned to this student */}
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        {studentCourseOptions.map((opt, idx) => {
-                          const isRowActive = isBulkPayment || selectedCourse === opt.course;
-                          const rowTargetFee = courseFeeDues[opt.course] !== undefined ? courseFeeDues[opt.course] : getCourseTargetFee(opt.course);
-                          return (
-                            <div
-                              key={opt.id || opt.enrollmentId || idx}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                padding: '12px 16px',
-                                borderRadius: '10px',
-                                background: isRowActive ? '#ffffff' : '#f8fafc',
-                                border: isRowActive ? '1.5px solid #3b82f6' : '1px solid #e2e8f0',
-                                boxShadow: isRowActive ? '0 2px 6px rgba(59, 130, 246, 0.08)' : 'none',
-                                opacity: isRowActive ? 1 : 0.65,
-                                transition: 'all 0.2s',
-                                flexWrap: 'wrap',
-                                gap: '10px'
-                              }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                <div style={{
-                                  width: '32px', height: '32px', borderRadius: '8px',
-                                  background: isRowActive ? '#dbeafe' : '#f1f5f9',
-                                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                  color: isRowActive ? '#1e40af' : '#94a3b8', fontSize: '14px', fontWeight: 800
-                                }}>
-                                  {idx + 1}
-                                </div>
-                                <div>
-                                  <div style={{ fontWeight: 700, color: isRowActive ? '#0f172a' : '#64748b', fontSize: '13.5px' }}>
-                                    {opt.course}
-                                    <span style={{ marginLeft: '8px', fontSize: '11px', padding: '2px 7px', borderRadius: '4px', background: '#dcfce7', color: '#15803d', fontWeight: 700 }}>
-                                      {opt.status || 'Active'}
-                                    </span>
-                                  </div>
-                                  <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '2px' }}>
-                                    Enrollment: <span style={{ fontFamily: 'monospace', color: '#475569' }}>{opt.enrollmentId || `ENR-${selectedStudent.studentId}-${idx+1}`}</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                                <div style={{ textAlign: 'right' }}>
-                                  <div style={{ fontSize: '11px', color: '#64748b', fontWeight: 500 }}>Targeted Ledger Due</div>
-                                  <div style={{ fontWeight: 800, fontSize: '15px', color: isRowActive ? '#1d4ed8' : '#64748b' }}>
-                                    ₹{rowTargetFee.toLocaleString('en-IN')}
-                                  </div>
-                                </div>
-
-                                <div>
-                                  {isRowActive ? (
-                                    <span style={{
-                                      background: '#ecfdf5', color: '#047857',
-                                      border: '1px solid #a7f3d0', padding: '5px 10px',
-                                      borderRadius: '6px', fontSize: '11.5px', fontWeight: 700,
-                                      display: 'inline-flex', alignItems: 'center', gap: '4px'
-                                    }}>
-                                      {isBulkPayment ? '✓ Included in Bulk' : '✓ Active'}
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setSelectedCourse(opt.course);
-                                        setBatch(opt.course);
-                                        setSelectedEnrollmentId(opt.enrollmentId || '');
-                                        setTotalCourseFeesDue(String(Number(courseFeeDues[opt.course]) || getCourseTargetFee(opt.course)));
-                                      }}
-                                      style={{
-                                        border: '1px solid #cbd5e1', background: '#ffffff',
-                                        color: '#475569', padding: '5px 10px', borderRadius: '6px',
-                                        fontSize: '11.5px', cursor: 'pointer', fontWeight: 600
-                                      }}
-                                    >
-                                      Select this course
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Subtotal ledger bar */}
-                      <div style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        marginTop: '14px',
-                        paddingTop: '12px',
-                        borderTop: '1px dashed #cbd5e1',
-                        fontSize: '13px'
-                      }}>
-                        <span style={{ color: '#334155', fontWeight: 700 }}>
-                          {isBulkPayment 
-                            ? `Total Ledger Invoice Configuration (${studentCourseOptions.length} Active Courses Combined):` 
-                            : `Singular Active Course Invoice Configuration:`}
-                        </span>
-                        <span style={{ fontWeight: 800, fontSize: '16px', color: '#0f172a' }}>
-                          ₹{Number(totalCourseFeesDue).toLocaleString('en-IN')}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Particulars Breakdown Table — with UPI/Online column */}
-                <div className="fld full fee-breakdown-field">
-                  <span className="field-label">Fee particulars breakdown</span>
-                  <div className="fee-breakdown-wrap">
-                    <table className="fee-breakdown mobile-card-stack">
-                      <thead>
-                        <tr>
-                          <th scope="col">Particulars</th>
-                          <th scope="col">Cash (₹)</th>
-                          <th scope="col">Cheque (₹)</th>
-                          <th scope="col">UPI / Online (₹)</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {FEE_ITEMS.map(([key, label]) => (
-                          <tr key={key} className={key === 'others' ? 'particulars-row-others' : ''}>
-                            <th scope="row" data-label="Particulars" data-card-primary style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                <span style={{ fontWeight: 600 }}>{label}</span>
-                                {key === 'others' && (
-                                  <input
-                                    id="others-payment-description"
-                                    className="input"
-                                    type="text"
-                                    placeholder="Enter payment description (e.g., Transport Fee, Exam Fee, ID Card Fee)"
-                                    value={othersDescription}
-                                    onChange={(e) => setOthersDescription(e.target.value)}
-                                    style={{
-                                      fontSize: '0.8125rem',
-                                      fontWeight: 'normal',
-                                      padding: '7px 10px',
-                                      width: '100%',
-                                      minWidth: '240px',
-                                      color: 'var(--txt)',
-                                      backgroundColor: 'var(--bg-elevated, var(--card-bg, #fff))',
-                                      border: '1px solid var(--border)',
-                                      borderRadius: '6px'
-                                    }}
-                                  />
-                                )}
-                              </div>
-                            </th>
-                            <td data-label="Cash (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
-                              <input
-                                className="input"
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={breakdown[key]?.cash || 0}
-                                onChange={(e) => handleBreakdownChange(key, 'cash', e.target.value)}
-                              />
-                            </td>
-                            <td data-label="Cheque (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
-                              <input
-                                className="input"
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={breakdown[key]?.cheque || 0}
-                                onChange={(e) => handleBreakdownChange(key, 'cheque', e.target.value)}
-                              />
-                            </td>
-                            <td data-label="UPI / Online (₹)" style={{ verticalAlign: key === 'others' ? 'top' : 'middle' }}>
-                              <input
-                                className="input"
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={breakdown[key]?.online || 0}
-                                onChange={(e) => handleBreakdownChange(key, 'online', e.target.value)}
-                              />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr>
-                          <th scope="row" data-label="Particulars" data-card-primary>Total</th>
-                          <td data-label="Cash (₹)">₹{totals.cash.toLocaleString("en-IN")}</td>
-                          <td data-label="Cheque (₹)">₹{totals.cheque.toLocaleString("en-IN")}</td>
-                          <td data-label="UPI / Online (₹)">₹{totals.online.toLocaleString("en-IN")}</td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                </div>
-
-                {/* Financial Calculation Summary Fields Segment directly below particulars breakdown and above Notes */}
-                <div className="fld full" style={{ padding: 0, margin: '14px 0 10px' }}>
-                  <div style={{
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '12px',
-                    padding: '18px 20px',
-                    boxShadow: '0 2px 4px rgba(0,0,0,0.03)'
-                  }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-                      {/* Metric 1: Net Payment Received (₹) */}
-                      <div style={{
-                        background: '#ffffff',
-                        border: '1.5px solid #38bdf8',
-                        borderRadius: '10px',
-                        padding: '14px 16px'
-                      }}>
-                        <label
-                          htmlFor="summary-net-payment-received"
-                          style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#0369a1', textTransform: 'uppercase', letterSpacing: '0.5px' }}
-                        >
-                          Net Payment Received (₹)
-                        </label>
-                        <div style={{ display: 'flex', alignItems: 'center', marginTop: '6px' }}>
-                          <span style={{ fontSize: '18px', fontWeight: 800, color: '#0284c7', marginRight: '6px' }}>₹</span>
-                          <input
-                            id="summary-net-payment-received"
-                            type="number"
-                            min="0"
-                            step="any"
-                            placeholder="0"
-                            value={netPaymentReceived}
-                            onChange={(e) => setNetPaymentReceived(e.target.value)}
-                            style={{
-                              width: '100%',
-                              border: '1px solid #7dd3fc',
-                              borderRadius: '6px',
-                              outline: 'none',
-                              background: '#ffffff',
-                              fontWeight: 800,
-                              fontSize: '20px',
-                              color: '#0284c7',
-                              padding: '6px 10px'
-                            }}
-                          />
-                        </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px' }}>
-                          {parseFloat(netPaymentReceived) > 0 ? (
-                            <span style={{ fontStyle: 'italic' }}>{numberToIndianWords(parseFloat(netPaymentReceived))}</span>
-                          ) : (
-                            'Enter net payment received amount'
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Metric 2: Outstanding Balance Remaining (₹) with Condition Logic */}
-                      <div style={{
-                        background: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#f0fdf4' : '#ffffff',
-                        border: `1.5px solid ${outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#86efac' : '#cbd5e1'}`,
-                        borderRadius: '10px',
-                        padding: '14px 16px'
-                      }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <label
-                            htmlFor="summary-outstanding-balance"
-                            style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#15803d' : '#92400e', textTransform: 'uppercase', letterSpacing: '0.5px' }}
-                          >
-                            Outstanding Balance Remaining (₹)
-                          </label>
-                          {outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 && (
-                            <span style={{
-                              background: '#dcfce7',
-                              color: '#15803d',
-                              border: '1px solid #86efac',
-                              padding: '2px 8px',
-                              borderRadius: '12px',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px'
-                            }}>
-                              ✓ Balance Settled / Nil
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', marginTop: '6px' }}>
-                          <span style={{ fontSize: '18px', fontWeight: 800, color: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#166534' : '#b45309', marginRight: '6px' }}>₹</span>
-                          <input
-                            id="summary-outstanding-balance"
-                            type="number"
-                            min="0"
-                            step="any"
-                            placeholder="0"
-                            value={outstandingBalance}
-                            onChange={(e) => setOutstandingBalance(e.target.value)}
-                            style={{
-                              width: '100%',
-                              border: `1px solid ${outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#86efac' : '#cbd5e1'}`,
-                              borderRadius: '6px',
-                              outline: 'none',
-                              background: '#ffffff',
-                              fontWeight: 800,
-                              fontSize: '20px',
-                              color: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#166534' : '#b45309',
-                              padding: '6px 10px'
-                            }}
-                          />
-                        </div>
-                        <div style={{ fontSize: '11px', color: outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? '#16a34a' : '#78350f', marginTop: '6px', fontWeight: 500 }}>
-                          {outstandingBalance !== '' && parseFloat(outstandingBalance) === 0 ? (
-                            '✓ Total ledger cleared in full. No outstanding balance.'
-                          ) : (
-                            'Enter outstanding balance remaining amount'
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="fld full" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px', padding: 0 }}>
-                  <div className="fld" style={{ margin: 0 }}>
-                    <label htmlFor="fee-date">Payment date</label>
-                    <input
-                      className="input"
-                      id="fee-date"
-                      type="date"
-                      value={paymentDate}
-                      onChange={(e) => setPaymentDate(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="fld" style={{ margin: 0 }}>
-                    <label htmlFor="fee-transaction-id">Transaction ID / Reference (optional)</label>
-                    <input
-                      className="input"
-                      id="fee-transaction-id"
-                      placeholder="UPI UTR, cheque no., or reference"
-                      value={transactionId}
-                      onChange={(e) => setTransactionId(e.target.value)}
-                    />
-                  </div>
-
-                  <div className="fld" style={{ margin: 0 }}>
-                    <label htmlFor="fee-notes">Notes</label>
-                    <input
-                      className="input"
-                      id="fee-notes"
-                      placeholder="Optional receipt notes"
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                    />
-                  </div>
-                </div>
-
-                {!editingPayment && outstandingBalance !== '' && parseFloat(outstandingBalance) > 0 && selectedStudent?.studentId && (
-                  <div
-                    className="fld full"
-                    style={{
-                      background: '#eff6ff',
-                      border: '1px solid #bfdbfe',
-                      borderRadius: '10px',
-                      padding: '12px 14px',
-                      marginTop: '6px'
-                    }}
-                  >
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 700, color: '#1e3a8a', marginBottom: scheduleNextInstallment ? '10px' : 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={scheduleNextInstallment}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setScheduleNextInstallment(checked);
-                          if (checked) {
-                            if (!nextInstAmount) setNextInstAmount(String(outstandingBalance));
-                            if (!nextInstDate) {
-                              const d = new Date();
-                              d.setMonth(d.getMonth() + 1);
-                              setNextInstDate(isoDay(d));
-                            }
-                          }
-                        }}
-                      />
-                      <span>Schedule Next Structured Installment Due Alert (₹{Number(outstandingBalance || 0).toLocaleString('en-IN')})</span>
-                    </label>
-                    {scheduleNextInstallment && (
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
-                        <div className="fld" style={{ margin: 0 }}>
-                          <label htmlFor="next-inst-amount">Next Due Amount (₹)</label>
-                          <input
-                            id="next-inst-amount"
-                            type="number"
-                            min="1"
-                            className="input"
-                            value={nextInstAmount}
-                            onChange={(e) => setNextInstAmount(e.target.value)}
-                          />
-                        </div>
-                        <div className="fld" style={{ margin: 0 }}>
-                          <label htmlFor="next-inst-date">Next Due Date</label>
-                          <input
-                            id="next-inst-date"
-                            type="date"
-                            className="input"
-                            value={nextInstDate}
-                            onChange={(e) => setNextInstDate(e.target.value)}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="form-actions">
-              <button className="btn" type="button" onClick={handleClearForm}>
-                Clear
-              </button>
-              <button
-                className="btn primary"
-                type="submit"
-                disabled={savingPayment}
-              >
-                {savingPayment ? (editingPayment ? 'Updating…' : 'Saving…') : (editingPayment ? 'Update payment' : 'Save payment')}
-              </button>
-            </div>
-          </form>
+          <ManualSlipPaymentForm
+            user={user}
+            students={students}
+            enrollments={enrollments}
+            prefill={localSlipPrefill}
+            onClearPrefill={() => setLocalSlipPrefill(null)}
+            onSaved={async () => {
+              if (onRefresh) await onRefresh();
+            }}
+            onToast={onToast}
+          />
         </section>
       )}
 
@@ -3212,7 +2564,9 @@ export default function PaymentsSection({
                     Outstanding Dues Breakdown
                   </h3>
                   <small style={{ color: 'var(--muted)', fontSize: '0.84rem' }}>
-                    {pendingDuesList.length} students with pending balances · Total: ₹{totalOutstandingDues.toLocaleString('en-IN')}
+                    Due Now: {dueNowCanonicalList.length} item(s) (₹{Math.round(totalOutstandingDues).toLocaleString('en-IN')})
+                    {upcomingCanonicalList.length > 0 ? ` · Upcoming: ${upcomingCanonicalList.length} (₹${Math.round(upcomingDuesTotal).toLocaleString('en-IN')})` : ''}
+                    {scheduleNotSetCount > 0 ? ` · Schedule not set: ${scheduleNotSetCount} (₹${Math.round(scheduleNotSetTotal).toLocaleString('en-IN')})` : ''}
                   </small>
                 </div>
               </div>
@@ -3227,8 +2581,19 @@ export default function PaymentsSection({
               </button>
             </header>
 
-            {/* Quick search input */}
-            <div style={{ padding: '14px 24px', borderBottom: '1px solid var(--line)', background: 'var(--surface, #f8fafc)' }}>
+            {/* Tabs + Quick search input */}
+            <div style={{ padding: '12px 24px', borderBottom: '1px solid var(--line)', background: 'var(--surface, #f8fafc)', display: 'grid', gap: '10px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button type="button" className={`btn sm ${duesTab === 'dueNow' ? 'danger' : ''}`} onClick={() => setDuesTab('dueNow')}>
+                  Due Now ({dueNowCanonicalList.length})
+                </button>
+                <button type="button" className={`btn sm ${duesTab === 'upcoming' ? 'primary' : ''}`} onClick={() => setDuesTab('upcoming')}>
+                  Upcoming ({upcomingCanonicalList.length})
+                </button>
+                <button type="button" className={`btn sm ${duesTab === 'scheduleNotSet' ? 'primary' : ''}`} onClick={() => setDuesTab('scheduleNotSet')}>
+                  Schedule not set ({scheduleNotSetCount})
+                </button>
+              </div>
               <div className="search" style={{ margin: 0, width: '100%' }}>
                 <span className="si"><Icon name="search" size={16} /></span>
                 <input
@@ -3273,8 +2638,8 @@ export default function PaymentsSection({
                         </td>
                       </tr>
                     ) : (
-                      filteredPendingDues.map((item) => (
-                        <tr key={item.id} style={{ borderBottom: '1px solid var(--line)' }}>
+                      filteredPendingDues.map((item, idx) => (
+                        <tr key={`${item.studentId || item.id}-${item.slotLabel || ''}-${item.dueDate || idx}`} style={{ borderBottom: '1px solid var(--line)' }}>
                           <td data-label="Student Name" data-card-primary style={{ padding: '12px 18px' }}>
                             {(item.studentId || item.id) ? (
                               <button
@@ -3309,6 +2674,8 @@ export default function PaymentsSection({
                             )}
                             <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
                               ID: {item.studentId}
+                              {item.slotLabel ? ` · ${item.slotLabel}` : ''}
+                              {item.dueDate ? ` · Due ${fmtDate(item.dueDate)}` : ''}
                             </div>
                           </td>
                           <td data-label="Phone Number" style={{ padding: '12px 18px', whiteSpace: 'normal' }}>

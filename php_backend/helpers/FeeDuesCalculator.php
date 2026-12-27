@@ -20,6 +20,33 @@ function extractTuitionAmountFromFee(array $feeRow): float {
     $totalAmt = max(0.0, (float)($feeRow['amount'] ?? 0));
     if ($totalAmt <= 0) return 0.0;
 
+    // Block C Manual Slip: ONLY 'Course Fee' paidNow counts toward tuition balance & installments
+    $rawBreakdown = $feeRow['category_breakdown'] ?? null;
+    $breakdown = is_array($rawBreakdown)
+        ? $rawBreakdown
+        : (is_string($rawBreakdown) && $rawBreakdown !== '' ? json_decode($rawBreakdown, true) : null);
+    if (!is_array($breakdown)) {
+        $rawDetailsCheck = $feeRow['receipt_details'] ?? null;
+        $decCheck = is_array($rawDetailsCheck)
+            ? $rawDetailsCheck
+            : (is_string($rawDetailsCheck) && $rawDetailsCheck !== '' ? json_decode($rawDetailsCheck, true) : null);
+        if (is_array($decCheck) && isset($decCheck['categoryLines']) && is_array($decCheck['categoryLines'])) {
+            $breakdown = $decCheck['categoryLines'];
+        }
+    }
+    if (is_array($breakdown) && !empty($breakdown)) {
+        $courseFeePaid = 0.0;
+        foreach ($breakdown as $line) {
+            if (!is_array($line)) continue;
+            $catKey = strtolower(trim((string)($line['key'] ?? '')));
+            $catName = strtolower(trim((string)($line['category'] ?? '')));
+            if ($catKey === 'coursefee' || $catName === 'course fee') {
+                $courseFeePaid += max(0.0, (float)($line['paidNow'] ?? ($line['paid_amount'] ?? 0)));
+            }
+        }
+        return round($courseFeePaid, 2);
+    }
+
     $rawDetails = $feeRow['receipt_details'] ?? null;
     $details = is_array($rawDetails) ? $rawDetails : (is_string($rawDetails) && $rawDetails !== '' ? json_decode($rawDetails, true) : null);
     if (is_array($details) && isset($details['items']) && is_array($details['items'])) {
@@ -282,7 +309,7 @@ function computeCanonicalStudentDues(PDO $pdo, ?string $todayStr = null): array 
     }
     try {
         $feeStmt = $pdo->query("
-            SELECT id, enquiry_id, student_id, amount, payment_date, others_description, receipt_details
+            SELECT id, enquiry_id, student_id, amount, payment_date, others_description, receipt_details, category_breakdown
             FROM fees
             WHERE COALESCE(is_deleted, 0) = 0
               AND (status IS NULL OR LOWER(status) <> 'cancelled')
@@ -317,6 +344,25 @@ function computeCanonicalStudentDues(PDO $pdo, ?string $todayStr = null): array 
         }
     } catch (Exception $e) {}
 
+    // 5b. Block C Manual Slip category balances (only unpaid, non-voided, active fee)
+    $catBalBySid = [];
+    try {
+        $cbStmt = $pdo->query("
+            SELECT pcb.*, f.receipt_number, f.course AS fee_course
+            FROM payment_category_balances pcb
+            INNER JOIN fees f ON f.id = pcb.fee_id
+            WHERE pcb.status NOT IN ('Paid', 'Voided')
+              AND pcb.balance_amount > 0
+              AND COALESCE(f.is_deleted, 0) = 0
+              AND (f.status IS NULL OR LOWER(f.status) <> 'cancelled')
+            ORDER BY pcb.balance_due_date ASC, pcb.id ASC
+        ");
+        while ($cbr = $cbStmt->fetch(PDO::FETCH_ASSOC)) {
+            $k = strtolower(trim((string)($cbr['student_id'] ?? '')));
+            if ($k !== '') $catBalBySid[$k][] = $cbr;
+        }
+    } catch (Exception $e) {}
+
     $overdue = [];
     $dueToday = [];
     $dueSoon = [];
@@ -327,6 +373,9 @@ function computeCanonicalStudentDues(PDO $pdo, ?string $todayStr = null): array 
     $settledCount = 0;
     $totalDueAmount = 0.0;
     $scheduleNotSetTotal = 0.0;
+
+    $tz = new DateTimeZone('Asia/Kolkata');
+    $todayDt = new DateTime($todayStr, $tz);
 
     foreach ($activeStudents as $s) {
         $sid = trim((string)$s['student_id']);
@@ -341,8 +390,81 @@ function computeCanonicalStudentDues(PDO $pdo, ?string $todayStr = null): array 
         $stuBal = max(0.0, (float)($s['balance'] ?? 0));
         $totalFees = max(0.0, (float)($s['total_fees'] ?? 0));
         $insts = $instBySid[$k] ?? [];
+        $catBals = $catBalBySid[$k] ?? [];
+        $hasCourseFeeCatBal = false;
+        $hasOpenCatBal = false;
 
-        if ($allEnrDone && empty($insts)) {
+        // Track unpaid manual-slip category balances strictly by balance_due_date <= today
+        foreach ($catBals as $cb) {
+            $catLabel = trim((string)($cb['category'] ?? 'Fee'));
+            $isCourseCat = strcasecmp($catLabel, 'Course Fee') === 0;
+            // Prevent double-counting Course Fee when structured installments exist
+            if ($isCourseCat && !empty($insts)) {
+                continue;
+            }
+            $cbBal = round((float)($cb['balance_amount'] ?? 0), 2);
+            if ($cbBal <= 0.01) continue;
+            if ($isCourseCat) $hasCourseFeeCatBal = true;
+            $hasOpenCatBal = true;
+
+            $dueDateStr = substr(trim((string)($cb['balance_due_date'] ?? '')), 0, 10);
+            if ($dueDateStr === '') continue; // No due date = never guess Due/Overdue
+            $daysLeft = null;
+            try {
+                $dDt = new DateTime($dueDateStr, $tz);
+                $daysLeft = (int)$todayDt->diff($dDt)->format('%r%a');
+            } catch (Exception $e) {}
+
+            $urgency = ($daysLeft !== null && $daysLeft < 0)
+                ? 'overdue'
+                : (($daysLeft === 0) ? 'due_today' : (($daysLeft !== null && $daysLeft <= 3) ? 'due_soon' : 'upcoming'));
+
+            $dueHuman = date('d M Y', strtotime($dueDateStr));
+            $amtStr = number_format($cbBal, 0);
+            $courseLbl = trim((string)($cb['fee_course'] ?? '')) ?: $courseName;
+            $rowOut = [
+                'sourceType' => 'category_balance',
+                'categoryBalanceId' => (int)($cb['id'] ?? 0),
+                'category' => $catLabel,
+                'feeId' => (int)($cb['fee_id'] ?? 0),
+                'receiptNumber' => $cb['receipt_number'] ?? null,
+                'studentRecordId' => (int)$s['id'],
+                'studentId' => $sid,
+                'enrollmentId' => $cb['enrollment_id'] ?? ($primaryEnr['enrollment_id'] ?? ''),
+                'studentName' => $s['name'],
+                'phone' => $s['phone'] ?? '',
+                'altPhone' => $s['alt_phone'] ?? '',
+                'email' => $s['email'] ?? '',
+                'course' => $courseLbl,
+                'dueDate' => $dueDateStr,
+                'daysLeft' => $daysLeft,
+                'slotLabel' => $catLabel . ' Balance',
+                'urgency' => $urgency,
+                'balance' => $cbBal,
+                'amountDue' => $cbBal,
+                'totalFees' => $totalFees,
+                'lastPaymentDate' => $lastPay ? $lastPay['date'] : null,
+                'lastPaymentAmount' => $lastPay ? $lastPay['amount'] : null,
+                'facultyName' => $primaryEnr['faculty_name'] ?? '',
+                'batchTime' => $primaryEnr['batch_time'] ?? '',
+                'feeCompleted' => false,
+                'whatsappMessage' => "Hello {$s['name']}, gentle reminder from LBSTI Malviya Nagar: {$catLabel} balance of Rs. {$amtStr} for {$courseLbl} is due on {$dueHuman}. Kindly clear it on time. Thank you!"
+            ];
+
+            if ($urgency === 'overdue') {
+                $overdue[] = $rowOut;
+                $totalDueAmount += $cbBal;
+            } elseif ($urgency === 'due_today') {
+                $dueToday[] = $rowOut;
+                $totalDueAmount += $cbBal;
+            } elseif ($urgency === 'due_soon') {
+                $dueSoon[] = $rowOut;
+            } else {
+                $upcoming[] = $rowOut;
+            }
+        }
+
+        if ($allEnrDone && empty($insts) && !$hasOpenCatBal) {
             $feeCompleted[] = [
                 'studentRecordId' => (int)$s['id'],
                 'studentId' => $sid,
@@ -430,6 +552,10 @@ function computeCanonicalStudentDues(PDO $pdo, ?string $todayStr = null): array 
         }
 
         // Case B: Student has NO installment schedule
+        if ($hasCourseFeeCatBal) {
+            // Course Fee balance is already tracked with a real Balance Due Date via Manual Slip category balances
+            continue;
+        }
         if ($stuBal > 0) {
             $scheduleNotSet[] = [
                 'sourceType' => 'schedule_not_set',

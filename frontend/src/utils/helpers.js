@@ -201,7 +201,17 @@ export const FEE_ITEMS = [
   ["others", "Others"]
 ];
 
-export const FEE_MODES = ["Cash", "Online", "Card", "Cheque", "UPI"];
+export const SLIP_CATEGORIES = [
+  { key: "courseFee", label: "Course Fee" },
+  { key: "registrationFee", label: "Registration Fee" },
+  { key: "idCard", label: "ID Card" },
+  { key: "notebook", label: "Notebook" },
+  { key: "studyMaterial", label: "Study Material" },
+  { key: "lateFee", label: "Late Fee" },
+  { key: "examinationFee", label: "Examination Fee" }
+];
+
+export const FEE_MODES = ["Cash", "UPI", "Bank"];
 
 export const SCOL = {
   "New Enquiry": "#2563eb",

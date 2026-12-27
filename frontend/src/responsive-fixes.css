@@ -2465,6 +2465,28 @@ textarea:focus-visible {
     max-width: 100%;
     overflow-x: clip;
   }
+
+  .manual-slip-form {
+    max-width: 100% !important;
+    overflow-x: clip;
+  }
+
+  .manual-slip-form .form-body {
+    padding: 12px !important;
+  }
+
+  .manual-slip-footer {
+    position: sticky;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    z-index: 25;
+    box-shadow: 0 -4px 12px rgba(15, 23, 42, 0.08);
+  }
+}
+
+.manual-slip-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
 }
 
 

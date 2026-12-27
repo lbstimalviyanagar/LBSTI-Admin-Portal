@@ -287,7 +287,7 @@ function normalizeAdmissionPaymentMode($rawMode, $utr = '') {
         return 'Card';
     }
     if (strpos($lower, 'cheque') !== false || strpos($lower, 'check') !== false) {
-        return 'Cheque';
+        return 'Bank';
     }
     return $raw;
 }
@@ -577,8 +577,7 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
                     "items" => [
                         "enrollmentFee" => [
                             "cash" => strcasecmp($payMode, 'Cash') === 0 ? $initialFeeAmount : 0,
-                            "cheque" => strcasecmp($payMode, 'Cheque') === 0 ? $initialFeeAmount : 0,
-                            "online" => (strcasecmp($payMode, 'Cash') !== 0 && strcasecmp($payMode, 'Cheque') !== 0) ? $initialFeeAmount : 0
+                            "online" => strcasecmp($payMode, 'Cash') !== 0 ? $initialFeeAmount : 0
                         ]
                     ]
                 ];

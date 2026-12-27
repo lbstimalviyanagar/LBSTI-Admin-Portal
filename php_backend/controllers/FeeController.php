@@ -58,6 +58,8 @@ function ensureFeesTable($pdo) {
         "receipt_details"    => "TEXT DEFAULT NULL",
         "receipt_number"     => "VARCHAR(100) DEFAULT NULL",
         "transaction_id"     => "VARCHAR(150) DEFAULT NULL",
+        "balance_due_date"   => "DATE DEFAULT NULL",
+        "category_breakdown" => "TEXT DEFAULT NULL",
         "status"             => "VARCHAR(30) NOT NULL DEFAULT 'Paid'",
         "is_deleted"         => "TINYINT(1) NOT NULL DEFAULT 0",
         "cancelled_at"       => "DATETIME DEFAULT NULL",
@@ -73,6 +75,31 @@ function ensureFeesTable($pdo) {
             } catch (Exception $e) {}
         }
     }
+}
+
+function ensurePaymentCategoryBalancesTable($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS `payment_category_balances` (
+        `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        `fee_id` INT(11) NOT NULL,
+        `student_id` VARCHAR(50) NOT NULL,
+        `enrollment_id` VARCHAR(50) DEFAULT NULL,
+        `category` VARCHAR(60) NOT NULL,
+        `total_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        `paid_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        `balance_amount` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        `balance_due_date` DATE DEFAULT NULL,
+        `status` ENUM('Paid','Pending','Overdue','Voided') NOT NULL DEFAULT 'Paid',
+        `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (`id`),
+        KEY `idx_pcb_student_status` (`student_id`, `status`),
+        KEY `idx_pcb_due_status` (`balance_due_date`, `status`),
+        KEY `idx_pcb_fee_id` (`fee_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
 }
 
 function ensureStudentInstallmentsTable($pdo) {
@@ -275,17 +302,113 @@ function getFees($pdo, $id) {
 
 function createFee($pdo, $body, $user) {
     ensureFeesTable($pdo);
+    ensurePaymentCategoryBalancesTable($pdo);
+    date_default_timezone_set('Asia/Kolkata');
+    $todayIst = date('Y-m-d');
 
     $enquiryId      = isset($body["enquiryId"])      ? (int)$body["enquiryId"]      : null;
     $amount         = isset($body["amount"])          ? (float)$body["amount"]       : 0;
-    $paymentDate    = isset($body["paymentDate"])     ? $body["paymentDate"]         : date("Y-m-d");
-    $mode           = isset($body["mode"])            ? $body["mode"]                : "Cash";
-    $transactionId  = isset($body["transactionId"])   ? trim($body["transactionId"]) : null;
+    $paymentDate    = isset($body["paymentDate"]) && trim((string)$body["paymentDate"]) !== ''
+        ? substr(trim((string)$body["paymentDate"]), 0, 10)
+        : $todayIst;
+    $mode           = isset($body["mode"])            ? trim((string)$body["mode"])  : "Cash";
+    $transactionId  = isset($body["transactionId"])   ? trim((string)$body["transactionId"]) : null;
     if ($transactionId === '') $transactionId = null;
     $notes          = isset($body["notes"])           ? $body["notes"]               : "";
     $receiptDetails = isset($body["receiptDetails"])  ? $body["receiptDetails"]      : null;
     $othersDescription = isset($body["othersDescription"]) ? trim($body["othersDescription"]) : (!empty($receiptDetails["othersDescription"]) ? trim($receiptDetails["othersDescription"]) : null);
     if ($othersDescription === '') $othersDescription = null;
+
+    // Block C validations: no future dates, no Cheque, UTR mandatory for UPI/Bank
+    if ($paymentDate > $todayIst) {
+        http_response_code(400);
+        die(json_encode(["message" => "Future payment dates are not allowed."]));
+    }
+    $modeLower = strtolower($mode);
+    if ($modeLower === 'cheque' || $modeLower === 'check') {
+        http_response_code(400);
+        die(json_encode(["message" => "Cheque payment mode is disabled. Please select Cash, UPI, or Bank."]));
+    }
+    if ($modeLower === 'bank transfer') {
+        $mode = 'Bank';
+        $modeLower = 'bank';
+    } elseif ($modeLower === 'upi') {
+        $mode = 'UPI';
+    } elseif ($modeLower === 'bank') {
+        $mode = 'Bank';
+    } elseif ($modeLower === 'cash') {
+        $mode = 'Cash';
+        $transactionId = null;
+    }
+    if (($mode === 'UPI' || $mode === 'Bank') && $transactionId === null) {
+        http_response_code(400);
+        die(json_encode(["message" => "UTR / reference number is required for {$mode} payments."]));
+    }
+
+    // Block C Manual Slip categoryLines validation (7 exact categories)
+    $hasCategoryLines = isset($body['categoryLines']) && is_array($body['categoryLines']);
+    $normalizedCategoryLines = [];
+    $courseFeePaidNow = 0.0;
+    $slipTotalPayable = 0.0;
+    $slipTotalPaidNow = 0.0;
+    $slipBalanceRemaining = 0.0;
+    $balanceDueDate = isset($body['balanceDueDate']) && trim((string)$body['balanceDueDate']) !== ''
+        ? substr(trim((string)$body['balanceDueDate']), 0, 10)
+        : null;
+    if ($hasCategoryLines) {
+        $allowedCategories = [
+            'course fee' => 'Course Fee',
+            'registration fee' => 'Registration Fee',
+            'id card' => 'ID Card',
+            'notebook' => 'Notebook',
+            'study material' => 'Study Material',
+            'late fee' => 'Late Fee',
+            'examination fee' => 'Examination Fee'
+        ];
+        $advanceCats = [];
+        foreach ($body['categoryLines'] as $line) {
+            if (!is_array($line)) continue;
+            $rawCat = trim((string)($line['category'] ?? ''));
+            $canonCat = $allowedCategories[strtolower($rawCat)] ?? null;
+            if (!$canonCat) continue;
+            $t = max(0.0, round((float)($line['total'] ?? 0), 2));
+            $p = max(0.0, round((float)($line['paidNow'] ?? 0), 2));
+            if ($t <= 0 && $p <= 0) continue;
+            $b = max(0.0, round($t - $p, 2));
+            $slipTotalPayable += $t;
+            $slipTotalPaidNow += $p;
+            if ($canonCat === 'Course Fee') {
+                $courseFeePaidNow += $p;
+            }
+            if ($p > $t && $p > 0) {
+                $advanceCats[] = $canonCat;
+            }
+            $normalizedCategoryLines[] = [
+                'key' => ($line['key'] ?? lcfirst(str_replace(' ', '', $canonCat))),
+                'category' => $canonCat,
+                'total' => $t,
+                'paidNow' => $p,
+                'balance' => $b
+            ];
+        }
+        $slipTotalPayable = round($slipTotalPayable, 2);
+        $slipTotalPaidNow = round($slipTotalPaidNow, 2);
+        $slipBalanceRemaining = max(0.0, round($slipTotalPayable - $slipTotalPaidNow, 2));
+        $amount = $slipTotalPaidNow;
+
+        if ($slipTotalPaidNow <= 0) {
+            http_response_code(400);
+            die(json_encode(["message" => "Enter at least one Paid Now amount above ₹0."]));
+        }
+        if (!empty($advanceCats) && empty($body['confirmAdvance'])) {
+            http_response_code(400);
+            die(json_encode(["message" => "Paid Now exceeds Total for: " . implode(', ', $advanceCats) . ". Please confirm advance payment."]));
+        }
+        if ($slipBalanceRemaining > 0 && !$balanceDueDate) {
+            http_response_code(400);
+            die(json_encode(["message" => "Balance due date is required when Balance Remaining is above ₹0."]));
+        }
+    }
 
     // Course selection
     $selectedCourse = "";
@@ -322,13 +445,17 @@ function createFee($pdo, $body, $user) {
     // Look up student details
     $studentName  = "Student";
     $studentIdStr = !empty($body["studentId"]) ? trim($body["studentId"]) : null;
+    $currentStudentBalance = null;
+    $currentStudentTotalFees = null;
 
     try {
-        $stmt = $pdo->prepare("SELECT student_id, name FROM students WHERE id = ?");
+        $stmt = $pdo->prepare("SELECT student_id, name, total_fees, balance FROM students WHERE id = ?");
         $stmt->execute([$enquiryId]);
         $studentRow = $stmt->fetch();
         if ($studentRow) {
             $studentName  = $studentRow["name"] ? $studentRow["name"] : "Student";
+            $currentStudentBalance = (float)($studentRow["balance"] ?? 0);
+            $currentStudentTotalFees = (float)($studentRow["total_fees"] ?? 0);
             if (empty($studentIdStr)) {
                 $studentIdStr = $studentRow["student_id"];
             }
@@ -344,6 +471,17 @@ function createFee($pdo, $body, $user) {
                 $studentName = $enquiryRow["name"] ? $enquiryRow["name"] : "Student";
             }
         } catch (Exception $e) {}
+    }
+
+    // Server-side Course Fee balance safeguard for Manual Slip:
+    // ONLY Course Fee paidNow reduces course fee balance & installments!
+    if ($hasCategoryLines) {
+        if ($currentStudentBalance !== null) {
+            $outstandingBalance = max(0.0, round($currentStudentBalance - $courseFeePaidNow, 2));
+        }
+        if ($currentStudentTotalFees !== null && $currentStudentTotalFees > 0) {
+            $totalCourseFeesDue = $currentStudentTotalFees;
+        }
     }
 
     // If single course and enrollment_id not provided, look it up specifically
@@ -372,6 +510,13 @@ function createFee($pdo, $body, $user) {
         $receiptDetails["totalCourseFeesDue"] = $totalCourseFeesDue;
         $receiptDetails["outstandingBalance"] = $outstandingBalance;
         $receiptDetails["isSettled"] = $outstandingBalance <= 0;
+        if ($hasCategoryLines) {
+            $receiptDetails["categoryLines"] = $normalizedCategoryLines;
+            $receiptDetails["totalPayable"] = $slipTotalPayable;
+            $receiptDetails["paidNow"] = $slipTotalPaidNow;
+            $receiptDetails["balanceRemaining"] = $slipBalanceRemaining;
+            $receiptDetails["balanceDueDate"] = $slipBalanceRemaining > 0 ? $balanceDueDate : null;
+        }
         if ($othersDescription) $receiptDetails["othersDescription"] = $othersDescription;
         if ($enrollmentId) $receiptDetails["enrollmentId"] = $enrollmentId;
         if ($courseId) $receiptDetails["courseId"] = $courseId;
@@ -380,66 +525,105 @@ function createFee($pdo, $body, $user) {
 
     $receivedBy         = isset($user["name"]) ? $user["name"] : "Admin";
     $receiptDetailsJson = $receiptDetails ? json_encode($receiptDetails) : null;
+    $categoryBreakdownJson = $hasCategoryLines ? json_encode($normalizedCategoryLines) : null;
+    $storedBalanceDueDate = ($hasCategoryLines && $slipBalanceRemaining > 0) ? $balanceDueDate : null;
 
     // NOTE: created_at and updated_at are set automatically via DEFAULT CURRENT_TIMESTAMP.
     $stmt = $pdo->prepare(
         "INSERT INTO fees
-            (enquiry_id, student_id, student_name, course, enrollment_id, course_id, billing_month, amount, balance, total_due, is_bulk, payment_date, mode, transaction_id, received_by, notes, others_description, receipt_details)
+            (enquiry_id, student_id, student_name, course, enrollment_id, course_id, billing_month, amount, balance, total_due, is_bulk, payment_date, mode, transaction_id, received_by, notes, others_description, receipt_details, balance_due_date, category_breakdown)
          VALUES
-            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
     $stmt->execute([
         $enquiryId, $studentIdStr, $studentName, $selectedCourse, $enrollmentId, $courseId, $billingMonth,
         $amount, $outstandingBalance, $totalCourseFeesDue, ($isBulk ? 1 : 0),
         $paymentDate, $mode, $transactionId, $receivedBy, $notes, $othersDescription,
-        $receiptDetailsJson
+        $receiptDetailsJson, $storedBalanceDueDate, $categoryBreakdownJson
     ]);
 
     $newId = $pdo->lastInsertId();
 
+    // Persist Manual Slip category balances independently
+    if ($hasCategoryLines && !empty($normalizedCategoryLines)) {
+        try {
+            $insCb = $pdo->prepare("
+                INSERT INTO payment_category_balances
+                    (fee_id, student_id, enrollment_id, category, total_amount, paid_amount, balance_amount, balance_due_date, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ");
+            foreach ($normalizedCategoryLines as $line) {
+                $balAmt = (float)$line['balance'];
+                $lineDueDate = $balAmt > 0 ? $storedBalanceDueDate : null;
+                $lineStatus = $balAmt <= 0.009
+                    ? 'Paid'
+                    : (($lineDueDate && $lineDueDate < $todayIst) ? 'Overdue' : 'Pending');
+                $insCb->execute([
+                    (int)$newId,
+                    (string)($studentIdStr ?: $enquiryId),
+                    $enrollmentId,
+                    $line['category'],
+                    $line['total'],
+                    $line['paidNow'],
+                    $balAmt,
+                    $lineDueDate,
+                    $lineStatus
+                ]);
+            }
+        } catch (Exception $e) {
+            error_log('payment_category_balances insert failed: ' . $e->getMessage());
+        }
+    }
+
     // ── Natively update relational student balance and ledger data fields ──
-    try {
-        if (!empty($studentIdStr) || !empty($enquiryId)) {
-            $updStudent = $pdo->prepare("UPDATE students SET balance = ?, total_fees = ? WHERE id = ? OR student_id = ?");
-            $updStudent->execute([$outstandingBalance, $totalCourseFeesDue, $enquiryId, $studentIdStr]);
-        }
-    } catch (Exception $e) {}
+    // For Manual Slips, ONLY update student/enrollment/installments when Course Fee Paid Now > 0!
+    $shouldTouchCourseBalance = !$hasCategoryLines || $courseFeePaidNow > 0;
+    if ($shouldTouchCourseBalance) {
+        try {
+            if (!empty($studentIdStr) || !empty($enquiryId)) {
+                $updStudent = $pdo->prepare("UPDATE students SET balance = ?, total_fees = GREATEST(COALESCE(total_fees, 0), ?) WHERE id = ? OR student_id = ?");
+                $updStudent->execute([$outstandingBalance, $totalCourseFeesDue, $enquiryId, $studentIdStr]);
+            }
+        } catch (Exception $e) {}
 
-    try {
-        syncEnrollmentFeeCompletionOnPayment(
-            $pdo,
-            $studentIdStr,
-            $selectedCourse,
-            $enrollmentId,
-            $isBulk,
-            $outstandingBalance,
-            $totalCourseFeesDue,
-            $amount,
-            $receivedBy
-        );
-    } catch (Exception $e) {}
+        try {
+            syncEnrollmentFeeCompletionOnPayment(
+                $pdo,
+                $studentIdStr,
+                $selectedCourse,
+                $enrollmentId,
+                $isBulk,
+                $outstandingBalance,
+                $totalCourseFeesDue,
+                $hasCategoryLines ? $courseFeePaidNow : $amount,
+                $receivedBy
+            );
+        } catch (Exception $e) {}
 
-    try {
-        ensureStudentInstallmentsTable($pdo);
-        $instId = isset($body['installmentId']) ? (int)$body['installmentId'] : 0;
-        $recRef = $receiptDetails['receiptNumber'] ?? ('FEE-' . $newId);
-        require_once __DIR__ . '/../helpers/FeeDuesCalculator.php';
-        $tuitionAllocAmt = extractTuitionAmountFromFee([
-            'amount' => $amount,
-            'others_description' => $othersDescription,
-            'receipt_details' => $receiptDetails
-        ]);
-        if (!empty($studentIdStr) && $tuitionAllocAmt > 0) {
-            allocatePaymentToInstallmentsFifo($pdo, $studentIdStr, $tuitionAllocAmt, $paymentDate, $recRef, $instId);
-        }
-    } catch (Exception $e) {}
+        try {
+            ensureStudentInstallmentsTable($pdo);
+            $instId = isset($body['installmentId']) ? (int)$body['installmentId'] : 0;
+            $recRef = $receiptDetails['receiptNumber'] ?? ('FEE-' . $newId);
+            require_once __DIR__ . '/../helpers/FeeDuesCalculator.php';
+            $tuitionAllocAmt = $hasCategoryLines
+                ? $courseFeePaidNow
+                : extractTuitionAmountFromFee([
+                    'amount' => $amount,
+                    'others_description' => $othersDescription,
+                    'receipt_details' => $receiptDetails
+                ]);
+            if (!empty($studentIdStr) && $tuitionAllocAmt > 0) {
+                allocatePaymentToInstallmentsFifo($pdo, $studentIdStr, $tuitionAllocAmt, $paymentDate, $recRef, $instId);
+            }
+        } catch (Exception $e) {}
 
-    try {
-        if (!empty($enquiryId)) {
-            $updEnq = $pdo->prepare("UPDATE enquiries SET balance = ? WHERE id = ?");
-            $updEnq->execute([$outstandingBalance, $enquiryId]);
-        }
-    } catch (Exception $e) {}
+        try {
+            if (!empty($enquiryId)) {
+                $updEnq = $pdo->prepare("UPDATE enquiries SET balance = ? WHERE id = ?");
+                $updEnq->execute([$outstandingBalance, $enquiryId]);
+            }
+        } catch (Exception $e) {}
+    }
 
     $stmt = $pdo->prepare("SELECT * FROM fees WHERE id = ?");
     $stmt->execute([$newId]);
@@ -450,6 +634,14 @@ function createFee($pdo, $body, $user) {
 
 function updateFee($pdo, $id, $body) {
     ensureFeesTable($pdo);
+
+    if (array_key_exists('mode', $body)) {
+        $m = strtolower(trim((string)$body['mode']));
+        if ($m === 'cheque' || $m === 'check') {
+            http_response_code(400);
+            die(json_encode(["message" => "Cheque payment mode is disabled. Please select Cash, UPI, or Bank."]));
+        }
+    }
 
     $updates = [];
     $params  = [];
@@ -617,17 +809,26 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
         ");
         $updFee->execute([$now, $actor, substr($reason, 0, 255), $now, $id]);
 
+        // Block C: Void matching payment_category_balances rows
+        try {
+            ensurePaymentCategoryBalancesTable($pdo);
+            $pdo->prepare("UPDATE payment_category_balances SET status = 'Voided', updated_at = ? WHERE fee_id = ?")
+                ->execute([$now, $id]);
+        } catch (Exception $e) {}
+
         $studentIdStr = trim((string)($feeRow['student_id'] ?? ''));
         $enquiryId = (int)($feeRow['enquiry_id'] ?? 0);
         $enrollmentId = trim((string)($feeRow['enrollment_id'] ?? ''));
         $receiptNumber = trim((string)($feeRow['receipt_number'] ?? ''));
+        require_once __DIR__ . '/../helpers/FeeDuesCalculator.php';
         $voidAmount = (float)($feeRow['amount'] ?? 0);
+        $voidTuitionAmount = extractTuitionAmountFromFee($feeRow);
 
         $newStudentBalance = null;
         $oldStudentBalance = null;
         $activeTotalPaid = 0.0;
 
-        // 1. Recompute active total paid & student balance strictly excluding voided payments
+        // 1. Recompute active total tuition paid & student balance strictly excluding voided payments and non-Course-Fee items
         if ($studentIdStr !== '' || $enquiryId > 0) {
             $stuStmt = $pdo->prepare(
                 $studentIdStr !== ''
@@ -644,19 +845,23 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
                 $oldStudentBalance = (float)($stu['balance'] ?? 0);
 
                 $sumStmt = $pdo->prepare("
-                    SELECT COALESCE(SUM(amount), 0)
+                    SELECT amount, others_description, receipt_details, category_breakdown
                     FROM fees
                     WHERE (student_id = ? OR enquiry_id = ?)
                       AND COALESCE(is_deleted, 0) = 0
                       AND (status IS NULL OR LOWER(status) <> 'cancelled')
                 ");
                 $sumStmt->execute([$sid, $stuRecId]);
-                $activeTotalPaid = round((float)$sumStmt->fetchColumn(), 2);
+                $activeTotalPaid = 0.0;
+                while ($fr = $sumStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $activeTotalPaid += extractTuitionAmountFromFee($fr);
+                }
+                $activeTotalPaid = round($activeTotalPaid, 2);
 
                 if ($totalFees > 0) {
                     $newStudentBalance = max(0.0, round($totalFees - $activeTotalPaid, 2));
                 } else {
-                    $newStudentBalance = round(max(0.0, $oldStudentBalance + $voidAmount), 2);
+                    $newStudentBalance = round(max(0.0, $oldStudentBalance + $voidTuitionAmount), 2);
                 }
 
                 $pdo->prepare("UPDATE students SET balance = ?, updated_at = ? WHERE id = ?")
@@ -670,17 +875,21 @@ function deleteFee($pdo, $id, $user = null, $body = null) {
                     if ($enr) {
                         $enrFeeDue = (float)($enr['fee_due'] ?? 0);
                         $enrPaidStmt = $pdo->prepare("
-                            SELECT COALESCE(SUM(amount), 0)
+                            SELECT amount, others_description, receipt_details, category_breakdown
                             FROM fees
                             WHERE enrollment_id = ?
                               AND COALESCE(is_deleted, 0) = 0
                               AND (status IS NULL OR LOWER(status) <> 'cancelled')
                         ");
                         $enrPaidStmt->execute([$enrollmentId]);
-                        $enrActivePaid = round((float)$enrPaidStmt->fetchColumn(), 2);
+                        $enrActivePaid = 0.0;
+                        while ($efr = $enrPaidStmt->fetch(PDO::FETCH_ASSOC)) {
+                            $enrActivePaid += extractTuitionAmountFromFee($efr);
+                        }
+                        $enrActivePaid = round($enrActivePaid, 2);
                         $newEnrBal = $enrFeeDue > 0
                             ? max(0.0, round($enrFeeDue - $enrActivePaid, 2))
-                            : max(0.0, round((float)($enr['balance'] ?? 0) + $voidAmount, 2));
+                            : max(0.0, round((float)($enr['balance'] ?? 0) + $voidTuitionAmount, 2));
                         if ($newEnrBal > 0) {
                             $pdo->prepare("
                                 UPDATE enrollments
@@ -782,6 +991,15 @@ function normalizeFee($row) {
             $receiptDetails = $decoded;
         }
     }
+    $categoryBreakdown = null;
+    if (!empty($row["category_breakdown"])) {
+        $decodedCb = json_decode($row["category_breakdown"], true);
+        if (json_last_error() === JSON_ERROR_NONE && is_array($decodedCb)) {
+            $categoryBreakdown = $decodedCb;
+        }
+    } elseif (is_array($receiptDetails) && isset($receiptDetails["categoryLines"]) && is_array($receiptDetails["categoryLines"])) {
+        $categoryBreakdown = $receiptDetails["categoryLines"];
+    }
     $joinedPhone = trim((string)($row["joined_student_phone"] ?? ""));
     $fallbackRowPhone = trim((string)($row["student_phone"] ?? ""));
     $detailsPhone = is_array($receiptDetails) ? trim((string)($receiptDetails["studentPhone"] ?? ($receiptDetails["phone"] ?? ""))) : "";
@@ -813,6 +1031,8 @@ function normalizeFee($row) {
         "notes"             => $row["notes"]               ?? "",
         "othersDescription" => $row["others_description"]  ?? ($receiptDetails["othersDescription"] ?? ""),
         "receiptDetails"    => $receiptDetails,
+        "categoryBreakdown" => $categoryBreakdown,
+        "balanceDueDate"    => !empty($row["balance_due_date"]) ? $row["balance_due_date"] : ($receiptDetails["balanceDueDate"] ?? null),
         "receiptNumber"     => $row["receipt_number"]      ?? null,
         "status"            => $row["status"]              ?? "Paid",
         "isDeleted"         => (int)($row["is_deleted"]    ?? 0) === 1,

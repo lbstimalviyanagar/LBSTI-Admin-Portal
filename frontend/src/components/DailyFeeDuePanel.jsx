@@ -5,7 +5,7 @@ import StudentFeeLedgerModal from './StudentFeeLedgerModal';
 import { getWhatsAppUrl, getTelUrl } from '../utils/helpers';
 import { computeActiveStudentDuesBuckets } from '../utils/kpis';
 
-export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPayment, onRefresh, students = null, enrollments = null }) {
+export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPayment, onRefresh, onDataLoaded = null, students = null, enrollments = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -21,6 +21,7 @@ export default function DailyFeeDuePanel({ onToast, compact = false, onRecordPay
     try {
       const res = await api.getDailyDueFeeReminders();
       setData(res);
+      if (typeof onDataLoaded === 'function') onDataLoaded(res);
       if ((res?.summary?.dueTodayCount || 0) > 0) {
         setTab('dueToday');
       } else if ((res?.summary?.overdueCount || 0) > 0) {
