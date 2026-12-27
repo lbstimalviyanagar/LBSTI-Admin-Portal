@@ -533,7 +533,7 @@ export default function StudentFeeLedgerModal({
         <td>${escapeHtml(p.receiptNo)}</td>
         <td>${escapeHtml(p.course || '–')}</td>
         <td>${escapeHtml(p.particulars || p.feeType || 'Course Fee')}</td>
-        <td>${escapeHtml(p.paymentMode || p.mode || 'Cash')}</td>
+        <td>${escapeHtml(p.paymentMode || p.mode || 'Cash')}${p.transactionId ? `<div style="font-size:10.5px;color:#475569;">UTR: ${escapeHtml(p.transactionId)}</div>` : ''}</td>
         <td style="text-align:right;font-weight:700;">₹${Number(p.amount || 0).toLocaleString('en-IN')}</td>
         <td>${escapeHtml(p.collectedBy || 'Admin')}</td>
       </tr>

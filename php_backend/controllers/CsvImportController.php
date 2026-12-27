@@ -26,14 +26,18 @@ function csvNormalizeBatchTime($raw) {
 }
 
 function csvResolveFacultyMap($pdo) {
+    $hasCanTeach = false;
+    try {
+        $ctChk = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'can_teach'");
+        $hasCanTeach = $ctChk && $ctChk->rowCount() > 0;
+    } catch (Exception $e) {}
+    $facCond = $hasCanTeach
+        ? "is_active = 1 AND (COALESCE(can_teach, 0) = 1 OR LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')"
+        : "is_active = 1 AND (LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')";
     $rows = $pdo->query("
         SELECT id, full_name, username, role
         FROM portal_users
-        WHERE is_active = 1
-          AND (
-            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
-            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
-          )
+        WHERE {$facCond}
     ")->fetchAll(PDO::FETCH_ASSOC);
 
     $exact = [];

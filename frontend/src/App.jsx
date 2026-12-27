@@ -374,26 +374,30 @@ export default function App() {
         return;
       }
 
-      if (enquiryResult) setEnquiries(enquiryResult.data);
+      if (enquiryResult && !enquiryResult.error) setEnquiries(enquiryResult.data);
       if (feeResult) {
-        setFees(feeResult.data);
-        setFeeLoadError(feeResult.error && feeResult.error.code !== 403 ? feeResult.error.message || "Couldn't load payment records." : '');
+        if (!feeResult.error) {
+          setFees(feeResult.data);
+          setFeeLoadError('');
+        } else if (feeResult.error.code !== 403) {
+          setFeeLoadError(feeResult.error.message || "Couldn't load payment records.");
+        }
       }
-      if (studentResult) {
+      if (studentResult && !studentResult.error) {
         setStudents(studentResult.data);
         if (Array.isArray(studentResult.data) && studentResult.data.length > 0) setCachedRef('students', studentResult.data);
       }
-      if (enrollmentResult) {
+      if (enrollmentResult && !enrollmentResult.error) {
         setEnrollments(enrollmentResult.data);
         if (Array.isArray(enrollmentResult.data) && enrollmentResult.data.length > 0) setCachedRef('enrollments', enrollmentResult.data);
       }
-      if (usersResult) setUsersList(usersResult.data);
-      if (pendingAdmResult) {
+      if (usersResult && !usersResult.error) setUsersList(usersResult.data);
+      if (pendingAdmResult && !pendingAdmResult.error) {
         const admList = Array.isArray(pendingAdmResult.data) ? pendingAdmResult.data : [];
         setPendingAdmissionsList(admList);
         setPendingAdmissionsCount(admList.length);
       }
-      if (feeDueResult) {
+      if (feeDueResult && !feeDueResult.error) {
         const dueTodayList = Array.isArray(feeDueResult?.data?.dueToday) ? feeDueResult.data.dueToday : [];
         const overdueList = Array.isArray(feeDueResult?.data?.overdue) ? feeDueResult.data.overdue : [];
         const instAlertList = Array.isArray(feeDueResult?.data?.installmentAlerts) ? feeDueResult.data.installmentAlerts : [];
@@ -405,10 +409,10 @@ export default function App() {
         setDueFeeAlerts(combinedDueAlerts);
         setDueTodayFeesCount(Number(feeDueResult?.data?.summary?.dueTodayCount || 0));
       }
-      if (unmarkedAttResult && unmarkedAttResult.data) {
+      if (unmarkedAttResult && !unmarkedAttResult.error && unmarkedAttResult.data) {
         setUnmarkedBatchesCount(Number(unmarkedAttResult.data.unmarkedBatchCount || 0));
       }
-      if (tasksResult) {
+      if (tasksResult && !tasksResult.error) {
         const tasksList = Array.isArray(tasksResult.data) ? tasksResult.data : [];
         const todayEnd = new Date();
         todayEnd.setHours(23, 59, 59, 999);
@@ -429,7 +433,8 @@ export default function App() {
         .map(result => result.error)
         .filter(error => error && error.code !== 403);
       if (loadFailures.length > 0) {
-        setLoadError(loadFailures.map(error => error.message || "Couldn't load data from the server.").join(" "));
+        const uniqueMsgs = Array.from(new Set(loadFailures.map(error => String(error.message || "Couldn't load data from the server.").trim()).filter(Boolean)));
+        setLoadError(uniqueMsgs.join(" "));
       }
       dataLoadedRef.current = true;
     } catch (err) {
@@ -465,12 +470,17 @@ export default function App() {
     loadData(true, { domains: ['enquiries', 'students', 'fees'], force: false });
   }, [userId, quickSearchOpen, loadData]);
 
-  // Background idle warmup for bell alerts and sidebar counters (non-blocking)
+  // Background idle warmup for bell alerts and sidebar counters (skip already loaded / in-flight domains)
   useEffect(() => {
     if (!userId || userRole === 'student') return undefined;
     const timer = setTimeout(() => {
-      loadData(true, { domains: ['admissions', 'feeDues', 'tasks', 'enquiries'], force: false });
-    }, 800);
+      const candidates = ['admissions', 'feeDues', 'tasks', 'enquiries'].filter(
+        d => !loadedDomainsRef.current.has(d) && !inflightDomainsRef.current.has(d)
+      );
+      if (candidates.length > 0) {
+        loadData(true, { domains: candidates, force: false });
+      }
+    }, 1500);
     return () => clearTimeout(timer);
   }, [userId, userRole, loadData]);
 
@@ -973,6 +983,7 @@ export default function App() {
               enrollments={enrollments}
               users={usersList}
               loading={loading}
+              feeLoadError={feeLoadError}
               dashRangeKind={dashRangeKind}
               dashFrom={dashFrom}
               dashTo={dashTo}

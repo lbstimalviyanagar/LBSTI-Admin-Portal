@@ -268,6 +268,30 @@ function getAdminAdmissionDetail($pdo, $id) {
     getAdminAdmissionById($pdo, $id);
 }
 
+function normalizeAdmissionPaymentMode($rawMode, $utr = '') {
+    $raw = trim((string)$rawMode);
+    $lower = strtolower($raw);
+    if ($lower === '') {
+        return trim((string)$utr) !== '' ? 'UPI' : 'Cash';
+    }
+    if (strpos($lower, 'pay at campus') !== false || $lower === 'cash') {
+        return 'Cash';
+    }
+    if (strpos($lower, 'upi') !== false || strpos($lower, 'online') !== false || strpos($lower, 'qr') !== false) {
+        return 'UPI';
+    }
+    if (strpos($lower, 'bank') !== false || strpos($lower, 'neft') !== false || strpos($lower, 'imps') !== false || strpos($lower, 'rtgs') !== false) {
+        return 'Bank Transfer';
+    }
+    if (strpos($lower, 'card') !== false || strpos($lower, 'debit') !== false || strpos($lower, 'credit') !== false) {
+        return 'Card';
+    }
+    if (strpos($lower, 'cheque') !== false || strpos($lower, 'check') !== false) {
+        return 'Cheque';
+    }
+    return $raw;
+}
+
 function approveAdminAdmission($pdo, $id, $user, $body = []) {
     date_default_timezone_set('Asia/Kolkata');
     ensureAdmissionApplicationsTable($pdo);
@@ -303,39 +327,107 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             return;
         }
 
-        // Block D: Require payment amount & UTR/reference before approving (unless explicitly bypassed as offline/cash waiver with reason)
-        $effectiveAmount = (float)($body['initialPaidAmount'] ?? ($body['paymentAmount'] ?? ($app['payment_amount'] ?? 0)));
-        $effectiveUtr = trim((string)($body['utrNumber'] ?? ($body['utr_number'] ?? ($app['utr_number'] ?? ''))));
-        $effectiveMode = strtolower(trim((string)($body['paymentMode'] ?? ($app['payment_mode'] ?? ''))));
-        if ($effectiveAmount <= 0 && empty($body['allowZeroPayment'])) {
+        // Part A: Aligned approval validation (frontend & backend agree 100%)
+        // - Total Course Fee is required (> 0) unless explicitly bypassed via legacy allowZeroTotalFee
+        // - Initial Fee Received Now is optional (0 or empty allowed; cannot exceed Total Course Fee)
+        // - UTR is required ONLY when Initial Fee > 0 AND Payment Mode is not Cash
+        $rawTotalFee = array_key_exists('totalCourseFees', $body) ? $body['totalCourseFees'] : (array_key_exists('totalFee', $body) ? $body['totalFee'] : null);
+        $rawInitialPaid = array_key_exists('initialPaidAmount', $body)
+            ? $body['initialPaidAmount']
+            : (array_key_exists('paymentAmount', $body) ? $body['paymentAmount'] : null);
+
+        $totalCourseFeesDue = ($rawTotalFee !== null && $rawTotalFee !== '' && is_numeric($rawTotalFee))
+            ? round((float)$rawTotalFee, 2)
+            : 0.0;
+        $initialFeeAmount = ($rawInitialPaid !== null && $rawInitialPaid !== '' && is_numeric($rawInitialPaid))
+            ? round((float)$rawInitialPaid, 2)
+            : 0.0;
+
+        $hasExplicitMode = array_key_exists('paymentMode', $body) || array_key_exists('payment_mode', $body);
+        $rawModeInput = $hasExplicitMode
+            ? ($body['paymentMode'] ?? ($body['payment_mode'] ?? ''))
+            : ($app['payment_mode'] ?? '');
+        $hasExplicitUtr = array_key_exists('utrNumber', $body) || array_key_exists('utr_number', $body);
+        $effectiveUtr = trim((string)($hasExplicitUtr
+            ? ($body['utrNumber'] ?? ($body['utr_number'] ?? ''))
+            : ($app['utr_number'] ?? '')));
+        $effectiveMode = normalizeAdmissionPaymentMode($rawModeInput, $effectiveUtr);
+        $reviewNotesInput = array_key_exists('review_notes', $body) || array_key_exists('notes', $body)
+            ? trim((string)($body['review_notes'] ?? ($body['notes'] ?? '')))
+            : null;
+
+        if ($totalCourseFeesDue <= 0) {
             $pdo->rollBack();
             http_response_code(400);
             echo json_encode([
                 "ok" => false,
-                "field" => "paymentAmount",
-                "message" => "Payment amount is required before approving this online admission."
+                "field" => "totalCourseFees",
+                "message" => "Total Course Fee is required and must be greater than ₹0."
             ]);
             return;
         }
-        if ($effectiveMode !== 'cash' && $effectiveUtr === '' && empty($body['allowMissingUtr'])) {
+        if ($initialFeeAmount < 0) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode([
+                "ok" => false,
+                "field" => "initialPaidAmount",
+                "message" => "Initial Fee Received cannot be negative."
+            ]);
+            return;
+        }
+        if ($initialFeeAmount > $totalCourseFeesDue) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode([
+                "ok" => false,
+                "field" => "initialPaidAmount",
+                "message" => "Initial Fee Received cannot exceed Total Course Fee."
+            ]);
+            return;
+        }
+        if ($initialFeeAmount > 0 && strcasecmp($effectiveMode, 'Cash') !== 0 && $effectiveUtr === '') {
             $pdo->rollBack();
             http_response_code(400);
             echo json_encode([
                 "ok" => false,
                 "field" => "utrNumber",
-                "message" => "UTR / transaction reference is required before approving this online admission (unless payment mode is Cash)."
+                "message" => "UTR is required for non-cash payments."
             ]);
             return;
         }
 
         $batchAssigned = false;
         $initialPaymentRecorded = false;
-        $initialFeeAmount = isset($body['initialPaidAmount']) ? (float)$body['initialPaidAmount'] : 0.0;
-        $totalCourseFeesDue = isset($body['totalCourseFees']) ? (float)$body['totalCourseFees'] : 0.0;
+        $paymentReceiptId = null;
         $batchId = !empty($body['batchId']) ? (int)$body['batchId'] : null;
         $facultyId = !empty($body['facultyId']) ? (int)$body['facultyId'] : null;
         $batchTime = trim((string)($body['batchTime'] ?? ($app['preferred_batch_time'] ?? '')));
         $newEnrRecordId = null;
+
+        // Validate explicitly selected facultyId against active teaching-eligible users (incl. Admin Sahil)
+        if ($facultyId !== null && $facultyId > 0) {
+            $hasCanTeach = false;
+            try {
+                $ctChk = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'can_teach'");
+                $hasCanTeach = $ctChk && $ctChk->rowCount() > 0;
+            } catch (Exception $e) {}
+            $facSql = $hasCanTeach
+                ? "SELECT id FROM portal_users WHERE id = ? AND is_active = 1 AND (COALESCE(can_teach, 0) = 1 OR LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%') LIMIT 1"
+                : "SELECT id FROM portal_users WHERE id = ? AND is_active = 1 AND (LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%') LIMIT 1";
+            $facCheck = $pdo->prepare($facSql);
+            $facCheck->execute([$facultyId]);
+            if (!$facCheck->fetchColumn()) {
+                $pdo->rollBack();
+                http_response_code(400);
+                echo json_encode([
+                    "ok" => false,
+                    "field" => "facultyId",
+                    "message" => "Select an active faculty member."
+                ]);
+                return;
+            }
+        }
 
         if (!empty($app['approved_student_id']) && !empty($app['approved_enrollment_id'])) {
             $newStuId = $app['approved_student_id'];
@@ -467,9 +559,8 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             if ($initialFeeAmount > 0) {
                 require_once __DIR__ . '/FeeController.php';
                 ensureFeesTable($pdo);
-                $payMode = trim((string)($body['paymentMode'] ?? ($app['payment_mode'] ?? 'UPI')));
-                if (stripos($payMode, 'pay at campus') !== false || $payMode === '') $payMode = 'Cash';
-                $utrRef = trim((string)($body['utrNumber'] ?? ($app['utr_number'] ?? '')));
+                $payMode = $effectiveMode;
+                $utrRef = $effectiveUtr;
                 $outBal = max(0.0, $totalCourseFeesDue - $initialFeeAmount);
                 $rd = [
                     "batch" => $app['course'],
@@ -477,6 +568,7 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
                     "isBulkPayment" => false,
                     "studentId" => $newStuId,
                     "enrollmentId" => $enrId,
+                    "paymentMode" => $payMode,
                     "transactionId" => $utrRef,
                     "totalCourseFeesDue" => $totalCourseFeesDue,
                     "netPaymentReceived" => $initialFeeAmount,
@@ -509,24 +601,32 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
                     $payMode,
                     $utrRef !== '' ? $utrRef : null,
                     $reviewer,
-                    "Initial fee via Online Admission (" . $app['application_ref'] . ")",
+                    "Initial fee via Online Admission (" . $app['application_ref'] . ")" . ($reviewNotesInput ? " · " . $reviewNotesInput : ""),
                     json_encode($rd)
                 ]);
+                $paymentReceiptId = (int)$pdo->lastInsertId();
                 $initialPaymentRecorded = true;
                 syncEnrollmentFeeCompletionOnPayment($pdo, $newStuId, $app['course'], $enrId, false, $outBal, $totalCourseFeesDue, $initialFeeAmount, $reviewer);
             }
         }
 
+        $savedPayAmt = $initialFeeAmount > 0 ? $initialFeeAmount : ($app['payment_amount'] ?? null);
+        $savedUtr = $effectiveUtr !== '' ? $effectiveUtr : ($app['utr_number'] ?? null);
+        $savedNotes = $reviewNotesInput !== null ? ($reviewNotesInput !== '' ? $reviewNotesInput : null) : ($app['review_notes'] ?? null);
         $uStmt = $pdo->prepare("
             UPDATE admission_applications
             SET status = 'Approved',
+                payment_mode = ?,
+                payment_amount = ?,
+                utr_number = ?,
+                review_notes = ?,
                 approved_student_id = ?,
                 approved_enrollment_id = ?,
                 reviewed_by = ?,
                 reviewed_at = ?
             WHERE id = ?
         ");
-        $uStmt->execute([$newStuId, $enrId, $reviewer, $nowIst, (int)$id]);
+        $uStmt->execute([$effectiveMode, $savedPayAmt, $savedUtr, $savedNotes, $newStuId, $enrId, $reviewer, $nowIst, (int)$id]);
 
         // Link & close ALL matching enquiries by application_ref OR last 10 phone digits (never delete!)
         try {
@@ -559,6 +659,24 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
         } catch (Exception $e) {}
 
         $pdo->commit();
+        $auditHelper = __DIR__ . '/../helpers/AuditLogger.php';
+        if (file_exists($auditHelper)) {
+            require_once $auditHelper;
+            if (function_exists('logPortalAudit')) {
+                logPortalAudit($pdo, 'admission_approved', 'admission_application', (string)$id, $user, null, [
+                    'applicationRef' => $app['application_ref'],
+                    'studentId' => $newStuId,
+                    'enrollmentId' => $enrId,
+                    'facultyId' => $facultyId,
+                    'batchId' => $batchId,
+                    'totalCourseFees' => $totalCourseFeesDue,
+                    'initialPaidAmount' => $initialFeeAmount,
+                    'paymentMode' => $effectiveMode,
+                    'utrNumber' => $effectiveUtr !== '' ? $effectiveUtr : null,
+                    'paymentReceiptId' => $paymentReceiptId
+                ]);
+            }
+        }
         $updatedApp = fetchFormattedAdmissionById($pdo, $id, true);
         echo json_encode([
             "ok" => true,
@@ -566,6 +684,9 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             "enrollmentId" => $enrId,
             "batchAssigned" => $batchAssigned,
             "initialPaymentRecorded" => $initialPaymentRecorded,
+            "paymentReceiptId" => $paymentReceiptId,
+            "paymentMode" => $effectiveMode,
+            "utrNumber" => $effectiveUtr !== '' ? $effectiveUtr : null,
             "application" => $updatedApp,
             "message" => "Approved and added to Students & Enrollments."
         ]);
@@ -646,7 +767,7 @@ function updateAdminAdmission($pdo, $id, $user, $body) {
             $pdo->prepare("UPDATE admission_applications SET review_notes = ? WHERE id = ?")
                 ->execute([$notes !== '' ? $notes : null, (int)$id]);
         }
-        approveAdminAdmission($pdo, $id, $user);
+        approveAdminAdmission($pdo, $id, $user, is_array($body) ? $body : []);
         return;
     }
 

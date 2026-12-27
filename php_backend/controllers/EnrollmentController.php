@@ -52,7 +52,29 @@ function normalizeEnrollment($row) {
     ];
 }
 
-function getEnrollments($pdo) {
+function getActiveTeachingFacultyCondition($pdo) {
+    $hasCanTeach = false;
+    try {
+        $ctChk = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'can_teach'");
+        $hasCanTeach = $ctChk && $ctChk->rowCount() > 0;
+    } catch (Exception $e) {}
+    return $hasCanTeach
+        ? "is_active = 1 AND (COALESCE(can_teach, 0) = 1 OR LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')"
+        : "is_active = 1 AND (LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')";
+}
+
+function isTeacherScopedEnrollmentUser($user) {
+    if (!is_array($user)) return false;
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    if ($role === 'admin') return false;
+    $roles = array_map('strtolower', is_array($user['roles'] ?? null) ? $user['roles'] : [$role]);
+    if (in_array('admin', $roles, true) || in_array('counselor', $roles, true) || in_array('accountant', $roles, true)) {
+        return false;
+    }
+    return in_array('teacher', $roles, true) || in_array('faculty', $roles, true);
+}
+
+function getEnrollments($pdo, $user = null) {
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
@@ -62,7 +84,9 @@ function getEnrollments($pdo) {
     ensureCourseContentTables($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
-    $stmt = $pdo->query("
+    $isTeacherScoped = isTeacherScopedEnrollmentUser($user);
+    $teacherUid = $isTeacherScoped ? (int)($user['sub'] ?? 0) : 0;
+    $sql = "
         SELECT e.*, s.name AS student_name, s.id AS student_record_id,
                COALESCE(c.id, cn.id) AS resolved_course_id,
                COALESCE(c.code, cn.code) AS resolved_course_code,
@@ -83,8 +107,15 @@ function getEnrollments($pdo) {
         LEFT JOIN portal_users u ON u.id = a.faculty_id
         LEFT JOIN institute_batches b ON b.id = e.batch_id
         LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+        " . ($isTeacherScoped ? "WHERE COALESCE(a.faculty_id, b.instructor_id) = ?" : "") . "
         ORDER BY e.id DESC
-    ");
+    ";
+    if ($isTeacherScoped) {
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute([$teacherUid]);
+    } else {
+        $stmt = $pdo->query($sql);
+    }
     $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $enrCountBySid = [];
@@ -154,7 +185,20 @@ function getEnrollments($pdo) {
 
         $row["total_paid"] = round($totalPaid, 2);
         $row["payment_count"] = $paymentCount;
-        $data[] = normalizeEnrollment($row);
+        $norm = normalizeEnrollment($row);
+        if ($isTeacherScoped) {
+            unset(
+                $norm["balance"],
+                $norm["feeDue"],
+                $norm["feeCompleted"],
+                $norm["feeCompletedAt"],
+                $norm["feeCompletedBy"],
+                $norm["feeCompletedNote"],
+                $norm["totalPaid"],
+                $norm["paymentCount"]
+            );
+        }
+        $data[] = $norm;
     }
     echo json_encode($data);
 }
@@ -177,14 +221,11 @@ function importEnrollmentScheduleAssignments($pdo, $body, $user) {
         return;
     }
 
+    $facCond = getActiveTeachingFacultyCondition($pdo);
     $facultyRows = $pdo->query("
         SELECT id, full_name, username
         FROM portal_users
-        WHERE is_active = 1
-          AND (
-            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
-            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
-          )
+        WHERE {$facCond}
     ")->fetchAll(PDO::FETCH_ASSOC);
     $facultyByName = [];
     foreach ($facultyRows as $faculty) {
@@ -295,7 +336,16 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
         return;
     }
 
-    $enrollmentStmt = $pdo->prepare("SELECT id, course, batch_id FROM enrollments WHERE id = ? LIMIT 1");
+    $enrollmentStmt = $pdo->prepare("
+        SELECT e.id, e.enrollment_id, e.course, e.batch_id,
+               COALESCE(a.faculty_id, b.instructor_id) AS old_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS old_batch_time
+        FROM enrollments e
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        WHERE e.id = ?
+        LIMIT 1
+    ");
     $enrollmentStmt->execute([$enrollmentRecordId]);
     $enrollment = $enrollmentStmt->fetch(PDO::FETCH_ASSOC);
     if (!$enrollment) {
@@ -304,13 +354,10 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
         return;
     }
 
+    $facCond = getActiveTeachingFacultyCondition($pdo);
     $facultyStmt = $pdo->prepare("
         SELECT id FROM portal_users
-        WHERE id = ? AND is_active = 1
-          AND (
-            LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty')
-            OR (TRIM(COALESCE(role, '')) = '' AND LOWER(TRIM(username)) = 'palwasha')
-          )
+        WHERE id = ? AND {$facCond}
         LIMIT 1
     ");
     $facultyStmt->execute([$facultyId]);
@@ -332,6 +379,21 @@ function updateEnrollmentScheduleAssignment($pdo, $id, $body, $user) {
         'updatedBy' => $updatedBy,
         'forceUpdateBatchLink' => true
     ]);
+    $auditHelper = __DIR__ . '/../helpers/AuditLogger.php';
+    if (file_exists($auditHelper)) {
+        require_once $auditHelper;
+        if (function_exists('logPortalAudit')) {
+            logPortalAudit($pdo, 'enrollment_assignment_changed', 'enrollment', (string)$enrollmentRecordId, $user, [
+                'facultyId' => $enrollment['old_faculty_id'] !== null ? (int)$enrollment['old_faculty_id'] : null,
+                'batchId' => $enrollment['batch_id'] !== null ? (int)$enrollment['batch_id'] : null,
+                'batchTime' => $enrollment['old_batch_time'] ?? null
+            ], [
+                'facultyId' => (int)$facultyId,
+                'batchId' => $resolvedBatchId !== null ? (int)$resolvedBatchId : null,
+                'batchTime' => $batchTime
+            ]);
+        }
+    }
     echo json_encode([
         "message" => "Enrollment faculty, timing, and batch updated.",
         "batchId" => $resolvedBatchId
@@ -463,8 +525,17 @@ function createEnrollment($pdo, $body) {
     echo json_encode(normalizeEnrollment($stmt->fetch()));
 }
 
-function updateEnrollment($pdo, $id, $body) {
-    $currentStmt = $pdo->prepare("SELECT enrollment_id, student_id FROM enrollments WHERE id = ? LIMIT 1");
+function updateEnrollment($pdo, $id, $body, $user = null) {
+    $currentStmt = $pdo->prepare("
+        SELECT e.enrollment_id, e.student_id, e.batch_id, e.status,
+               COALESCE(a.faculty_id, b.instructor_id) AS old_faculty_id,
+               COALESCE(a.batch_time, b.batch_time) AS old_batch_time
+        FROM enrollments e
+        LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+        LEFT JOIN institute_batches b ON b.id = e.batch_id
+        WHERE e.id = ?
+        LIMIT 1
+    ");
     $currentStmt->execute([(int)$id]);
     $current = $currentStmt->fetch(PDO::FETCH_ASSOC);
     if (!$current) {
@@ -594,6 +665,31 @@ function updateEnrollment($pdo, $id, $body) {
         http_response_code(404);
         echo json_encode(["message" => "Enrollment not found."]);
         return;
+    }
+    $auditHelper = __DIR__ . '/../helpers/AuditLogger.php';
+    if (file_exists($auditHelper)) {
+        require_once $auditHelper;
+        if (function_exists('logPortalAudit')) {
+            $oldFac = $current['old_faculty_id'] !== null ? (int)$current['old_faculty_id'] : null;
+            $newFac = isset($updated['assigned_faculty_id']) && $updated['assigned_faculty_id'] !== null ? (int)$updated['assigned_faculty_id'] : null;
+            $oldBid = $current['batch_id'] !== null ? (int)$current['batch_id'] : null;
+            $newBid = isset($updated['batch_id']) && $updated['batch_id'] !== null ? (int)$updated['batch_id'] : null;
+            $oldSt = $current['status'] ?? null;
+            $newSt = $updated['status'] ?? null;
+            if ($oldFac !== $newFac || $oldBid !== $newBid || $oldSt !== $newSt) {
+                logPortalAudit($pdo, 'enrollment_updated', 'enrollment', (string)$id, $user, [
+                    'facultyId' => $oldFac,
+                    'batchId' => $oldBid,
+                    'batchTime' => $current['old_batch_time'] ?? null,
+                    'status' => $oldSt
+                ], [
+                    'facultyId' => $newFac,
+                    'batchId' => $newBid,
+                    'batchTime' => $updated['assigned_batch_time'] ?? null,
+                    'status' => $newSt
+                ]);
+            }
+        }
     }
     echo json_encode(normalizeEnrollment($updated));
 }

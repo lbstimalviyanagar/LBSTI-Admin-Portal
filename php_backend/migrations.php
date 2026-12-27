@@ -5,6 +5,25 @@ function runDatabaseMigrations($pdo) {
         throw new RuntimeException('Production database migrations require MySQL.');
     }
 
+    $files = glob(__DIR__ . '/migrations/*.php');
+    sort($files, SORT_STRING);
+
+    // Fast path: avoid global GET_LOCK + DDL metadata checks on every HTTP request
+    // when the exact list of migration filenames + sizes + mtimes matches the last verified run.
+    $fingerprintParts = [];
+    foreach ($files as $file) {
+        $stat = @stat($file);
+        $fingerprintParts[] = basename($file) . ':' . ($stat ? ($stat['size'] . ':' . $stat['mtime']) : '0');
+    }
+    $dbFingerprint = md5(__DIR__ . '|' . implode('|', $fingerprintParts));
+    $stampFile = rtrim(sys_get_temp_dir(), '/\\') . '/lbsti_migrations_' . md5(__DIR__) . '.stamp';
+    if (@is_file($stampFile)) {
+        $storedStamp = trim((string)@file_get_contents($stampFile));
+        if ($storedStamp !== '' && hash_equals($storedStamp, $dbFingerprint)) {
+            return;
+        }
+    }
+
     $pdo->exec("CREATE TABLE IF NOT EXISTS `schema_migrations` (
         `version` VARCHAR(190) NOT NULL,
         `checksum` CHAR(64) NOT NULL,
@@ -20,9 +39,6 @@ function runDatabaseMigrations($pdo) {
     }
 
     try {
-        $files = glob(__DIR__ . '/migrations/*.php');
-        sort($files, SORT_STRING);
-
         foreach ($files as $file) {
             $version = basename($file, '.php');
             $checksum = hash_file('sha256', $file);
@@ -49,6 +65,7 @@ function runDatabaseMigrations($pdo) {
             $record = $pdo->prepare('INSERT INTO schema_migrations (version, checksum) VALUES (?, ?)');
             $record->execute([$version, $checksum]);
         }
+        @file_put_contents($stampFile, $dbFingerprint);
     } finally {
         $release = $pdo->prepare('SELECT RELEASE_LOCK(?)');
         $release->execute([$lockName]);

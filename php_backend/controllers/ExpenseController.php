@@ -1,6 +1,15 @@
 <?php
 
 function ensureExpenseTables($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $stamp = rtrim(sys_get_temp_dir(), '/\\') . '/lbsti_exp_schema_' . md5(__DIR__) . '.stamp';
+    if (@is_file($stamp) && (time() - (int)@filemtime($stamp)) < 3600) {
+        return;
+    }
+
     $pdo->exec("CREATE TABLE IF NOT EXISTS `expense_categories` (
         `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
         `name` VARCHAR(120) NOT NULL,
@@ -48,6 +57,7 @@ function ensureExpenseTables($pdo) {
             $insert->execute([$name]);
         }
     }
+    @touch($stamp);
 }
 
 function expenseJson($value, $status = 200) {

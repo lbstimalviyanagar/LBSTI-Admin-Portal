@@ -1061,6 +1061,16 @@ export const api = {
     }
   },
 
+  // Fast SQL-aggregated Dashboard Summary (cached 90s server-side)
+  async getDashboardSummary(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.month) qs.set('month', String(params.month));
+    if (params.course && params.course !== 'All') qs.set('course', String(params.course));
+    if (params.nocache) qs.set('nocache', '1');
+    const q = qs.toString();
+    return request(`dashboard/summary${q ? `?${q}` : ''}`);
+  },
+
   // Personal AI Operations Assistant
   async aiChat(message, sessionId = "") {
     return request("/ai_assistant.php?action=chat", {

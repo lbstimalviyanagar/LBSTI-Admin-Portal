@@ -60,17 +60,47 @@ function studentRosterContains($roster, $student, $uniqueName) {
     return $uniqueName && $name !== "" && in_array($name, $tokens, true);
 }
 
-function getStudents($pdo) {
+function isTeacherScopedStudentUser($user) {
+    if (!is_array($user)) return false;
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    if ($role === 'admin') return false;
+    $roles = array_map('strtolower', is_array($user['roles'] ?? null) ? $user['roles'] : [$role]);
+    if (in_array('admin', $roles, true) || in_array('counselor', $roles, true) || in_array('accountant', $roles, true)) {
+        return false;
+    }
+    return in_array('teacher', $roles, true) || in_array('faculty', $roles, true);
+}
+
+function getStudents($pdo, $user = null) {
     ensureStudentsAndEnrollmentsTables($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
-    normalizeMisalignedStudentIds($pdo);
     require_once __DIR__ . '/BatchController.php';
     ensureBatchesTable($pdo);
     require_once __DIR__ . '/FeeController.php';
     ensureFeesTable($pdo);
     ensureStudentInstallmentsTable($pdo);
 
-    $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+    $isTeacherScoped = isTeacherScopedStudentUser($user);
+    $teacherUid = $isTeacherScoped ? (int)($user['sub'] ?? 0) : 0;
+    if ($isTeacherScoped) {
+        $stuStmt = $pdo->prepare("
+            SELECT DISTINCT s.*
+            FROM students s
+            LEFT JOIN enrollments e ON LOWER(TRIM(e.student_id)) = LOWER(TRIM(s.student_id))
+            LEFT JOIN enrollment_schedule_assignments esa ON esa.enrollment_record_id = e.id
+            LEFT JOIN institute_batches eb ON eb.id = e.batch_id
+            LEFT JOIN student_batch_assignments sba ON sba.student_record_id = s.id
+            LEFT JOIN institute_batches sb ON sb.id = sba.batch_id
+            WHERE esa.faculty_id = ?
+               OR eb.instructor_id = ?
+               OR sb.instructor_id = ?
+            ORDER BY s.created_at DESC
+        ");
+        $stuStmt->execute([$teacherUid, $teacherUid, $teacherUid]);
+        $students = $stuStmt->fetchAll(PDO::FETCH_ASSOC);
+    } else {
+        $students = $pdo->query("SELECT * FROM students ORDER BY created_at DESC")->fetchAll(PDO::FETCH_ASSOC);
+    }
     $batches = $pdo->query("
         SELECT b.id, b.batch_code, b.batch_name, b.batch_time, b.instructor_id, b.course_name, b.topic, b.students,
                u.full_name AS instructor_name, u.username AS instructor_username
@@ -255,6 +285,19 @@ function getStudents($pdo) {
         $normalized["batchAssignmentExplicit"] = $hasExplicitAssignment;
         $normalized["identityReview"] = !empty($identityReviews[$recordId]);
         $normalized["identityReviewReason"] = implode(' ', array_unique($identityReviews[$recordId] ?? []));
+        if ($isTeacherScoped) {
+            unset(
+                $normalized["balance"],
+                $normalized["totalFees"],
+                $normalized["totalPaid"],
+                $normalized["paymentCount"],
+                $normalized["feeCompleted"],
+                $normalized["feeCompletedCount"],
+                $normalized["feeCompletedAt"],
+                $normalized["feeCompletedBy"],
+                $normalized["feeCompletedNote"]
+            );
+        }
         $data[] = $normalized;
     }
 
@@ -457,6 +500,15 @@ function ensureEnrollmentFeeCompletedColumns($pdo) {
 }
 
 function ensureStudentsAndEnrollmentsTables($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $stamp = rtrim(sys_get_temp_dir(), '/\\') . '/lbsti_stu_enr_schema_' . md5(__DIR__) . '.stamp';
+    if (@is_file($stamp) && (time() - (int)@filemtime($stamp)) < 3600) {
+        return;
+    }
+
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS students (
           id INT(11) PRIMARY KEY AUTO_INCREMENT,
@@ -483,18 +535,30 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
         ) ENGINE=InnoDB;");
     } catch (Exception $e) {}
 
-    // Migrations for existing tables
+    // Inspect existing columns once before issuing any ALTER TABLE (eliminates blind metadata locks)
+    $existingStu = [];
+    try {
+        foreach ($pdo->query("SHOW COLUMNS FROM students")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+            $existingStu[] = strtolower((string)$c['Field']);
+        }
+    } catch (Exception $e) {}
     $studentCols = [
         "status"     => "VARCHAR(20) NOT NULL DEFAULT 'Active'",
         "balance"    => "DECIMAL(12,2) DEFAULT 0",
         "total_fees" => "DECIMAL(12,2) DEFAULT 0"
     ];
     foreach ($studentCols as $col => $def) {
-        try {
-            $pdo->exec("ALTER TABLE students ADD COLUMN $col $def");
-        } catch (Exception $e) {}
+        if (!in_array(strtolower($col), $existingStu, true)) {
+            try { $pdo->exec("ALTER TABLE students ADD COLUMN $col $def"); } catch (Exception $e) {}
+        }
     }
 
+    $existingEnr = [];
+    try {
+        foreach ($pdo->query("SHOW COLUMNS FROM enrollments")->fetchAll(PDO::FETCH_ASSOC) as $c) {
+            $existingEnr[] = strtolower((string)$c['Field']);
+        }
+    } catch (Exception $e) {}
     $enrCols = [
         "balance" => "DECIMAL(12,2) DEFAULT 0",
         "fee_due" => "DECIMAL(12,2) DEFAULT 0",
@@ -502,12 +566,13 @@ function ensureStudentsAndEnrollmentsTables($pdo) {
         "course_id" => "BIGINT UNSIGNED DEFAULT NULL"
     ];
     foreach ($enrCols as $col => $def) {
-        try {
-            $pdo->exec("ALTER TABLE enrollments ADD COLUMN $col $def");
-        } catch (Exception $e) {}
+        if (!in_array(strtolower($col), $existingEnr, true)) {
+            try { $pdo->exec("ALTER TABLE enrollments ADD COLUMN $col $def"); } catch (Exception $e) {}
+        }
     }
     ensureStudentExtendedColumns($pdo);
     ensureEnrollmentFeeCompletedColumns($pdo);
+    @touch($stamp);
 }
 
 function generateNextEnrollmentId($pdo) {
@@ -1346,9 +1411,14 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
         return;
     }
 
-    $studentStmt = $pdo->prepare("SELECT * FROM students WHERE LOWER(TRIM(student_id)) = LOWER(?) LIMIT 1");
+    $studentStmt = $pdo->prepare("SELECT * FROM students WHERE student_id = ? LIMIT 1");
     $studentStmt->execute([$identifier]);
     $studentRow = $studentStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$studentRow) {
+        $studentFallback = $pdo->prepare("SELECT * FROM students WHERE student_id = ? LIMIT 1");
+        $studentFallback->execute([strtoupper($identifier)]);
+        $studentRow = $studentFallback->fetch(PDO::FETCH_ASSOC);
+    }
     if (!$studentRow && is_numeric($identifier)) {
         $studentByIdStmt = $pdo->prepare("SELECT * FROM students WHERE id = ? LIMIT 1");
         $studentByIdStmt->execute([(int)$identifier]);
@@ -1364,37 +1434,32 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
     $studentRecordId = (int)$studentRow["id"];
     $studentIdStr = trim((string)$studentRow["student_id"]);
 
+    // Fixed indexed query #2: enrollments + course + batch + faculty in one JOIN (no correlated subquery)
     $enrStmt = $pdo->prepare("
         SELECT e.*,
-               COALESCE(c.id, cn.id) AS resolved_course_id,
-               COALESCE(c.code, cn.code) AS resolved_course_code,
+               c.id AS resolved_course_id,
+               c.code AS resolved_course_code,
                COALESCE(a.faculty_id, b.instructor_id) AS assigned_faculty_id,
                COALESCE(a.batch_time, b.batch_time) AS assigned_batch_time,
                COALESCE(NULLIF(TRIM(u.full_name), ''), u.username, NULLIF(TRIM(bu.full_name), ''), bu.username) AS assigned_faculty_name,
                b.batch_code
         FROM enrollments e
         LEFT JOIN courses c ON c.id = e.course_id
-        LEFT JOIN courses cn ON e.course_id IS NULL AND cn.id = (
-            SELECT c2.id FROM courses c2
-            WHERE LOWER(TRIM(c2.name)) = LOWER(TRIM(e.course))
-            ORDER BY c2.is_active DESC, c2.id ASC
-            LIMIT 1
-        )
         LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
         LEFT JOIN portal_users u ON u.id = a.faculty_id
         LEFT JOIN institute_batches b ON b.id = e.batch_id
         LEFT JOIN portal_users bu ON bu.id = b.instructor_id
-        WHERE LOWER(TRIM(e.student_id)) = LOWER(?)
+        WHERE e.student_id = ?
         ORDER BY e.doa DESC, e.id DESC
     ");
     $enrStmt->execute([$studentIdStr]);
     $rawEnrollments = $enrStmt->fetchAll(PDO::FETCH_ASSOC);
 
+    // Fixed indexed query #3: payments via index-friendly student_id OR enquiry_id
     $feeStmt = $pdo->prepare("
         SELECT *
         FROM fees
-        WHERE (student_id IS NOT NULL AND LOWER(TRIM(student_id)) = LOWER(?))
-           OR enquiry_id = ?
+        WHERE student_id = ? OR enquiry_id = ?
         ORDER BY payment_date DESC, id DESC
     ");
     $feeStmt->execute([$studentIdStr, $studentRecordId]);
@@ -1477,20 +1542,7 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
             (($totalPaid > 0 || $studentTotalFeesVal > 0) && $studentBalanceVal <= 0 && $rawEnrBalance <= 0 && ($enrTotalCount === 1 || $studentTotalFeesVal <= $totalPaid))
         );
         $feeDone = $explicitDone || $autoSettled;
-        if ($autoSettled) {
-            try {
-                $pdo->prepare("
-                    UPDATE enrollments
-                    SET fee_completed = 1,
-                        balance = 0,
-                        fee_completed_at = COALESCE(fee_completed_at, ?),
-                        fee_completed_by = COALESCE(fee_completed_by, 'System Auto-Sync'),
-                        fee_completed_note = COALESCE(NULLIF(fee_completed_note, ''), 'Auto-completed (balance settled)'),
-                        updated_at = ?
-                    WHERE id = ?
-                ")->execute([$nowIst, $nowIst, (int)$erow["id"]]);
-            } catch (Exception $e) {}
-        }
+        // Read-only GET endpoint: do NOT execute UPDATE enrollments inside a read loop.
 
         $enrBalance = $feeDone ? 0.0 : $rawEnrBalance;
 
@@ -1538,7 +1590,7 @@ function getStudentFeeLedger($pdo, $studentIdentifier) {
         $todayStr = date("Y-m-d");
         $instStmt = $pdo->prepare("
             SELECT * FROM student_installments
-            WHERE LOWER(TRIM(student_id)) = LOWER(TRIM(?))
+            WHERE student_id = ?
             ORDER BY due_date ASC, installment_no ASC, id ASC
         ");
         $instStmt->execute([$studentIdStr]);

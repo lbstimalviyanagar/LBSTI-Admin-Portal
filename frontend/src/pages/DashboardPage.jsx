@@ -63,6 +63,7 @@ export default function DashboardPage({
   enrollments = [],
   users = [],
   loading = false,
+  feeLoadError = '',
   dashRangeKind = 'month',
   dashFrom = '',
   dashTo = '',
@@ -90,6 +91,9 @@ export default function DashboardPage({
   });
   const [extraLoading, setExtraLoading] = useState(true);
   const [extraLoadError, setExtraLoadError] = useState('');
+  const [summaryData, setSummaryData] = useState(null);
+  const [summaryError, setSummaryError] = useState('');
+  const [summaryLoading, setSummaryLoading] = useState(true);
 
   // Local instant, lag-free dashboard filters
   const [localRange, setLocalRange] = useState(dashRangeKind || 'month');
@@ -124,6 +128,53 @@ export default function DashboardPage({
     return ist.toISOString().slice(0, 10);
   }, []);
 
+  // Phase 1 fast load: single SQL-aggregated KPI summary endpoint (renders cards before heavy lists)
+  const loadSummary = async (nocache = false) => {
+    if (isStudent) {
+      setSummaryLoading(false);
+      return;
+    }
+    setSummaryLoading(true);
+    setSummaryError('');
+    try {
+      const res = await api.getDashboardSummary({
+        month: todayStr.slice(0, 7),
+        course: courseFilter,
+        nocache
+      });
+      if (res && res.ok) setSummaryData(res);
+    } catch (err) {
+      setSummaryError(err?.message || 'Unable to load dashboard KPI summary.');
+    } finally {
+      setSummaryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (isStudent) {
+      setSummaryLoading(false);
+      return undefined;
+    }
+    setSummaryLoading(true);
+    setSummaryError('');
+    api.getDashboardSummary({
+      month: todayStr.slice(0, 7),
+      course: courseFilter,
+      nocache: refreshKey > 0
+    })
+      .then((res) => {
+        if (!cancelled && res && res.ok) setSummaryData(res);
+      })
+      .catch((err) => {
+        if (!cancelled) setSummaryError(err?.message || 'Unable to load dashboard KPI summary.');
+      })
+      .finally(() => {
+        if (!cancelled) setSummaryLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [isStudent, todayStr, courseFilter, refreshKey]);
+
   useEffect(() => {
     let isMounted = true;
     const cached = getCachedRef('dashboard_extras', CACHE_TTL_MS);
@@ -141,31 +192,28 @@ export default function DashboardPage({
       if (!cached?.data) setExtraLoading(true);
       setExtraLoadError('');
       try {
-        const canSeeOnlineAdm = isAdmin || hasMenuAccess(user, 'students') || hasMenuAccess(user, 'enquiries');
+        // Deduplicated: tasks, admissions, due-reminders, and absent-alerts are owned by App.jsx / child panels
         const results = await Promise.allSettled([
           canSeeExpenses ? api.getExpenses() : Promise.resolve([]),
           hasMenuAccess(user, 'attendance') ? api.getAttendance({ date: todayStr }) : Promise.resolve([]),
           canSeeStudentAttendance ? api.getStudentAttendance({ date: todayStr }) : Promise.resolve([]),
           canSeeBatches ? api.getBatches() : Promise.resolve([]),
-          canSeeTasks ? api.getTasks() : Promise.resolve([]),
           api.getCourses(),
-          api.getCalendarEvents({ upcoming: true, limit: 6 }),
-          canSeeOnlineAdm ? api.getOnlineAdmissions('Pending Approval') : Promise.resolve([]),
-          canSeePayments ? api.getDailyDueFeeReminders() : Promise.resolve(null),
-          canSeeStudentAttendance ? api.getStudentAbsentAlerts(5) : Promise.resolve(null)
+          api.getCalendarEvents({ upcoming: true, limit: 6 })
         ]);
 
+        const prev = cached?.data || extraData;
         const nextData = {
-          expenses: results[0].status === 'fulfilled' ? normalizeDashboardRecords(results[0].value) : [],
-          attendance: results[1].status === 'fulfilled' ? normalizeDashboardRecords(results[1].value) : [],
-          studentAttendance: results[2].status === 'fulfilled' ? normalizeDashboardRecords(results[2].value) : [],
-          batches: results[3].status === 'fulfilled' ? normalizeDashboardRecords(results[3].value) : [],
-          tasks: results[4].status === 'fulfilled' ? normalizeDashboardRecords(results[4].value) : [],
-          courses: results[5].status === 'fulfilled' ? normalizeDashboardRecords(results[5].value) : [],
-          calendarEvents: results[6].status === 'fulfilled' ? normalizeDashboardRecords(results[6].value) : [],
-          pendingAdmissions: results[7].status === 'fulfilled' ? normalizeDashboardRecords(results[7].value) : [],
-          dueSummary: results[8].status === 'fulfilled' ? (results[8].value?.summary || null) : null,
-          absentAlerts: results[9].status === 'fulfilled' ? (results[9].value?.alerts || normalizeDashboardRecords(results[9].value)) : []
+          expenses: results[0].status === 'fulfilled' ? normalizeDashboardRecords(results[0].value) : (prev.expenses || []),
+          attendance: results[1].status === 'fulfilled' ? normalizeDashboardRecords(results[1].value) : (prev.attendance || []),
+          studentAttendance: results[2].status === 'fulfilled' ? normalizeDashboardRecords(results[2].value) : (prev.studentAttendance || []),
+          batches: results[3].status === 'fulfilled' ? normalizeDashboardRecords(results[3].value) : (prev.batches || []),
+          tasks: prev.tasks || [],
+          courses: results[4].status === 'fulfilled' ? normalizeDashboardRecords(results[4].value) : (prev.courses || []),
+          calendarEvents: results[5].status === 'fulfilled' ? normalizeDashboardRecords(results[5].value) : (prev.calendarEvents || []),
+          pendingAdmissions: prev.pendingAdmissions || [],
+          dueSummary: prev.dueSummary || null,
+          absentAlerts: prev.absentAlerts || []
         };
 
         if (isMounted) {
@@ -183,7 +231,7 @@ export default function DashboardPage({
 
     fetchExtras();
     return () => { isMounted = false; };
-  }, [isAdmin, isStudent, canSeeExpenses, canSeePayments, canSeeStudentAttendance, canSeeBatches, canSeeTasks, refreshKey, todayStr, user]);
+  }, [isAdmin, isStudent, canSeeExpenses, canSeeStudentAttendance, canSeeBatches, refreshKey, todayStr, user]);
 
   const activeRange = useMemo(() => rangeOf(localRange, localFrom, localTo), [localRange, localFrom, localTo]);
 
@@ -290,6 +338,10 @@ export default function DashboardPage({
     const feeOverdueCount = Number(extraData.dueSummary?.overdueCount || 0);
     const pendingOnlineAdmissionsCount = (extraData.pendingAdmissions || []).length;
 
+    const activeEnrList = enrollments.filter(e => String(e.status || 'Active').trim().toLowerCase() === 'active');
+    const unassignedFacultyActiveEnr = activeEnrList.filter(e => !e.assignedFacultyId && !String(e.assignedFacultyName || '').trim()).length;
+    const unassignedBatchActiveEnr = activeEnrList.filter(e => !e.batchRecordId && !e.batchCode).length;
+
     return {
       totalCollected,
       totalExpenses,
@@ -331,6 +383,8 @@ export default function DashboardPage({
       feeOverdueCount,
       outstandingFeeDueCount: feeDueTodayCount + feeOverdueCount,
       pendingOnlineAdmissionsCount,
+      unassignedFacultyActiveEnr,
+      unassignedBatchActiveEnr,
       absent5DayCount: absentAlertState.count
     };
   }, [filteredFees, filteredExpenses, filteredUpcomingExpenses, filteredEnquiries, enquiries, filteredEnrollments, enrollments, fees, students, extraData, todayStr, courseFilter]);
@@ -538,6 +592,33 @@ export default function DashboardPage({
           </button>
         </div>
       )}
+      {canSeeStudents && !isTeacher && (metrics.unassignedFacultyActiveEnr > 0 || metrics.unassignedBatchActiveEnr > 0) && (
+        <div
+          className="card"
+          role="alert"
+          style={{
+            padding: '12px 16px',
+            borderLeft: '4px solid #d97706',
+            background: '#fffbeb',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '10px',
+            flexWrap: 'wrap'
+          }}
+        >
+          <div style={{ color: '#92400e', fontSize: '0.9rem' }}>
+            <b>⚠️ Active Enrollments Not Assigned:</b> {metrics.unassignedFacultyActiveEnr} without Faculty &bull; {metrics.unassignedBatchActiveEnr} without Batch — assign them so students appear in faculty logins &amp; attendance.
+          </div>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => onNavigate && onNavigate('students')}
+          >
+            Review Enrollments →
+          </button>
+        </div>
+      )}
       {canSeeStudentAttendance && <AbsentAlertsPanel onToast={onToast} minDays={5} />}
       {canSeePayments && <DailyFeeDuePanel onToast={onToast} compact={true} onRecordPayment={onRecordPayment} onRefresh={onRefresh} students={students} enrollments={enrollments} />}
 
@@ -561,38 +642,104 @@ export default function DashboardPage({
         {canSeePayments && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('payments')} style={{ borderTop: '3px solid #10b981', cursor: 'pointer' }}>
             <div className="dash-kpi-label">{localRange === 'month' ? 'Monthly Fee Collection (This Month)' : 'Fee Collection (Selected Period)'}</div>
-            <div className="dash-kpi-value" style={{ color: '#047857' }}>
-              ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')}
-              <span style={{
-                marginLeft: '8px',
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                padding: '2px 7px',
-                borderRadius: '999px',
-                background: metrics.momDeltaPct >= 0 ? '#dcfce7' : '#fee2e2',
-                color: metrics.momDeltaPct >= 0 ? '#15803d' : '#b91c1c'
-              }}>
-                {metrics.momDeltaPct >= 0 ? `+${metrics.momDeltaPct}%` : `${metrics.momDeltaPct}%`} vs prev mo
-              </span>
-            </div>
-            <div className="dash-kpi-sub">
-              {localRange === 'month' ? metrics.thisMonthFeesCount : filteredFees.length} receipt(s) &bull; {metrics.feePendingCount} active fee pending (₹{Math.round(metrics.feePendingTotal).toLocaleString('en-IN')})
-            </div>
+            {localRange === 'month' && summaryData?.finance ? (
+              <>
+                <div className="dash-kpi-value" style={{ color: '#047857' }}>
+                  ₹{Math.round(summaryData.finance.monthIncome).toLocaleString('en-IN')}
+                  <span style={{
+                    marginLeft: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: summaryData.finance.momDeltaPct >= 0 ? '#dcfce7' : '#fee2e2',
+                    color: summaryData.finance.momDeltaPct >= 0 ? '#15803d' : '#b91c1c'
+                  }}>
+                    {summaryData.finance.momDeltaPct >= 0 ? `+${summaryData.finance.momDeltaPct}%` : `${summaryData.finance.momDeltaPct}%`} vs prev mo
+                  </span>
+                </div>
+                <div className="dash-kpi-sub">
+                  {summaryData.finance.monthIncomeCount} receipt(s) &bull; {summaryData.students?.feePendingCount ?? metrics.feePendingCount} active fee pending (₹{Math.round(summaryData.students?.feePendingTotal ?? metrics.feePendingTotal).toLocaleString('en-IN')})
+                </div>
+              </>
+            ) : (feeLoadError && fees.length === 0) ? (
+              <>
+                <div className="dash-kpi-value" style={{ color: '#b91c1c', fontSize: '1rem' }}>Unable to load</div>
+                <div className="dash-kpi-sub" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>Fee data timed out.</span>
+                  <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); loadSummary(true); if (onRefresh) onRefresh(); }}>Retry</button>
+                </div>
+              </>
+            ) : (loading && fees.length === 0 && summaryLoading) ? (
+              <>
+                <div className="skel" style={{ height: '28px', width: '60%', marginTop: '6px' }} />
+                <div className="skel" style={{ height: '14px', width: '80%', marginTop: '8px' }} />
+              </>
+            ) : (
+              <>
+                <div className="dash-kpi-value" style={{ color: '#047857' }}>
+                  ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')}
+                  <span style={{
+                    marginLeft: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: metrics.momDeltaPct >= 0 ? '#dcfce7' : '#fee2e2',
+                    color: metrics.momDeltaPct >= 0 ? '#15803d' : '#b91c1c'
+                  }}>
+                    {metrics.momDeltaPct >= 0 ? `+${metrics.momDeltaPct}%` : `${metrics.momDeltaPct}%`} vs prev mo
+                  </span>
+                </div>
+                <div className="dash-kpi-sub">
+                  {localRange === 'month' ? metrics.thisMonthFeesCount : filteredFees.length} receipt(s) &bull; {metrics.feePendingCount} active fee pending (₹{Math.round(metrics.feePendingTotal).toLocaleString('en-IN')})
+                </div>
+              </>
+            )}
           </div>
         )}
 
         {isAdmin && (
           <div className="card dash-kpi-card" onClick={() => onNavigate && onNavigate('expenses')} style={{ borderTop: '3px solid #ef4444', cursor: 'pointer' }}>
             <div className="dash-kpi-label">{localRange === 'month' ? 'Net Cashflow (This Month Actuals)' : 'Net Cashflow (Selected Period Actuals)'}</div>
-            <div className="dash-kpi-value" style={{ color: (localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus) >= 0 ? '#0f172a' : '#b91c1c' }}>
-              ₹{Math.round(localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus).toLocaleString('en-IN')}
-            </div>
-            <div className="dash-kpi-sub">
-              Income ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')} &minus; Paid ₹{Math.round(localRange === 'month' ? metrics.thisMonthExpensesTotal : metrics.totalExpenses).toLocaleString('en-IN')}
-              {(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses) > 0 && (
-                <> &bull; Upcoming/Pending ₹{Math.round(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses).toLocaleString('en-IN')}</>
-              )}
-            </div>
+            {localRange === 'month' && summaryData?.finance ? (
+              <>
+                <div className="dash-kpi-value" style={{ color: summaryData.finance.monthNetCashflow >= 0 ? '#0f172a' : '#b91c1c' }}>
+                  ₹{Math.round(summaryData.finance.monthNetCashflow).toLocaleString('en-IN')}
+                </div>
+                <div className="dash-kpi-sub">
+                  Income ₹{Math.round(summaryData.finance.monthIncome).toLocaleString('en-IN')} &minus; Paid ₹{Math.round(summaryData.finance.monthActualExpenses).toLocaleString('en-IN')}
+                  {summaryData.finance.monthUpcomingPendingExpenses > 0 && (
+                    <> &bull; Upcoming/Pending ₹{Math.round(summaryData.finance.monthUpcomingPendingExpenses).toLocaleString('en-IN')}</>
+                  )}
+                </div>
+              </>
+            ) : (feeLoadError && fees.length === 0) ? (
+              <>
+                <div className="dash-kpi-value" style={{ color: '#b91c1c', fontSize: '1rem' }}>Unable to load</div>
+                <div className="dash-kpi-sub" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>Needs fee data to calculate cashflow.</span>
+                  <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); loadSummary(true); if (onRefresh) onRefresh(); }}>Retry</button>
+                </div>
+              </>
+            ) : ((loading && fees.length === 0 && summaryLoading) || (extraLoading && extraData.expenses.length === 0)) ? (
+              <>
+                <div className="skel" style={{ height: '28px', width: '55%', marginTop: '6px' }} />
+                <div className="skel" style={{ height: '14px', width: '80%', marginTop: '8px' }} />
+              </>
+            ) : (
+              <>
+                <div className="dash-kpi-value" style={{ color: (localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus) >= 0 ? '#0f172a' : '#b91c1c' }}>
+                  ₹{Math.round(localRange === 'month' ? metrics.monthNetCashflow : metrics.netSurplus).toLocaleString('en-IN')}
+                </div>
+                <div className="dash-kpi-sub">
+                  Income ₹{Math.round(localRange === 'month' ? metrics.thisMonthFeesTotal : metrics.totalCollected).toLocaleString('en-IN')} &minus; Paid ₹{Math.round(localRange === 'month' ? metrics.thisMonthExpensesTotal : metrics.totalExpenses).toLocaleString('en-IN')}
+                  {(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses) > 0 && (
+                    <> &bull; Upcoming/Pending ₹{Math.round(localRange === 'month' ? metrics.thisMonthUpcomingExpensesTotal : metrics.totalUpcomingExpenses).toLocaleString('en-IN')}</>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         )}
 

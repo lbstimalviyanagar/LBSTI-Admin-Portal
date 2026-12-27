@@ -116,14 +116,22 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
   const [acting, setActing] = useState('');
   const [confirmDeleteApp, setConfirmDeleteApp] = useState(null);
   const [batches, setBatches] = useState([]);
+  const [facultyOptions, setFacultyOptions] = useState([]);
   const [approveBatchId, setApproveBatchId] = useState('');
+  const [approveFacultyId, setApproveFacultyId] = useState('');
   const [approveTotalFee, setApproveTotalFee] = useState('');
   const [approveInitialPaid, setApproveInitialPaid] = useState('');
+  const [approvePaymentMode, setApprovePaymentMode] = useState('Cash');
+  const [approveUtr, setApproveUtr] = useState('');
+  const [approveErrors, setApproveErrors] = useState({});
 
   useEffect(() => {
     api.getBatches().then((list) => {
       if (Array.isArray(list)) setBatches(list);
-    }).catch(() => {});
+    }).catch(() => { });
+    api.getBatchFilterOptions().then((opts) => {
+      if (Array.isArray(opts?.faculty)) setFacultyOptions(opts.faculty);
+    }).catch(() => { });
   }, []);
 
   const fetchAllApplications = useCallback(async (silent = false) => {
@@ -178,27 +186,52 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     });
   }, [applications, statusFilter, search]);
 
+  const resolveDefaultPaymentMode = (appRow) => {
+    const rawMode = String(appRow?.payment_mode || '').trim().toLowerCase();
+    const hasUtr = String(appRow?.utr_number || '').trim() !== '';
+    if (rawMode.includes('pay at campus') || rawMode === 'cash') return 'Cash';
+    if (rawMode.includes('bank') || rawMode.includes('neft') || rawMode.includes('imps') || rawMode.includes('rtgs')) return 'Bank Transfer';
+    if (rawMode.includes('card')) return 'Card';
+    if (hasUtr || rawMode.includes('upi') || rawMode.includes('online')) return 'UPI';
+    return 'Cash';
+  };
+
   const openDetailModal = async (row) => {
     setSelectedApp(row);
     setDetailError('');
+    setApproveErrors({});
     setReviewNotes(row.review_notes || '');
     const matchingBatch = batches.find(b =>
       String(b.status || '').toLowerCase() !== 'completed' &&
+      String(b.status || '').toLowerCase() !== 'draft' &&
+      String(b.status || '').toLowerCase() !== 'inactive' &&
       String(b.course_name || '').trim().toLowerCase() === String(row.course || '').trim().toLowerCase() &&
       (!row.preferred_batch_time || String(b.batch_time || '').toLowerCase().includes(String(row.preferred_batch_time).toLowerCase()))
     ) || batches.find(b =>
       String(b.status || '').toLowerCase() !== 'completed' &&
+      String(b.status || '').toLowerCase() !== 'draft' &&
+      String(b.status || '').toLowerCase() !== 'inactive' &&
       String(b.course_name || '').trim().toLowerCase() === String(row.course || '').trim().toLowerCase()
     );
     setApproveBatchId(matchingBatch ? String(matchingBatch.id) : '');
+    setApproveFacultyId(matchingBatch?.instructor_id ? String(matchingBatch.instructor_id) : '');
     setApproveTotalFee('');
-    setApproveInitialPaid('');
+    setApproveInitialPaid(row.payment_amount != null && Number(row.payment_amount) > 0 ? String(row.payment_amount) : '');
+    setApprovePaymentMode(resolveDefaultPaymentMode(row));
+    setApproveUtr(String(row.utr_number || '').trim());
     setDetailLoading(true);
     try {
       const res = await api.getAdmissionDetail(row.id);
       const full = res?.application || res;
       setSelectedApp(prev => ({ ...(prev && prev.id === row.id ? prev : row), ...(full || {}) }));
       setReviewNotes((full?.review_notes ?? row.review_notes) || '');
+      if (full) {
+        setApprovePaymentMode(resolveDefaultPaymentMode(full));
+        setApproveUtr(String(full.utr_number || '').trim());
+        if (full.payment_amount != null && Number(full.payment_amount) > 0) {
+          setApproveInitialPaid(String(full.payment_amount));
+        }
+      }
     } catch (err) {
       setDetailError(err.message || 'Unable to load full application details.');
     } finally {
@@ -210,24 +243,48 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     if (acting) return;
     setSelectedApp(null);
     setDetailError('');
+    setApproveErrors({});
     setReviewNotes('');
   };
 
   const handleApprove = async (targetApp) => {
     if (!targetApp || acting) return;
+    if (selectedApp?.id === targetApp.id) {
+      const errs = {};
+      const totalVal = approveTotalFee === '' ? 0 : Number(approveTotalFee);
+      const initVal = approveInitialPaid === '' ? 0 : Number(approveInitialPaid);
+      if (!Number.isFinite(totalVal) || totalVal <= 0) {
+        errs.totalCourseFees = 'Total Course Fee is required and must be greater than ₹0.';
+      }
+      if (!Number.isFinite(initVal) || initVal < 0) {
+        errs.initialPaidAmount = 'Initial Fee Received cannot be negative.';
+      } else if (Number.isFinite(totalVal) && totalVal > 0 && initVal > totalVal) {
+        errs.initialPaidAmount = 'Initial Fee Received cannot exceed Total Course Fee.';
+      }
+      if (initVal > 0 && approvePaymentMode !== 'Cash' && !approveUtr.trim()) {
+        errs.utrNumber = 'UTR is required for non-cash payments.';
+      }
+      setApproveErrors(errs);
+      if (Object.keys(errs).length > 0) {
+        return;
+      }
+    }
     setActing('approve');
     try {
       const payload = selectedApp?.id === targetApp.id ? {
         batchId: approveBatchId ? Number(approveBatchId) : undefined,
-        totalCourseFees: approveTotalFee !== '' ? Number(approveTotalFee) : 0,
-        initialPaidAmount: approveInitialPaid !== '' ? Number(approveInitialPaid) : 0,
+        facultyId: approveFacultyId ? Number(approveFacultyId) : undefined,
+        totalCourseFees: Number(approveTotalFee),
+        initialPaidAmount: approveInitialPaid === '' ? 0 : Number(approveInitialPaid),
+        paymentMode: approvePaymentMode,
+        utrNumber: approveUtr.trim(),
         review_notes: reviewNotes.trim()
       } : {};
       const res = await api.approveAdmission(targetApp.id, payload);
       if (onToast) {
         const extras = [
           res.batchAssigned ? 'Batch Assigned' : null,
-          res.initialPaymentRecorded ? 'Initial Payment Recorded' : null
+          res.initialPaymentRecorded ? `Initial Payment Recorded (${res.paymentMode || approvePaymentMode})` : null
         ].filter(Boolean).join(' · ');
         onToast(
           `Approved! Student ID: ${res.studentId || res?.application?.approved_student_id || 'Created'} | Enrollment ID: ${res.enrollmentId || res?.application?.approved_enrollment_id || 'Created'}${extras ? ` (${extras})` : ''}`
@@ -237,9 +294,14 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
       if (onApproved) onApproved();
       if (selectedApp?.id === targetApp.id) {
         setSelectedApp(null);
+        setApproveErrors({});
         setReviewNotes('');
       }
     } catch (err) {
+      const field = err?.data?.field || err?.field || '';
+      if (field) {
+        setApproveErrors(prev => ({ ...prev, [field]: err.message }));
+      }
       if (onToast) onToast(err.message || 'Failed to approve application.', true);
     } finally {
       setActing('');
@@ -650,29 +712,29 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                         isReminderOnly: !(Number(approveInitialPaid || 0) > 0) && !selectedApp.utr_number
                       })
                     ) && (
-                      <a
-                        href={getWhatsAppUrl(
-                          selectedApp.phone,
-                          buildFeeReceiptWhatsAppMessage({
-                            studentName: selectedApp.student_name,
-                            studentId: selectedApp.approved_student_id || '',
-                            course: selectedApp.course,
-                            paidAmount: Number(approveInitialPaid || 0),
-                            remainingBalance: Math.max(0, Number(approveTotalFee || 0) - Number(approveInitialPaid || 0)),
-                            receiptRef: [selectedApp.application_ref, selectedApp.utr_number ? `UTR: ${selectedApp.utr_number}` : ''].filter(Boolean).join(' / '),
-                            paymentMode: selectedApp.payment_mode || '',
-                            isReminderOnly: !(Number(approveInitialPaid || 0) > 0) && !selectedApp.utr_number
-                          })
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn sm"
-                        style={{ padding: '4px 9px', fontSize: '0.78rem', color: '#047857', background: '#dcfce7', borderColor: '#86efac', textDecoration: 'none' }}
-                        title="Send WhatsApp Fee Receipt / Reminder"
-                      >
-                        <Icon name="whatsapp" size={14} /> Send Fee Receipt / Reminder
-                      </a>
-                    )}
+                        <a
+                          href={getWhatsAppUrl(
+                            selectedApp.phone,
+                            buildFeeReceiptWhatsAppMessage({
+                              studentName: selectedApp.student_name,
+                              studentId: selectedApp.approved_student_id || '',
+                              course: selectedApp.course,
+                              paidAmount: Number(approveInitialPaid || 0),
+                              remainingBalance: Math.max(0, Number(approveTotalFee || 0) - Number(approveInitialPaid || 0)),
+                              receiptRef: [selectedApp.application_ref, selectedApp.utr_number ? `UTR: ${selectedApp.utr_number}` : ''].filter(Boolean).join(' / '),
+                              paymentMode: selectedApp.payment_mode || '',
+                              isReminderOnly: !(Number(approveInitialPaid || 0) > 0) && !selectedApp.utr_number
+                            })
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn sm"
+                          style={{ padding: '4px 9px', fontSize: '0.78rem', color: '#047857', background: '#dcfce7', borderColor: '#86efac', textDecoration: 'none' }}
+                          title="Send WhatsApp Fee Receipt / Reminder"
+                        >
+                          <Icon name="whatsapp" size={14} /> Send Fee Receipt / Reminder
+                        </a>
+                      )}
                   </div>
                 </div>
                 <div className="oadm-detail-item">
@@ -780,60 +842,173 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                       selectedApp.phone,
                       `Hello *${selectedApp.student_name}*,\n\nTo complete your LBSTI Malviya Nagar admission (${selectedApp.application_ref}) for *${selectedApp.course}*, you may pay the admission fee via UPI to *9990352721@okbizaxis* (LBSTI Malviya Nagar) or UPI Link:\nupi://pay?pa=9990352721@okbizaxis&pn=LBSTI%20Malviya%20Nagar&tn=${encodeURIComponent(selectedApp.application_ref || 'LBSTI')}${Number(approveTotalFee || 0) > 0 ? `&am=${Number(approveTotalFee)}` : ''}\n\nShare screenshot once paid. Thank you!`
                     ) && (
-                      <a
-                        href={getWhatsAppUrl(
-                          selectedApp.phone,
-                          `Hello *${selectedApp.student_name}*,\n\nTo complete your LBSTI Malviya Nagar admission (${selectedApp.application_ref}) for *${selectedApp.course}*, you may pay the admission fee via UPI to *9990352721@okbizaxis* (LBSTI Malviya Nagar) or UPI Link:\nupi://pay?pa=9990352721@okbizaxis&pn=LBSTI%20Malviya%20Nagar&tn=${encodeURIComponent(selectedApp.application_ref || 'LBSTI')}${Number(approveTotalFee || 0) > 0 ? `&am=${Number(approveTotalFee)}` : ''}\n\nShare screenshot once paid. Thank you!`
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn sm"
-                        style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', textDecoration: 'none' }}
-                      >
-                        <Icon name="send" size={13} /> Share UPI Payment Link
-                      </a>
-                    )}
+                        <a
+                          href={getWhatsAppUrl(
+                            selectedApp.phone,
+                            `Hello *${selectedApp.student_name}*,\n\nTo complete your LBSTI Malviya Nagar admission (${selectedApp.application_ref}) for *${selectedApp.course}*, you may pay the admission fee via UPI to *9990352721@okbizaxis* (LBSTI Malviya Nagar) or UPI Link:\nupi://pay?pa=9990352721@okbizaxis&pn=LBSTI%20Malviya%20Nagar&tn=${encodeURIComponent(selectedApp.application_ref || 'LBSTI')}${Number(approveTotalFee || 0) > 0 ? `&am=${Number(approveTotalFee)}` : ''}\n\nShare screenshot once paid. Thank you!`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn sm"
+                          style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', textDecoration: 'none' }}
+                        >
+                          <Icon name="send" size={13} /> Share UPI Payment Link
+                        </a>
+                      )}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px' }}>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                      Assign Batch (Optional)
+                      Assign Faculty (Can teach)
                       <select
                         className="select"
-                        value={approveBatchId}
-                        onChange={(e) => setApproveBatchId(e.target.value)}
+                        value={approveFacultyId}
+                        onChange={(e) => {
+                          setApproveFacultyId(e.target.value);
+                          setApproveErrors(prev => ({ ...prev, facultyId: '' }));
+                        }}
                         disabled={!!acting}
                       >
-                        <option value="">Auto / Preferred ({selectedApp.preferred_batch_time || 'Flexible'})</option>
-                        {batches.filter(b => String(b.status || '').toLowerCase() !== 'completed').map(b => (
-                          <option key={b.id} value={String(b.id)}>
-                            {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                        <option value="">Select faculty (optional)</option>
+                        {facultyOptions.map(f => (
+                          <option key={f.id} value={String(f.id)}>
+                            {f.name}{String(f.role || '').toLowerCase() === 'admin' ? ' (Admin)' : ''}
                           </option>
                         ))}
                       </select>
+                      {approveErrors.facultyId && (
+                        <span role="alert" style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>{approveErrors.facultyId}</span>
+                      )}
                     </label>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                      Total Course Fee (₹, Optional)
+                      Assign Batch (Filtered to course)
+                      <select
+                        className="select"
+                        value={approveBatchId}
+                        onChange={(e) => {
+                          const nextBid = e.target.value;
+                          setApproveBatchId(nextBid);
+                          const chosenB = batches.find(b => String(b.id) === String(nextBid));
+                          if (chosenB?.instructor_id && !approveFacultyId) {
+                            setApproveFacultyId(String(chosenB.instructor_id));
+                          }
+                        }}
+                        disabled={!!acting}
+                      >
+                        <option value="">Auto / Preferred ({selectedApp.preferred_batch_time || 'Flexible'})</option>
+                        {(() => {
+                          const activeB = batches.filter(b => {
+                            const st = String(b.status || '').toLowerCase();
+                            return st !== 'completed' && st !== 'draft' && st !== 'inactive' && st !== 'cancelled';
+                          });
+                          const targetCourse = String(selectedApp.course || '').trim().toLowerCase();
+                          const targetTime = String(selectedApp.preferred_batch_time || '').trim().toLowerCase();
+                          const courseMatches = activeB.filter(b => String(b.course_name || '').trim().toLowerCase() === targetCourse);
+                          const otherMatches = activeB.filter(b => String(b.course_name || '').trim().toLowerCase() !== targetCourse);
+                          const ordered = courseMatches.length > 0 ? courseMatches : activeB;
+                          ordered.sort((a, b) => {
+                            const aTime = targetTime && String(a.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
+                            const bTime = targetTime && String(b.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
+                            return aTime - bTime;
+                          });
+                          return (
+                            <>
+                              {ordered.map(b => (
+                                <option key={b.id} value={String(b.id)}>
+                                  {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                                </option>
+                              ))}
+                              {courseMatches.length > 0 && otherMatches.length > 0 && (
+                                <optgroup label="Other Active Batches">
+                                  {otherMatches.map(b => (
+                                    <option key={b.id} value={String(b.id)}>
+                                      {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </select>
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      <span>Total Course Fee (₹) <span style={{ color: '#b91c1c' }}>*</span></span>
                       <input
                         type="number"
-                        min="0"
+                        min="1"
+                        required
                         className="input"
-                        placeholder="e.g. 15000"
+                        style={approveErrors.totalCourseFees ? { borderColor: '#dc2626' } : undefined}
+                        placeholder="e.g. 5000"
                         value={approveTotalFee}
-                        onChange={(e) => setApproveTotalFee(e.target.value)}
+                        onChange={(e) => {
+                          setApproveTotalFee(e.target.value);
+                          setApproveErrors(prev => ({ ...prev, totalCourseFees: '', initialPaidAmount: '' }));
+                        }}
                         disabled={!!acting}
                       />
+                      {approveErrors.totalCourseFees && (
+                        <span role="alert" style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>{approveErrors.totalCourseFees}</span>
+                      )}
                     </label>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
-                      Initial Fee Received Now (₹, Optional)
+                      Initial Fee Received Now (₹, Optional — 0 allowed)
                       <input
                         type="number"
                         min="0"
                         className="input"
-                        placeholder="e.g. 3000 (creates fee receipt)"
+                        style={approveErrors.initialPaidAmount ? { borderColor: '#dc2626' } : undefined}
+                        placeholder="e.g. 5000 (0 for no payment yet)"
                         value={approveInitialPaid}
-                        onChange={(e) => setApproveInitialPaid(e.target.value)}
+                        onChange={(e) => {
+                          setApproveInitialPaid(e.target.value);
+                          setApproveErrors(prev => ({ ...prev, initialPaidAmount: '', utrNumber: '' }));
+                        }}
                         disabled={!!acting}
                       />
+                      {approveErrors.initialPaidAmount && (
+                        <span role="alert" style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>{approveErrors.initialPaidAmount}</span>
+                      )}
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Payment Mode
+                      <select
+                        className="select"
+                        value={approvePaymentMode}
+                        onChange={(e) => {
+                          setApprovePaymentMode(e.target.value);
+                          setApproveErrors(prev => ({ ...prev, utrNumber: '' }));
+                        }}
+                        disabled={!!acting}
+                      >
+                        <option value="Cash">Cash</option>
+                        <option value="UPI">UPI</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                        <option value="Card">Card</option>
+                      </select>
+                    </label>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      <span>
+                        UTR / Transaction Reference{' '}
+                        {Number(approveInitialPaid || 0) > 0 && approvePaymentMode !== 'Cash'
+                          ? <span style={{ color: '#b91c1c' }}>*</span>
+                          : <span style={{ color: '#64748b', fontWeight: 400 }}>(Optional)</span>}
+                      </span>
+                      <input
+                        type="text"
+                        className="input"
+                        style={approveErrors.utrNumber ? { borderColor: '#dc2626' } : undefined}
+                        placeholder={approvePaymentMode === 'Cash' ? 'Not required for Cash' : 'Enter UPI / bank reference'}
+                        value={approveUtr}
+                        onChange={(e) => {
+                          setApproveUtr(e.target.value);
+                          setApproveErrors(prev => ({ ...prev, utrNumber: '' }));
+                        }}
+                        disabled={!!acting}
+                      />
+                      {approveErrors.utrNumber && (
+                        <span role="alert" style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>{approveErrors.utrNumber}</span>
+                      )}
                     </label>
                   </div>
                 </div>

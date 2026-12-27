@@ -1,6 +1,15 @@
 <?php
 
 function ensureCourseContentTables($pdo) {
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    $stamp = rtrim(sys_get_temp_dir(), '/\\') . '/lbsti_cc_schema_' . md5(__DIR__) . '.stamp';
+    if (@is_file($stamp) && (time() - (int)@filemtime($stamp)) < 3600) {
+        return;
+    }
+
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS `courses` (
             `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -112,6 +121,7 @@ function ensureCourseContentTables($pdo) {
         if ($count == 0) {
             seedDefaultCourses($pdo);
         }
+        @touch($stamp);
     } catch (Exception $e) {
         error_log("Course content schema setup failed: " . $e->getMessage());
         throw $e;

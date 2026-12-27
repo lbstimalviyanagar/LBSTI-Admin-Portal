@@ -1,33 +1,49 @@
 <?php
 function ensureFeesTable($pdo) {
-    // Create table if it doesn't exist (TEXT instead of JSON for MySQL 5.6+ compat)
+    static $checked = false;
+    if ($checked) return;
+    $checked = true;
+
+    // Fast path: skip CREATE/ALTER DDL when fees table and required columns already exist
+    $existing = [];
     try {
-        $pdo->exec("CREATE TABLE IF NOT EXISTS fees (
-            id INT(11) PRIMARY KEY AUTO_INCREMENT,
-            enquiry_id INT(11),
-            student_id VARCHAR(50) DEFAULT NULL,
-            student_name VARCHAR(255),
-            course VARCHAR(255),
-            amount DECIMAL(12,2) DEFAULT 0,
-            payment_date DATE,
-            mode VARCHAR(100),
-            transaction_id VARCHAR(150) DEFAULT NULL,
-            received_by VARCHAR(255) DEFAULT 'Admin',
-            notes TEXT,
-            others_description VARCHAR(255) DEFAULT NULL,
-            receipt_details TEXT,
-            receipt_number VARCHAR(100),
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
-    } catch (Exception $e) {
-        // Table may already exist — proceed to column migration below
+        $res = $pdo->query("SHOW COLUMNS FROM fees");
+        if ($res) {
+            while ($col = $res->fetch()) {
+                $existing[] = strtolower($col["Field"]);
+            }
+        }
+    } catch (Exception $e) { /* table may not exist yet */ }
+
+    if (empty($existing)) {
+        try {
+            $pdo->exec("CREATE TABLE IF NOT EXISTS fees (
+                id INT(11) PRIMARY KEY AUTO_INCREMENT,
+                enquiry_id INT(11),
+                student_id VARCHAR(50) DEFAULT NULL,
+                student_name VARCHAR(255),
+                course VARCHAR(255),
+                amount DECIMAL(12,2) DEFAULT 0,
+                payment_date DATE,
+                mode VARCHAR(100),
+                transaction_id VARCHAR(150) DEFAULT NULL,
+                received_by VARCHAR(255) DEFAULT 'Admin',
+                notes TEXT,
+                others_description VARCHAR(255) DEFAULT NULL,
+                receipt_details TEXT,
+                receipt_number VARCHAR(100),
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+            $res = $pdo->query("SHOW COLUMNS FROM fees");
+            if ($res) {
+                while ($col = $res->fetch()) {
+                    $existing[] = strtolower($col["Field"]);
+                }
+            }
+        } catch (Exception $e) {}
     }
 
-    // ---------------------------------------------------------------
-    // Migration: add any columns that are missing in an older table.
-    // Each ALTER is in its own try-catch so one failure doesn't block others.
-    // ---------------------------------------------------------------
     $columnsToAdd = [
         "student_id"         => "VARCHAR(50) DEFAULT NULL",
         "student_name"       => "VARCHAR(255) DEFAULT NULL",
@@ -45,22 +61,11 @@ function ensureFeesTable($pdo) {
         "updated_at"         => "DATETIME DEFAULT CURRENT_TIMESTAMP",
     ];
 
-    // Fetch existing column names
-    $existing = [];
-    try {
-        $res = $pdo->query("SHOW COLUMNS FROM fees");
-        while ($col = $res->fetch()) {
-            $existing[] = strtolower($col["Field"]);
-        }
-    } catch (Exception $e) { /* can't introspect — skip */ }
-
     foreach ($columnsToAdd as $col => $definition) {
         if (!in_array(strtolower($col), $existing)) {
             try {
                 $pdo->exec("ALTER TABLE fees ADD COLUMN $col $definition");
-            } catch (Exception $e) {
-                // Column may have been added concurrently; ignore
-            }
+            } catch (Exception $e) {}
         }
     }
 }

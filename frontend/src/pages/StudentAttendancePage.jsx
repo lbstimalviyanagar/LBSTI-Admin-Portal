@@ -574,8 +574,12 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
       {/* Page Header */}
       <div className="page-head" style={{ marginBottom: '1.25rem' }}>
         <div>
-          <h2>Student Attendance</h2>
-          <p>Record daily student attendance by batch, manage attendance history, and review reports.</p>
+          <h2>{isTeacherRole && !isAdminRole ? 'My Batches Today' : 'Student Attendance'}</h2>
+          <p>
+            {isTeacherRole && !isAdminRole
+              ? 'Mark attendance for your assigned batches and review your own students only.'
+              : 'Record daily student attendance by batch, manage attendance history, and review reports.'}
+          </p>
         </div>
         <div className="controls">
           <button
@@ -660,7 +664,7 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
               <span className="ck-ico" style={{ background: '#f0fdf4', color: '#16a34a' }}><Icon name="check" size={16} /></span>
             </div>
           </div>
-          
+
           {/* Top Control & Filter Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(180px, 100%), 1fr))', gap: '0.85rem', alignItems: 'end' }}>
@@ -1097,7 +1101,7 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
       {/* TAB 2: Individual Student Attendance History */}
       {activeTab === 'history' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          
+
           {/* Student Picker Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
@@ -1243,7 +1247,7 @@ export default function StudentAttendancePage({ user, onToast, onAttendanceSaved
       {/* TAB 3: Monthly Summary & Reports */}
       {activeTab === 'summary' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          
+
           {/* Month & Filter Selector Bar */}
           <div className="card section" style={{ margin: 0, padding: '1.25rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '0.85rem' }}>

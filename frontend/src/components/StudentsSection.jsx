@@ -204,6 +204,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
   const [enrollmentSearchQuery, setEnrollmentSearchQuery] = useState("");
   const [enrollmentCourseFilter, setEnrollmentCourseFilter] = useState("All");
   const [enrollmentFacultyFilter, setEnrollmentFacultyFilter] = useState("All");
+  const [enrollmentBatchFilter, setEnrollmentBatchFilter] = useState("All");
   const [enrollmentSourceFilter, setEnrollmentSourceFilter] = useState("All");
   const [enrollmentStatusFilter, setEnrollmentStatusFilter] = useState("All");
   const [enrollmentDateFilter, setEnrollmentDateFilter] = useState("all");
@@ -214,6 +215,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
     setEnrollmentSearchQuery("");
     setEnrollmentCourseFilter("All");
     setEnrollmentFacultyFilter("All");
+    setEnrollmentBatchFilter("All");
     setEnrollmentSourceFilter("All");
     setEnrollmentStatusFilter("All");
     setEnrollmentFeeStatusFilter("All");
@@ -527,10 +529,15 @@ export default function StudentsSection({ students = [], enrollments = [], user,
       if (enrollmentFacultyFilter !== "All") {
         const facName = String(en.assignedFacultyName || "").trim();
         if (enrollmentFacultyFilter === "Unassigned") {
-          if (facName !== "") return false;
+          if (en.assignedFacultyId || facName !== "") return false;
         } else if (facName.toLowerCase() !== enrollmentFacultyFilter.toLowerCase()) {
           return false;
         }
+      }
+
+      // 2b. Batch filter (Part B: Not Assigned visibility)
+      if (enrollmentBatchFilter === "Unassigned") {
+        if (en.batchRecordId || en.batchCode) return false;
       }
 
       // 3. Status filter
@@ -914,6 +921,14 @@ export default function StudentsSection({ students = [], enrollments = [], user,
           : `Duplicate blocked: Student ${newEnrollment.studentId} is already in that active batch.`,
         true
       );
+    }
+    const isActEnr = String(newEnrollment.status || "Active").toLowerCase() === "active";
+    const missingFac = !newEnrollment.facultyId;
+    const missingBatch = !newEnrollment.batchId && !String(newEnrollment.batchTime || "").trim();
+    if (isActEnr && (missingFac || missingBatch)) {
+      const missingParts = [missingFac ? "faculty" : null, missingBatch ? "batch/timing" : null].filter(Boolean).join(" and ");
+      const proceed = window.confirm(`Student will be created without ${missingParts}.\n\nWithout faculty and batch, this student will not appear in any faculty's login window or attendance sheet. Continue anyway?`);
+      if (!proceed) return;
     }
     try {
       await api.createEnrollment(newEnrollment);
@@ -2513,6 +2528,53 @@ export default function StudentsSection({ students = [], enrollments = [], user,
             </div>
           </div>
 
+          {/* Part B: Active Enrollments Not Assigned visibility strip */}
+          {(() => {
+            const activeEnrs = enrollments.filter(e => normalizeEnrollmentStatus(e.status) === "Active");
+            const noFacCount = activeEnrs.filter(e => !e.assignedFacultyId && !String(e.assignedFacultyName || "").trim()).length;
+            const noBatchCount = activeEnrs.filter(e => !e.batchRecordId && !e.batchCode).length;
+            if (noFacCount === 0 && noBatchCount === 0) return null;
+            return (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "center", padding: "10px 16px", background: "#fffbeb", borderBottom: "1px solid #fde68a", fontSize: "0.82rem" }}>
+                <b style={{ color: "#92400e" }}>Needs Assignment (Active):</b>
+                <button
+                  type="button"
+                  className={`btn sm ${enrollmentFacultyFilter === "Unassigned" && enrollmentStatusFilter === "Active" ? "primary" : ""}`}
+                  style={enrollmentFacultyFilter === "Unassigned" && enrollmentStatusFilter === "Active" ? undefined : { background: "#fff", borderColor: "#f59e0b", color: "#92400e" }}
+                  onClick={() => {
+                    if (enrollmentFacultyFilter === "Unassigned" && enrollmentStatusFilter === "Active") {
+                      setEnrollmentFacultyFilter("All");
+                      setEnrollmentStatusFilter("All");
+                    } else {
+                      setEnrollmentFacultyFilter("Unassigned");
+                      setEnrollmentStatusFilter("Active");
+                    }
+                    setEnrollmentPage(1);
+                  }}
+                >
+                  Faculty Not Assigned: {noFacCount}
+                </button>
+                <button
+                  type="button"
+                  className={`btn sm ${enrollmentBatchFilter === "Unassigned" && enrollmentStatusFilter === "Active" ? "primary" : ""}`}
+                  style={enrollmentBatchFilter === "Unassigned" && enrollmentStatusFilter === "Active" ? undefined : { background: "#fff", borderColor: "#f59e0b", color: "#92400e" }}
+                  onClick={() => {
+                    if (enrollmentBatchFilter === "Unassigned" && enrollmentStatusFilter === "Active") {
+                      setEnrollmentBatchFilter("All");
+                      setEnrollmentStatusFilter("All");
+                    } else {
+                      setEnrollmentBatchFilter("Unassigned");
+                      setEnrollmentStatusFilter("Active");
+                    }
+                    setEnrollmentPage(1);
+                  }}
+                >
+                  Batch Not Assigned: {noBatchCount}
+                </button>
+              </div>
+            );
+          })()}
+
           {/* Horizontal filtering system matching reference design */}
           <div className="toolbar" style={{ flexWrap: "wrap", gap: "10px", alignItems: "center" }}>
             {/* Search bar ("Search name, phone...") */}
@@ -2654,7 +2716,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                   });
                 }}
               >
-                <option value="">Existing Batch (Optional)</option>
+                <option value="">Existing Batch (Recommended)</option>
                 {batchOptions.filter(b => String(b.status || '').toLowerCase() !== 'completed').map(batch => (
                   <option key={batch.id} value={String(batch.id)}>
                     {[batch.batch_code, batch.course_name || batch.batch_name, batch.batch_time, batch.instructor_name].filter(Boolean).join(" · ")}
@@ -2662,7 +2724,7 @@ export default function StudentsSection({ students = [], enrollments = [], user,
                 ))}
               </select>
               <select className="select" style={{flex: "1 1 140px"}} value={newEnrollment.facultyId || ""} onChange={e => setNewEnrollment({...newEnrollment, facultyId: e.target.value})}>
-                <option value="">Faculty (Optional)</option>
+                <option value="">Faculty (Recommended)</option>
                 {facultyOptions.map(account => (
                   <option key={account.id} value={String(account.id)}>{account.fullName || account.username}</option>
                 ))}

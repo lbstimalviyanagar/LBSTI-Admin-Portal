@@ -1054,9 +1054,9 @@ export default function PaymentsSection({
         <div class="words"><b>Amount in words:</b> ${escapeReceiptHtml(amountWords)}</div>
         <div class="receipt-meta">
           <b>Payment amount:</b> ₹${total.toLocaleString("en-IN")}<br>
-          <b>Payment method:</b> ${escapeReceiptHtml(fee.mode || displayMode)}<br>
-          <b>Transaction ID:</b> ${escapeReceiptHtml(receiptTransactionId)}
-          ${fee.notes ? ` &nbsp; <b>Remarks:</b> ${escapeReceiptHtml(fee.notes)}` : ''}
+          <b>Payment mode:</b> ${escapeReceiptHtml(fee.mode || displayMode)}<br>
+          ${receiptTransactionId && receiptTransactionId !== '–' ? `<b>UTR / Transaction ID:</b> ${escapeReceiptHtml(receiptTransactionId)}<br>` : ''}
+          ${fee.notes ? `<b>Remarks:</b> ${escapeReceiptHtml(fee.notes)}` : ''}
         </div>
         <p class="note"><b>Note:</b> Fee once deposited will not be refundable in any condition.</p>
         <div class="signatures">

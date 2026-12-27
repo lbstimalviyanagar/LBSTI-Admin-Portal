@@ -160,53 +160,122 @@ function attendanceRosterContainsStudent($pdo, $roster, $student, $batchId = nul
     return false;
 }
 
-function getStudentAttendanceRoster($pdo) {
+function getStudentAttendanceRoster($pdo, $user = null) {
     ensureStudentAttendanceTable($pdo);
     ensureStudentAttendanceSources($pdo);
     try {
-        $includeAll = isset($_GET['include_all']) && $_GET['include_all'] === '1';
-        $stuWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'";
-        $enrWhere = $includeAll ? "" : "WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'";
-        $batchWhere = $includeAll ? "" : "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived', 'draft', 'inactive')";
+        $role = strtolower(trim((string)($user['role'] ?? '')));
+        $roles = array_map('strtolower', is_array($user['roles'] ?? null) ? $user['roles'] : [$role]);
+        $isTeacherScoped = $role !== 'admin'
+            && !in_array('admin', $roles, true)
+            && !in_array('counselor', $roles, true)
+            && !in_array('accountant', $roles, true)
+            && (in_array('teacher', $roles, true) || in_array('faculty', $roles, true));
+        $teacherUid = $isTeacherScoped ? (int)($user['sub'] ?? 0) : 0;
 
-        $students = $pdo->query("
-            SELECT id, student_id, name, phone, email, status
-            FROM students
-            {$stuWhere}
-            ORDER BY name ASC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+        $includeAll = !$isTeacherScoped && isset($_GET['include_all']) && $_GET['include_all'] === '1';
+        $stuWhere = $includeAll ? "WHERE 1=1" : "WHERE LOWER(TRIM(COALESCE(status, 'Active'))) = 'active'";
+        $enrWhere = $includeAll ? "WHERE 1=1" : "WHERE LOWER(TRIM(COALESCE(e.status, 'Active'))) = 'active' AND LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'";
+        $batchWhere = $includeAll ? "WHERE COALESCE(b.is_deleted, 0) = 0" : "WHERE COALESCE(b.is_deleted, 0) = 0 AND LOWER(TRIM(COALESCE(b.status, 'Ongoing'))) NOT IN ('completed', 'cancelled', 'closed', 'archived', 'draft', 'inactive')";
 
-        $batches = $pdo->query("
-            SELECT b.id, b.batch_name, b.batch_time, b.course_name, b.topic, b.students, b.status,
-                   b.instructor_id, COALESCE(NULLIF(u.full_name, ''), u.username) AS instructor_name
-            FROM institute_batches b
-            LEFT JOIN portal_users u ON u.id = b.instructor_id
-            {$batchWhere}
-            ORDER BY b.date DESC, b.batch_time ASC, b.id ASC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+        if ($isTeacherScoped) {
+            $bStmt = $pdo->prepare("
+                SELECT b.id, b.batch_name, b.batch_time, b.course_name, b.topic, b.students, b.status,
+                       b.instructor_id, COALESCE(NULLIF(u.full_name, ''), u.username) AS instructor_name
+                FROM institute_batches b
+                LEFT JOIN portal_users u ON u.id = b.instructor_id
+                {$batchWhere} AND b.instructor_id = ?
+                ORDER BY b.date DESC, b.batch_time ASC, b.id ASC
+            ");
+            $bStmt->execute([$teacherUid]);
+            $batches = $bStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $enrollments = $pdo->query("
-            SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.status, e.batch_id,
-                   COALESCE(a.faculty_id, b.instructor_id) AS faculty_id,
-                   COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS faculty_name,
-                   COALESCE(a.batch_time, b.batch_time) AS batch_time,
-                   COALESCE(b.batch_name, b.topic) AS batch_name
-            FROM enrollments e
-            INNER JOIN students s ON s.student_id = e.student_id
-            LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
-            LEFT JOIN portal_users u ON u.id = a.faculty_id
-            LEFT JOIN institute_batches b ON b.id = e.batch_id
-            LEFT JOIN portal_users bu ON bu.id = b.instructor_id
-            {$enrWhere}
-            ORDER BY e.doa DESC, e.id DESC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+            $eStmt = $pdo->prepare("
+                SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.status, e.batch_id,
+                       COALESCE(a.faculty_id, b.instructor_id) AS faculty_id,
+                       COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS faculty_name,
+                       COALESCE(a.batch_time, b.batch_time) AS batch_time,
+                       COALESCE(b.batch_name, b.topic) AS batch_name
+                FROM enrollments e
+                INNER JOIN students s ON s.student_id = e.student_id
+                LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+                LEFT JOIN portal_users u ON u.id = a.faculty_id
+                LEFT JOIN institute_batches b ON b.id = e.batch_id
+                LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+                {$enrWhere} AND COALESCE(a.faculty_id, b.instructor_id) = ?
+                ORDER BY e.doa DESC, e.id DESC
+            ");
+            $eStmt->execute([$teacherUid]);
+            $enrollments = $eStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $faculty = $pdo->query("
-            SELECT id, username, COALESCE(NULLIF(TRIM(full_name), ''), username) AS name, role
-            FROM portal_users
-            WHERE is_active = 1
-            ORDER BY full_name ASC, username ASC
-        ")->fetchAll(PDO::FETCH_ASSOC);
+            $sStmt = $pdo->prepare("
+                SELECT DISTINCT s.id, s.student_id, s.name, s.phone, s.email, s.status
+                FROM students s
+                LEFT JOIN enrollments e ON LOWER(TRIM(e.student_id)) = LOWER(TRIM(s.student_id))
+                LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+                LEFT JOIN institute_batches b ON b.id = e.batch_id
+                LEFT JOIN student_batch_assignments sba ON sba.student_record_id = s.id
+                LEFT JOIN institute_batches sb ON sb.id = sba.batch_id
+                WHERE LOWER(TRIM(COALESCE(s.status, 'Active'))) = 'active'
+                  AND (a.faculty_id = ? OR b.instructor_id = ? OR sb.instructor_id = ?)
+                ORDER BY s.name ASC
+            ");
+            $sStmt->execute([$teacherUid, $teacherUid, $teacherUid]);
+            $students = $sStmt->fetchAll(PDO::FETCH_ASSOC);
+        } else {
+            $students = $pdo->query("
+                SELECT id, student_id, name, phone, email, status
+                FROM students
+                {$stuWhere}
+                ORDER BY name ASC
+            ")->fetchAll(PDO::FETCH_ASSOC);
+
+            $batches = $pdo->query("
+                SELECT b.id, b.batch_name, b.batch_time, b.course_name, b.topic, b.students, b.status,
+                       b.instructor_id, COALESCE(NULLIF(u.full_name, ''), u.username) AS instructor_name
+                FROM institute_batches b
+                LEFT JOIN portal_users u ON u.id = b.instructor_id
+                {$batchWhere}
+                ORDER BY b.date DESC, b.batch_time ASC, b.id ASC
+            ")->fetchAll(PDO::FETCH_ASSOC);
+
+            $enrollments = $pdo->query("
+                SELECT e.id AS enrollment_record_id, e.enrollment_id, e.student_id, e.course, e.status, e.batch_id,
+                       COALESCE(a.faculty_id, b.instructor_id) AS faculty_id,
+                       COALESCE(NULLIF(u.full_name, ''), u.username, NULLIF(bu.full_name, ''), bu.username) AS faculty_name,
+                       COALESCE(a.batch_time, b.batch_time) AS batch_time,
+                       COALESCE(b.batch_name, b.topic) AS batch_name
+                FROM enrollments e
+                INNER JOIN students s ON s.student_id = e.student_id
+                LEFT JOIN enrollment_schedule_assignments a ON a.enrollment_record_id = e.id
+                LEFT JOIN portal_users u ON u.id = a.faculty_id
+                LEFT JOIN institute_batches b ON b.id = e.batch_id
+                LEFT JOIN portal_users bu ON bu.id = b.instructor_id
+                {$enrWhere}
+                ORDER BY e.doa DESC, e.id DESC
+            ")->fetchAll(PDO::FETCH_ASSOC);
+        }
+
+        $hasCanTeach = false;
+        try {
+            $ctChk = $pdo->query("SHOW COLUMNS FROM `portal_users` LIKE 'can_teach'");
+            $hasCanTeach = $ctChk && $ctChk->rowCount() > 0;
+        } catch (Exception $e) {}
+        $facCond = $hasCanTeach
+            ? "is_active = 1 AND (COALESCE(can_teach, 0) = 1 OR LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')"
+            : "is_active = 1 AND (LOWER(TRIM(COALESCE(role, ''))) IN ('teacher', 'faculty') OR LOWER(COALESCE(full_name, '')) LIKE '%sahil%')";
+        if ($isTeacherScoped) {
+            $fStmt = $pdo->prepare("SELECT id, username, COALESCE(NULLIF(TRIM(full_name), ''), username) AS name, role FROM portal_users WHERE id = ? AND is_active = 1");
+            $fStmt->execute([$teacherUid]);
+            $faculty = $fStmt->fetchAll(PDO::FETCH_ASSOC);
+        } else {
+            $faculty = $pdo->query("
+                SELECT id, username, COALESCE(NULLIF(TRIM(full_name), ''), username) AS name, role
+                FROM portal_users
+                WHERE {$facCond}
+                ORDER BY full_name ASC, username ASC
+            ")->fetchAll(PDO::FETCH_ASSOC);
+        }
 
         echo json_encode([
             "students" => $students,

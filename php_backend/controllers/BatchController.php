@@ -94,7 +94,18 @@ function ensureBatchesTable($pdo) {
     }
 }
 
-function getBatches($pdo) {
+function isTeacherScopedBatchUser($user) {
+    if (!is_array($user)) return false;
+    $role = strtolower(trim((string)($user['role'] ?? '')));
+    if ($role === 'admin') return false;
+    $roles = array_map('strtolower', is_array($user['roles'] ?? null) ? $user['roles'] : [$role]);
+    if (in_array('admin', $roles, true) || in_array('counselor', $roles, true) || in_array('accountant', $roles, true)) {
+        return false;
+    }
+    return in_array('teacher', $roles, true) || in_array('faculty', $roles, true);
+}
+
+function getBatches($pdo, $user = null) {
     ensureBatchesTable($pdo);
     try {
         $date = $_GET['date'] ?? null;
@@ -105,6 +116,12 @@ function getBatches($pdo) {
 
         $conditions = ["COALESCE(b.is_deleted, 0) = 0"];
         $params = [];
+
+        // Part B: Faculty/Teacher logins strictly see only their own assigned batches
+        if (isTeacherScopedBatchUser($user)) {
+            $conditions[] = "b.instructor_id = ?";
+            $params[] = (int)($user['sub'] ?? 0);
+        }
 
         if (!empty($date)) {
             $conditions[] = "b.`date` = ?";
@@ -685,7 +702,7 @@ function deleteBatch($pdo, $user, $id) {
     }
 }
 
-function getBatchStudents($pdo, $batchIdentifier) {
+function getBatchStudents($pdo, $batchIdentifier, $user = null) {
     ensureBatchesTable($pdo);
     require_once __DIR__ . '/StudentController.php';
     ensureStudentsAndEnrollmentsTables($pdo);
@@ -714,6 +731,11 @@ function getBatchStudents($pdo, $batchIdentifier) {
         if (!$batch) {
             http_response_code(404);
             echo json_encode(["message" => "Batch not found."]);
+            return;
+        }
+        if (isTeacherScopedBatchUser($user) && (int)($batch['instructor_id'] ?? 0) !== (int)($user['sub'] ?? 0)) {
+            http_response_code(403);
+            echo json_encode(["message" => "Forbidden: You can only view students in your own assigned batches."]);
             return;
         }
 
