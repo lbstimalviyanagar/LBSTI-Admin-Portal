@@ -264,22 +264,6 @@ function getAdminAdmissionById($pdo, $id) {
     echo json_encode(["ok" => true, "application" => $row]);
 }
 
-function parseAdmissionFeeAmount($raw) {
-    if ($raw === null) return 0.0;
-    if (is_int($raw) || is_float($raw)) {
-        return is_finite((float)$raw) ? round((float)$raw, 2) : 0.0;
-    }
-    $clean = trim((string)$raw);
-    if ($clean === '') return 0.0;
-    // Strip currency symbol, "Rs.", commas, and spaces
-    $clean = preg_replace('/[₹,\s]+/u', '', $clean);
-    $clean = preg_replace('/^rs\.?/i', '', $clean);
-    if ($clean === '' || !is_numeric($clean)) {
-        return NAN;
-    }
-    return round((float)$clean, 2);
-}
-
 function getAdminAdmissionDetail($pdo, $id) {
     getAdminAdmissionById($pdo, $id);
 }
@@ -347,17 +331,17 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
         // - Total Course Fee is required (> 0) unless explicitly bypassed via legacy allowZeroTotalFee
         // - Initial Fee Received Now is optional (0 or empty allowed; cannot exceed Total Course Fee)
         // - UTR is required ONLY when Initial Fee > 0 AND Payment Mode is not Cash
-        $rawTotalFee = null;
-        foreach (['totalCourseFees', 'totalCourseFee', 'total_course_fees', 'totalFee', 'total_fee'] as $k) {
-            if (array_key_exists($k, $body)) { $rawTotalFee = $body[$k]; break; }
-        }
-        $rawInitialPaid = null;
-        foreach (['initialPaidAmount', 'initialPaid', 'initial_paid_amount', 'paymentAmount', 'payment_amount'] as $k) {
-            if (array_key_exists($k, $body)) { $rawInitialPaid = $body[$k]; break; }
-        }
+        $rawTotalFee = array_key_exists('totalCourseFees', $body) ? $body['totalCourseFees'] : (array_key_exists('totalFee', $body) ? $body['totalFee'] : null);
+        $rawInitialPaid = array_key_exists('initialPaidAmount', $body)
+            ? $body['initialPaidAmount']
+            : (array_key_exists('paymentAmount', $body) ? $body['paymentAmount'] : null);
 
-        $totalCourseFeesDue = parseAdmissionFeeAmount($rawTotalFee);
-        $initialFeeAmount = parseAdmissionFeeAmount($rawInitialPaid);
+        $totalCourseFeesDue = ($rawTotalFee !== null && $rawTotalFee !== '' && is_numeric($rawTotalFee))
+            ? round((float)$rawTotalFee, 2)
+            : 0.0;
+        $initialFeeAmount = ($rawInitialPaid !== null && $rawInitialPaid !== '' && is_numeric($rawInitialPaid))
+            ? round((float)$rawInitialPaid, 2)
+            : 0.0;
 
         $hasExplicitMode = array_key_exists('paymentMode', $body) || array_key_exists('payment_mode', $body);
         $rawModeInput = $hasExplicitMode
@@ -372,7 +356,7 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             ? trim((string)($body['review_notes'] ?? ($body['notes'] ?? '')))
             : null;
 
-        if (!is_finite($totalCourseFeesDue) || $totalCourseFeesDue <= 0) {
+        if ($totalCourseFeesDue <= 0) {
             $pdo->rollBack();
             http_response_code(400);
             echo json_encode([
@@ -382,7 +366,7 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             ]);
             return;
         }
-        if (!is_finite($initialFeeAmount) || $initialFeeAmount < 0) {
+        if ($initialFeeAmount < 0) {
             $pdo->rollBack();
             http_response_code(400);
             echo json_encode([
@@ -414,14 +398,10 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
         }
 
         $batchAssigned = false;
-        $customBatchCreated = false;
-        $resolvedBatchName = null;
         $initialPaymentRecorded = false;
         $paymentReceiptId = null;
-        $rawBatchId = $body['batchId'] ?? ($body['batch_id'] ?? null);
-        $batchId = (is_numeric($rawBatchId) && (int)$rawBatchId > 0) ? (int)$rawBatchId : null;
-        $customBatchName = trim((string)($body['customBatchName'] ?? ($body['custom_batch_name'] ?? ($body['batchName'] ?? ''))));
-        $facultyId = !empty($body['facultyId']) && is_numeric($body['facultyId']) ? (int)$body['facultyId'] : null;
+        $batchId = !empty($body['batchId']) ? (int)$body['batchId'] : null;
+        $facultyId = !empty($body['facultyId']) ? (int)$body['facultyId'] : null;
         $batchTime = trim((string)($body['batchTime'] ?? ($app['preferred_batch_time'] ?? '')));
         $newEnrRecordId = null;
 
@@ -551,45 +531,6 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
                 ");
                 $eStmt->execute([$enrId, $newStuId, $todayIst, $app['course'], $resolvedCourseId, $totalCourseFeesDue, $enrBal, $nowIst, $nowIst]);
                 $newEnrRecordId = (int)$pdo->lastInsertId();
-            }
-
-            // Resolve or create custom batch (preventing duplicates) before linking enrollment
-            if (!$batchId && $customBatchName !== '') {
-                require_once __DIR__ . '/BatchController.php';
-                ensureBatchesTable($pdo);
-                $dupBatchStmt = $pdo->prepare("
-                    SELECT id, batch_name FROM institute_batches
-                    WHERE LOWER(TRIM(COALESCE(batch_name, ''))) = LOWER(TRIM(?))
-                       OR LOWER(TRIM(COALESCE(batch_code, ''))) = LOWER(TRIM(?))
-                    ORDER BY id ASC
-                    LIMIT 1
-                ");
-                $dupBatchStmt->execute([$customBatchName, $customBatchName]);
-                $existingCustomBatch = $dupBatchStmt->fetch(PDO::FETCH_ASSOC);
-                if ($existingCustomBatch) {
-                    $batchId = (int)$existingCustomBatch['id'];
-                    $resolvedBatchName = $existingCustomBatch['batch_name'];
-                } else {
-                    $newBatchCode = generateNextBatchCode($pdo);
-                    $newBatchTime = $batchTime !== '' ? $batchTime : 'Flexible';
-                    $insCustomBatch = $pdo->prepare("
-                        INSERT INTO institute_batches
-                            (batch_code, batch_name, batch_time, instructor_id, course_name, topic, student_count, students, status, `date`)
-                        VALUES (?, ?, ?, ?, ?, ?, 0, '', 'Ongoing', ?)
-                    ");
-                    $insCustomBatch->execute([
-                        $newBatchCode,
-                        $customBatchName,
-                        $newBatchTime,
-                        $facultyId,
-                        $app['course'],
-                        $customBatchName,
-                        $todayIst
-                    ]);
-                    $batchId = (int)$pdo->lastInsertId();
-                    $resolvedBatchName = $customBatchName;
-                    $customBatchCreated = true;
-                }
             }
 
             // Assign batch & schedule atomically inside approval if batchId, facultyId, or preferred batchTime was chosen
@@ -741,9 +682,6 @@ function approveAdminAdmission($pdo, $id, $user, $body = []) {
             "studentId" => $newStuId,
             "enrollmentId" => $enrId,
             "batchAssigned" => $batchAssigned,
-            "batchId" => $batchId,
-            "batchName" => $resolvedBatchName,
-            "customBatchCreated" => $customBatchCreated,
             "initialPaymentRecorded" => $initialPaymentRecorded,
             "paymentReceiptId" => $paymentReceiptId,
             "paymentMode" => $effectiveMode,

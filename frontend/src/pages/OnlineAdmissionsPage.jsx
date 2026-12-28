@@ -118,21 +118,8 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
   const [batches, setBatches] = useState([]);
   const [facultyOptions, setFacultyOptions] = useState([]);
   const [approveBatchId, setApproveBatchId] = useState('');
-  const [approveCustomBatchName, setApproveCustomBatchName] = useState('');
-  const [approveBatchQuery, setApproveBatchQuery] = useState('');
-  const [batchDropdownOpen, setBatchDropdownOpen] = useState(false);
   const [approveFacultyId, setApproveFacultyId] = useState('');
   const [approveTotalFee, setApproveTotalFee] = useState('');
-
-  const parseFeeInput = (raw) => {
-    const cleaned = String(raw ?? '').replace(/[₹,\s]/g, '').trim();
-    if (cleaned === '') return 0;
-    const n = Number(cleaned);
-    return Number.isFinite(n) ? Math.round(n * 100) / 100 : NaN;
-  };
-
-  const formatBatchLabel = (b) =>
-    [b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ');
   const [approveInitialPaid, setApproveInitialPaid] = useState('');
   const [approvePaymentMode, setApprovePaymentMode] = useState('Cash');
   const [approveUtr, setApproveUtr] = useState('');
@@ -227,9 +214,6 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
       String(b.course_name || '').trim().toLowerCase() === String(row.course || '').trim().toLowerCase()
     );
     setApproveBatchId(matchingBatch ? String(matchingBatch.id) : '');
-    setApproveCustomBatchName('');
-    setApproveBatchQuery(matchingBatch ? formatBatchLabel(matchingBatch) : '');
-    setBatchDropdownOpen(false);
     setApproveFacultyId(matchingBatch?.instructor_id ? String(matchingBatch.instructor_id) : '');
     setApproveTotalFee('');
     setApproveInitialPaid(row.payment_amount != null && Number(row.payment_amount) > 0 ? String(row.payment_amount) : '');
@@ -260,7 +244,6 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     setSelectedApp(null);
     setDetailError('');
     setApproveErrors({});
-    setBatchDropdownOpen(false);
     setReviewNotes('');
   };
 
@@ -268,8 +251,8 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     if (!targetApp || acting) return;
     if (selectedApp?.id === targetApp.id) {
       const errs = {};
-      const totalVal = parseFeeInput(approveTotalFee);
-      const initVal = parseFeeInput(approveInitialPaid);
+      const totalVal = approveTotalFee === '' ? 0 : Number(approveTotalFee);
+      const initVal = approveInitialPaid === '' ? 0 : Number(approveInitialPaid);
       if (!Number.isFinite(totalVal) || totalVal <= 0) {
         errs.totalCourseFees = 'Total Course Fee is required and must be greater than ₹0.';
       }
@@ -288,25 +271,11 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
     }
     setActing('approve');
     try {
-      const trimmedCustomBatch = approveCustomBatchName.trim();
-      const matchedExistingByName = !approveBatchId && trimmedCustomBatch
-        ? batches.find(b => {
-            const q = trimmedCustomBatch.toLowerCase();
-            return String(b.batch_name || '').trim().toLowerCase() === q
-              || String(b.batch_code || '').trim().toLowerCase() === q
-              || formatBatchLabel(b).toLowerCase() === q;
-          })
-        : null;
-      const effectiveBatchId = approveBatchId
-        ? Number(approveBatchId)
-        : (matchedExistingByName ? Number(matchedExistingByName.id) : undefined);
-
       const payload = selectedApp?.id === targetApp.id ? {
-        batchId: effectiveBatchId,
-        customBatchName: (!effectiveBatchId && trimmedCustomBatch) ? trimmedCustomBatch : undefined,
+        batchId: approveBatchId ? Number(approveBatchId) : undefined,
         facultyId: approveFacultyId ? Number(approveFacultyId) : undefined,
-        totalCourseFees: parseFeeInput(approveTotalFee),
-        initialPaidAmount: parseFeeInput(approveInitialPaid),
+        totalCourseFees: Number(approveTotalFee),
+        initialPaidAmount: approveInitialPaid === '' ? 0 : Number(approveInitialPaid),
         paymentMode: approvePaymentMode,
         utrNumber: approveUtr.trim(),
         review_notes: reviewNotes.trim()
@@ -314,15 +283,12 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
       const res = await api.approveAdmission(targetApp.id, payload);
       if (onToast) {
         const extras = [
-          res.customBatchCreated ? `New Batch Created (${res.batchName || trimmedCustomBatch})` : (res.batchAssigned ? 'Batch Assigned' : null),
+          res.batchAssigned ? 'Batch Assigned' : null,
           res.initialPaymentRecorded ? `Initial Payment Recorded (${res.paymentMode || approvePaymentMode})` : null
         ].filter(Boolean).join(' · ');
         onToast(
           `Approved! Student ID: ${res.studentId || res?.application?.approved_student_id || 'Created'} | Enrollment ID: ${res.enrollmentId || res?.application?.approved_enrollment_id || 'Created'}${extras ? ` (${extras})` : ''}`
         );
-      }
-      if (res.customBatchCreated) {
-        api.getBatches().then(list => { if (Array.isArray(list)) setBatches(list); }).catch(() => {});
       }
       await fetchAllApplications(true);
       if (onApproved) onApproved();
@@ -913,202 +879,63 @@ export default function OnlineAdmissionsPage({ user, onToast, onPendingCountChan
                         <span role="alert" style={{ color: '#b91c1c', fontSize: '0.74rem', fontWeight: 600 }}>{approveErrors.facultyId}</span>
                       )}
                     </label>
-                    <div style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569', position: 'relative' }}>
-                      <label htmlFor="oadm-batch-search">Assign Batch (Optional — Search or type new)</label>
-                      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                        <input
-                          id="oadm-batch-search"
-                          type="text"
-                          className="input"
-                          style={{ width: '100%', paddingRight: (approveBatchId || approveCustomBatchName || approveBatchQuery) ? '28px' : undefined }}
-                          placeholder={`Search batch or type new (Auto: ${selectedApp.preferred_batch_time || 'Flexible'})`}
-                          value={approveBatchQuery}
-                          onFocus={() => setBatchDropdownOpen(true)}
-                          onBlur={() => setTimeout(() => setBatchDropdownOpen(false), 180)}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setApproveBatchQuery(val);
-                            setApproveBatchId('');
-                            setApproveCustomBatchName(val.trim());
-                            setBatchDropdownOpen(true);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape') setBatchDropdownOpen(false);
-                          }}
-                          disabled={!!acting}
-                          autoComplete="off"
-                        />
-                        {(approveBatchId || approveCustomBatchName || approveBatchQuery) && !acting && (
-                          <button
-                            type="button"
-                            aria-label="Clear batch selection"
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => {
-                              setApproveBatchId('');
-                              setApproveCustomBatchName('');
-                              setApproveBatchQuery('');
-                              setBatchDropdownOpen(false);
-                            }}
-                            style={{
-                              position: 'absolute',
-                              right: '6px',
-                              background: 'transparent',
-                              border: 'none',
-                              color: '#64748b',
-                              cursor: 'pointer',
-                              fontSize: '1rem',
-                              lineHeight: 1,
-                              padding: '2px 4px'
-                            }}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                      {approveCustomBatchName && !approveBatchId && (
-                        <span style={{ fontSize: '0.73rem', color: '#0369a1', fontWeight: 600 }}>
-                          New custom batch will be saved: &ldquo;{approveCustomBatchName}&rdquo;
-                        </span>
-                      )}
-                      {batchDropdownOpen && (() => {
-                        const activeB = batches.filter(b => {
-                          const st = String(b.status || '').toLowerCase();
-                          return st !== 'completed' && st !== 'draft' && st !== 'inactive' && st !== 'cancelled';
-                        });
-                        const targetCourse = String(selectedApp.course || '').trim().toLowerCase();
-                        const targetTime = String(selectedApp.preferred_batch_time || '').trim().toLowerCase();
-                        const sortedB = [...activeB].sort((a, b) => {
-                          const aCourse = String(a.course_name || '').trim().toLowerCase() === targetCourse ? 0 : 1;
-                          const bCourse = String(b.course_name || '').trim().toLowerCase() === targetCourse ? 0 : 1;
-                          if (aCourse !== bCourse) return aCourse - bCourse;
-                          const aTime = targetTime && String(a.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
-                          const bTime = targetTime && String(b.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
-                          return aTime - bTime;
-                        });
-                        const q = approveBatchQuery.trim().toLowerCase();
-                        const filteredB = q
-                          ? sortedB.filter(b => formatBatchLabel(b).toLowerCase().includes(q) || String(b.batch_name || '').toLowerCase().includes(q))
-                          : sortedB;
-                        const hasExactMatch = q !== '' && sortedB.some(b =>
-                          String(b.batch_name || '').trim().toLowerCase() === q
-                          || String(b.batch_code || '').trim().toLowerCase() === q
-                          || formatBatchLabel(b).toLowerCase() === q
-                        );
-
-                        return (
-                          <div
-                            role="listbox"
-                            style={{
-                              position: 'absolute',
-                              top: '100%',
-                              left: 0,
-                              right: 0,
-                              zIndex: 50,
-                              marginTop: '3px',
-                              background: '#ffffff',
-                              border: '1px solid #cbd5e1',
-                              borderRadius: '8px',
-                              boxShadow: '0 10px 25px rgba(15, 23, 42, 0.12)',
-                              maxHeight: '210px',
-                              overflowY: 'auto',
-                              display: 'grid'
-                            }}
-                          >
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => {
-                                setApproveBatchId('');
-                                setApproveCustomBatchName('');
-                                setApproveBatchQuery('');
-                                setBatchDropdownOpen(false);
-                              }}
-                              style={{
-                                textAlign: 'left',
-                                padding: '8px 10px',
-                                border: 'none',
-                                borderBottom: '1px solid #f1f5f9',
-                                background: !approveBatchId && !approveCustomBatchName ? '#eff6ff' : '#fff',
-                                color: '#475569',
-                                fontSize: '0.8rem',
-                                fontWeight: 600,
-                                cursor: 'pointer'
-                              }}
-                            >
-                              Auto / Preferred ({selectedApp.preferred_batch_time || 'Flexible'}) — Optional
-                            </button>
-                            {filteredB.slice(0, 30).map(b => {
-                              const label = formatBatchLabel(b);
-                              const isSelected = String(approveBatchId) === String(b.id);
-                              return (
-                                <button
-                                  key={b.id}
-                                  type="button"
-                                  onMouseDown={(e) => e.preventDefault()}
-                                  onClick={() => {
-                                    setApproveBatchId(String(b.id));
-                                    setApproveCustomBatchName('');
-                                    setApproveBatchQuery(label);
-                                    setBatchDropdownOpen(false);
-                                    if (b.instructor_id && !approveFacultyId) {
-                                      setApproveFacultyId(String(b.instructor_id));
-                                    }
-                                  }}
-                                  style={{
-                                    textAlign: 'left',
-                                    padding: '8px 10px',
-                                    border: 'none',
-                                    borderBottom: '1px solid #f8fafc',
-                                    background: isSelected ? '#eff6ff' : '#fff',
-                                    color: '#0f172a',
-                                    fontSize: '0.8rem',
-                                    fontWeight: isSelected ? 700 : 500,
-                                    cursor: 'pointer'
-                                  }}
-                                >
-                                  {label}
-                                </button>
-                              );
-                            })}
-                            {q !== '' && !hasExactMatch && (
-                              <button
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => {
-                                  setApproveBatchId('');
-                                  setApproveCustomBatchName(approveBatchQuery.trim());
-                                  setBatchDropdownOpen(false);
-                                }}
-                                style={{
-                                  textAlign: 'left',
-                                  padding: '8px 10px',
-                                  border: 'none',
-                                  borderTop: '1px solid #e2e8f0',
-                                  background: '#f0fdf4',
-                                  color: '#15803d',
-                                  fontSize: '0.8rem',
-                                  fontWeight: 700,
-                                  cursor: 'pointer'
-                                }}
-                              >
-                                + Create &amp; assign new batch: &ldquo;{approveBatchQuery.trim()}&rdquo;
-                              </button>
-                            )}
-                            {filteredB.length === 0 && q === '' && (
-                              <div style={{ padding: '8px 10px', fontSize: '0.78rem', color: '#94a3b8' }}>
-                                No active batches found. Type a name to create one.
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </div>
+                    <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
+                      Assign Batch (Filtered to course)
+                      <select
+                        className="select"
+                        value={approveBatchId}
+                        onChange={(e) => {
+                          const nextBid = e.target.value;
+                          setApproveBatchId(nextBid);
+                          const chosenB = batches.find(b => String(b.id) === String(nextBid));
+                          if (chosenB?.instructor_id && !approveFacultyId) {
+                            setApproveFacultyId(String(chosenB.instructor_id));
+                          }
+                        }}
+                        disabled={!!acting}
+                      >
+                        <option value="">Auto / Preferred ({selectedApp.preferred_batch_time || 'Flexible'})</option>
+                        {(() => {
+                          const activeB = batches.filter(b => {
+                            const st = String(b.status || '').toLowerCase();
+                            return st !== 'completed' && st !== 'draft' && st !== 'inactive' && st !== 'cancelled';
+                          });
+                          const targetCourse = String(selectedApp.course || '').trim().toLowerCase();
+                          const targetTime = String(selectedApp.preferred_batch_time || '').trim().toLowerCase();
+                          const courseMatches = activeB.filter(b => String(b.course_name || '').trim().toLowerCase() === targetCourse);
+                          const otherMatches = activeB.filter(b => String(b.course_name || '').trim().toLowerCase() !== targetCourse);
+                          const ordered = courseMatches.length > 0 ? courseMatches : activeB;
+                          ordered.sort((a, b) => {
+                            const aTime = targetTime && String(a.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
+                            const bTime = targetTime && String(b.batch_time || '').toLowerCase().includes(targetTime) ? 0 : 1;
+                            return aTime - bTime;
+                          });
+                          return (
+                            <>
+                              {ordered.map(b => (
+                                <option key={b.id} value={String(b.id)}>
+                                  {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                                </option>
+                              ))}
+                              {courseMatches.length > 0 && otherMatches.length > 0 && (
+                                <optgroup label="Other Active Batches">
+                                  {otherMatches.map(b => (
+                                    <option key={b.id} value={String(b.id)}>
+                                      {[b.batch_code, b.course_name || b.batch_name, b.batch_time, b.instructor_name].filter(Boolean).join(' · ')}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </select>
+                    </label>
                     <label style={{ display: 'grid', gap: '4px', fontSize: '0.78rem', fontWeight: 600, color: '#475569' }}>
                       <span>Total Course Fee (₹) <span style={{ color: '#b91c1c' }}>*</span></span>
                       <input
                         type="number"
-                        min="0"
-                        step="any"
+                        min="1"
                         required
                         className="input"
                         style={approveErrors.totalCourseFees ? { borderColor: '#dc2626' } : undefined}
